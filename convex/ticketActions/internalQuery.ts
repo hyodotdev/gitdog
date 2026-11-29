@@ -15,24 +15,6 @@ export const getById = internalQuery({
 });
 
 /**
- * Get pending approval actions for a ticket
- */
-export const getPendingByTicket = internalQuery({
-  args: {
-    ticketId: v.id("tickets"),
-  },
-  handler: async (ctx, args) => {
-    return await paginatedCollect(
-      ctx.db
-        .query("ticketActions")
-        .withIndex("by_ticket_and_status", (q) =>
-          q.eq("ticketId", args.ticketId).eq("status", "pending_approval"),
-        ),
-    );
-  },
-});
-
-/**
  * Get all actions for a ticket
  */
 export const listByTicket = internalQuery({

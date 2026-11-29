@@ -1,7 +1,6 @@
 import { internalMutation } from "../_generated/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { DatabaseWriter } from "../_generated/server";
 import {
   getExactGitHubInstallation,
   isGitHubInstallationReady,
@@ -169,38 +168,5 @@ export const create = internalMutation({
     });
 
     return learningId;
-  },
-});
-
-/** Delete every learning owned by one repository. */
-export async function deleteLearningsByRepository(
-  db: DatabaseWriter,
-  repositoryId: Id<"repositories">,
-): Promise<number> {
-  let deletedCount = 0;
-
-  while (true) {
-    const learnings = await db
-      .query("repoLearnings")
-      .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
-      .take(50);
-
-    if (learnings.length === 0) break;
-
-    for (const learning of learnings) {
-      await db.delete(learning._id);
-      deletedCount++;
-    }
-  }
-
-  return deletedCount;
-}
-
-export const deleteByRepository = internalMutation({
-  args: {
-    repositoryId: v.id("repositories"),
-  },
-  handler: async (ctx, args) => {
-    return deleteLearningsByRepository(ctx.db, args.repositoryId);
   },
 });

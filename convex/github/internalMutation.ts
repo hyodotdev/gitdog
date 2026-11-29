@@ -295,19 +295,6 @@ export const saveInstallation = internalMutation({
   },
 });
 
-export const markInstallationSuspended = internalMutation({
-  args: {
-    installationId: v.number(),
-  },
-  returns: v.union(v.number(), v.null()),
-  handler: async (ctx, args): Promise<number | null> =>
-    await beginInstallationAccessRemovalTransaction(
-      ctx,
-      args.installationId,
-      false,
-    ),
-});
-
 /** Gate repository work before checking a signed suspend/deleted webhook live. */
 export const beginInstallationWebhookAccessStateAttestation = internalMutation({
   args: {
@@ -1289,37 +1276,6 @@ export const recoverPendingAccessRestoreIndexes = internalMutation({
         { repositoryId: repository._id },
       );
     }
-  },
-});
-
-export const markInstallationActiveAfterReconciliation = internalMutation({
-  args: {
-    installationId: v.number(),
-    expectedAccessSuspendedAt: v.union(v.number(), v.null()),
-  },
-  returns: v.boolean(),
-  handler: async (ctx, args): Promise<boolean> => {
-    const installation = await getExactGitHubInstallation(
-      ctx,
-      args.installationId,
-    );
-    if (
-      !installation ||
-      installation.repositoryAccessRemovalDeleteInstallation === true ||
-      installation.accessSuspendedAt !==
-        (args.expectedAccessSuspendedAt ?? undefined)
-    ) {
-      return false;
-    }
-    await ctx.db.patch(installation._id, {
-      accessSuspendedAt: undefined,
-      repositoryAccessRemovalGeneration: undefined,
-      repositoryAccessRemovalCursor: undefined,
-      repositoryAccessRemovalDeleteInstallation: undefined,
-      repositoryAccessRemovalPhase: undefined,
-      updatedAt: Math.max(Date.now(), installation.updatedAt + 1),
-    });
-    return true;
   },
 });
 

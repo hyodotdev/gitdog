@@ -1995,29 +1995,6 @@ export const addChatMessage = internalMutation({
   },
 });
 
-/**
- * Set user feedback (for request changes)
- */
-export const setUserFeedback = internalMutation({
-  args: {
-    actionId: v.id("ticketActions"),
-    feedback: v.string(),
-  },
-  handler: async (ctx, args) => {
-    const action = await ctx.db.get(args.actionId);
-    if (!action) throw new Error("Action not found");
-    const access = await getActiveTicketWorkflow(ctx, action.ticketId);
-    if (!access.active) throw new Error(access.reason);
-    await cancelResultRecovery(ctx, action);
-    await ctx.db.patch(action._id, {
-      userFeedback: args.feedback,
-      status: "pending", // Reset to pending for regeneration
-      proposalVersion: action.proposalVersion + 1,
-      ...clearedResultRecovery(),
-    });
-  },
-});
-
 /** Complete only the exact execution claim that performed or reconciled it. */
 export const completeClaimedExecution = internalMutation({
   args: {

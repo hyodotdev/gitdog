@@ -290,26 +290,3 @@ export const createLog = internalMutation({
     });
   },
 });
-
-/**
- * Update a payment log status
- */
-export const updateLogStatus = internalMutation({
-  args: {
-    logId: v.id("paymentLogs"),
-    status: v.union(
-      v.literal("success"),
-      v.literal("failed"),
-      v.literal("pending"),
-      v.literal("refunded"),
-      v.literal("canceled"),
-    ),
-    errorMessage: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    await ctx.db.patch(args.logId, {
-      status: args.status,
-      errorMessage: args.errorMessage,
-    });
-  },
-});

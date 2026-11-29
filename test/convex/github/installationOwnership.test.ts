@@ -555,50 +555,6 @@ describe("GitHub installation ownership persistence", () => {
     });
   });
 
-  it("does not clear a newer suspension after stale reconciliation", async () => {
-    vi.useFakeTimers();
-    const t = convexTest(schema, modules);
-    const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
-    await insertInstallation(t, ownerId, 345);
-    await t.mutation(
-      internal.github.internalMutation.markInstallationSuspended,
-      { installationId: 345 },
-    );
-    const suspensionEpoch = await t.run(async (ctx) => {
-      const installation = await ctx.db
-        .query("githubInstallations")
-        .withIndex("by_installation_id", (q) => q.eq("installationId", 345))
-        .first();
-      if (installation?.accessSuspendedAt === undefined) {
-        throw new Error("Suspension fixture missing");
-      }
-      return installation.accessSuspendedAt;
-    });
-    const newerEpoch = await t.mutation(
-      internal.github.internalMutation.markInstallationSuspended,
-      { installationId: 345 },
-    );
-
-    expect(newerEpoch).not.toBe(suspensionEpoch);
-    expect(
-      await t.mutation(
-        internal.github.internalMutation
-          .markInstallationActiveAfterReconciliation,
-        {
-          installationId: 345,
-          expectedAccessSuspendedAt: suspensionEpoch,
-        },
-      ),
-    ).toBe(false);
-    const installation = await t.run(async (ctx) =>
-      ctx.db
-        .query("githubInstallations")
-        .withIndex("by_installation_id", (q) => q.eq("installationId", 345))
-        .first(),
-    );
-    expect(installation?.accessSuspendedAt).toBe(newerEpoch);
-  });
-
   it("allows the verified owner to refresh metadata without changing ownership", async () => {
     vi.useFakeTimers();
     const t = convexTest(schema, modules);

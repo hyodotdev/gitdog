@@ -1,7 +1,6 @@
 import { internalQuery } from "../_generated/server";
 import type { Doc } from "../_generated/dataModel";
 import { v } from "convex/values";
-import { paginatedCollect } from "../_utils/pagination";
 import { readRepositoryAiAccessSnapshot } from "../repositories/aiReadiness";
 import {
   getIncrementalIndexEligibility,
@@ -483,81 +482,6 @@ export const getRepositoryFilePathsPage = internalQuery({
 });
 
 /**
- * DEBUG: Check repository indexing status
- * Uses take() to get samples (for debug purposes, exact counts not needed)
- */
-export const debugRepositoryIndexing = internalQuery({
-  args: {
-    repositoryId: v.id("repositories"),
-  },
-  handler: async (ctx, args) => {
-    // Get repository
-    const repo = await ctx.db.get(args.repositoryId);
-
-    if (!repo) {
-      return { error: "Repository not found", repositoryId: args.repositoryId };
-    }
-
-    // Get sample file maps (exact count not critical for debug)
-    const sampleFileMaps = await ctx.db
-      .query("repoFileMap")
-      .withIndex("by_repository", (q) => q.eq("repositoryId", repo._id))
-      .take(100);
-
-    // Get sample chunks (without embeddings in response)
-    const sampleChunksRaw = await ctx.db
-      .query("repoChunks")
-      .withIndex("by_repository", (q) => q.eq("repositoryId", repo._id))
-      .take(10);
-
-    const sampleChunks = sampleChunksRaw.slice(0, 3).map((c) => ({
-      path: c.path,
-      symbols: c.symbols,
-      startLine: c.startLine,
-      endLine: c.endLine,
-      hasEmbedding: !!c.embedding,
-    }));
-
-    // Check sample file maps for blobs
-    const sampleFilesWithBlobs = await Promise.all(
-      sampleFileMaps.slice(0, 5).map(async (fm) => {
-        const blob = await ctx.db
-          .query("repoFileBlobs")
-          .withIndex("by_sha256", (q) => q.eq("sha256", fm.sha256))
-          .first();
-
-        return {
-          filePath: fm.filePath,
-          sha256: fm.sha256,
-          hasBlob: !!blob,
-          blobId: blob?._id,
-          storageId: blob?.storageId,
-        };
-      }),
-    );
-
-    const filesWithBlobs = sampleFilesWithBlobs.filter((f) => f.hasBlob);
-    const filesWithoutBlobs = sampleFilesWithBlobs.filter((f) => !f.hasBlob);
-
-    return {
-      repository: {
-        _id: repo._id,
-        githubRepo: repo.githubRepo,
-        indexVersion: repo.indexVersion,
-      },
-      sampleFileMapCount: sampleFileMaps.length,
-      sampleChunksCount: sampleChunksRaw.length,
-      sampleFilesWithBlobsCount: filesWithBlobs.length,
-      sampleFilesWithoutBlobsCount: filesWithoutBlobs.length,
-      sampleFilesWithBlobs: filesWithBlobs.slice(0, 5),
-      sampleFilesWithoutBlobs: filesWithoutBlobs.slice(0, 5),
-      sampleChunks,
-      note: "Counts are samples (up to 100 fileMaps, 10 chunks), not exact totals",
-    };
-  },
-});
-
-/**
  * Get stale file blobs for cache cleanup
  */
 export const getStaleFileBlobs = internalQuery({
@@ -575,78 +499,6 @@ export const getStaleFileBlobs = internalQuery({
         q.lt("lastAccessedAt", args.threshold),
       )
       .take(STALE_FILE_BLOB_BATCH_SIZE);
-  },
-});
-
-/**
- * Get repositories that need indexing (internal only)
- */
-export const getPendingIndexing = internalQuery({
-  args: {},
-  handler: async (ctx) => {
-    const repos = await paginatedCollect(
-      ctx.db
-        .query("repositories")
-        .withIndex("by_index_status", (q) => q.eq("indexStatus", "pending")),
-      { maxItems: 100 },
-    );
-
-    return repos;
-  },
-});
-
-/**
- * Get all active repositories for daily sync
- * Only returns repositories that are not currently indexing
- * Uses pagination to avoid 16MB read limit
- */
-export const getAllActiveRepositories = internalQuery({
-  args: {
-    limit: v.optional(v.number()),
-  },
-  handler: async (ctx, args) => {
-    const limit = args.limit || 100; // Default limit for daily sync
-
-    const allRepos = await paginatedCollect(ctx.db.query("repositories"));
-
-    // Filter to non-indexing repos and apply limit
-    return allRepos
-      .filter((repo) => repo.indexStatus !== "indexing")
-      .slice(0, limit);
-  },
-});
-
-/**
- * Get repositories that have completed indexing (for daily sync)
- * Only returns repositories with indexStatus === "completed"
- * Sorted by lastIndexedAt (oldest first) to ensure fair rotation
- * Uses pagination to avoid 16MB read limit
- */
-export const getCompletedRepositories = internalQuery({
-  args: {
-    limit: v.optional(v.number()),
-  },
-  handler: async (ctx, args) => {
-    const limit = args.limit || 500; // Default limit for daily sync rotation
-
-    const repos = await paginatedCollect(
-      ctx.db
-        .query("repositories")
-        .withIndex("by_index_status", (q) => q.eq("indexStatus", "completed")),
-      { maxItems: limit },
-    );
-
-    const eligibleRepos = repos.filter(
-      (repo) => getIncrementalIndexEligibility(repo).allowed,
-    );
-
-    // Sort by lastIndexedAt ascending (oldest first)
-    // This ensures repositories that haven't been synced recently get priority
-    return eligibleRepos.sort((a, b) => {
-      const aTime = a.lastIndexedAt ?? 0;
-      const bTime = b.lastIndexedAt ?? 0;
-      return aTime - bTime;
-    });
   },
 });
 
