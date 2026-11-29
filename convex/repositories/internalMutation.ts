@@ -270,60 +270,6 @@ export const updateInstallationId = internalMutation({
   },
 });
 
-/** Apply a fail-closed downgrade from a verified GitHub repository webhook. */
-export const downgradeEmbeddingPolicyMetadata = internalMutation({
-  args: {
-    repositoryId: v.id("repositories"),
-    expectedMetadataCheckedAt: v.optional(v.number()),
-    expectedInstallationId: v.number(),
-    expectedGithubRepositoryId: v.number(),
-    expectedGithubRepo: v.string(),
-    githubVisibility: v.union(
-      v.literal("public"),
-      v.literal("private"),
-      v.literal("internal"),
-      v.null(),
-    ),
-    licenseKey: v.union(v.string(), v.null()),
-    licenseSpdxId: v.union(v.string(), v.null()),
-  },
-  returns: v.union(v.number(), v.null()),
-  handler: async (ctx, args): Promise<number | null> => {
-    const [repository, installation] = await Promise.all([
-      ctx.db.get(args.repositoryId),
-      getExactGitHubInstallation(ctx, args.expectedInstallationId),
-    ]);
-    if (
-      !repository ||
-      !repository.isActive ||
-      repository.disconnectCleanupPending === true ||
-      repository.githubAccessRevokedAt !== undefined ||
-      repository.installationId !== args.expectedInstallationId ||
-      repository.githubRepositoryId !== args.expectedGithubRepositoryId ||
-      repository.githubRepo !== args.expectedGithubRepo ||
-      repository.repositoryMetadataCheckedAt !==
-        args.expectedMetadataCheckedAt ||
-      !isGitHubInstallationReady(installation) ||
-      installation.userId !== repository.userId
-    ) {
-      return null;
-    }
-
-    const now = Date.now();
-    const repositoryMetadataCheckedAt = nextMetadataRevision(repository);
-    await ctx.db.patch(args.repositoryId, {
-      githubVisibility: args.githubVisibility ?? undefined,
-      licenseKey: args.licenseKey ?? undefined,
-      licenseSpdxId: args.licenseSpdxId ?? undefined,
-      licenseOsiApproved: false,
-      licenseOsiCheckedAt: undefined,
-      repositoryMetadataCheckedAt,
-      updatedAt: now,
-    });
-    return repositoryMetadataCheckedAt;
-  },
-});
-
 /** Pause one repository removed from a GitHub App installation selection. */
 export const pauseRepositoryAfterAccessRemoval = internalMutation({
   args: {
