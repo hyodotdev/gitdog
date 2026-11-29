@@ -290,3 +290,30 @@ export const createLog = internalMutation({
     });
   },
 });
+
+// Open payment reviews named one per line in the daily report.
+const OPEN_REVIEW_REPORT_LIMIT = 20;
+
+/**
+ * Daily report of payment reviews still waiting for an admin, such as a paid
+ * webhook event Gitdog could not apply. Nothing else surfaces them, so each
+ * is logged until it is requeued or resolved.
+ */
+export const reportOpenSettlementReviews = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const open = await ctx.db
+      .query("paymentSettlementManualReviews")
+      .withIndex("by_status_and_expiration", (q) => q.eq("status", "open"))
+      .take(OPEN_REVIEW_REPORT_LIMIT + 1);
+    for (const review of open.slice(0, OPEN_REVIEW_REPORT_LIMIT))
+      console.error(
+        `Open payment review ${review._id} (${review.reviewType}, provider resource ${review.providerResourceId}): ${review.reason}`,
+      );
+    if (open.length > OPEN_REVIEW_REPORT_LIMIT)
+      console.error(
+        `More than ${OPEN_REVIEW_REPORT_LIMIT} payment reviews are open`,
+      );
+    return { open: open.length };
+  },
+});

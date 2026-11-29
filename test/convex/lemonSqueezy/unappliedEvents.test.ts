@@ -1,11 +1,14 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { api, internal } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { hasTrustedProEntitlement } from "../../../convex/subscriptions/entitlement";
 import schema from "../../../convex/schema";
+import { asUser } from "../../helpers/auth";
 import {
   DAY_MS,
+  insertAdmin,
   postWebhook,
   PRO_VARIANT_ID,
   SMALL_PACK_VARIANT_ID,
@@ -147,5 +150,70 @@ describe("paid events Gitdog cannot bind to an account", () => {
     // A redelivery keeps the one review.
     expect((await postWebhook(t, paidOrder(userId))).status).toBe(200);
     await expect(reviews(t)).resolves.toHaveLength(1);
+  });
+});
+
+describe("open payment reviews", () => {
+  async function openReview(t: ReturnType<typeof convexTest>) {
+    const response = await postWebhook(
+      t,
+      subscriptionEvent("subscription_created", undefined, "active"),
+    );
+    expect(response.status).toBe(200);
+    return (await reviews(t))[0];
+  }
+  const report = (t: ReturnType<typeof convexTest>) =>
+    t.mutation(
+      internal.paymentLogs.internalMutation.reportOpenSettlementReviews,
+      {},
+    );
+
+  it("are reported daily until an admin resolves one with a note", async () => {
+    const t = convexTest(schema, modules);
+    const review = await openReview(t);
+    vi.mocked(console.error).mockClear();
+    expect(await report(t)).toEqual({ open: 1 });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `Open payment review ${review._id} (webhook_event, provider resource 6601)`,
+      ),
+    );
+
+    const admin = await asUser(t, await insertAdmin(t));
+    const resolve = (note: string) =>
+      admin.mutation(api.admin.paymentMutation.resolveSettlementReview, {
+        manualReviewId: review._id,
+        note,
+      });
+    await expect(resolve(" Refunded in Lemon Squeezy ")).resolves.toEqual({
+      success: true,
+    });
+    // The same note again is a no-op; a different one is refused.
+    await expect(resolve("Refunded in Lemon Squeezy")).resolves.toEqual({
+      success: true,
+      idempotent: true,
+    });
+    await expect(resolve("Another note")).rejects.toMatchObject({
+      data: { code: "BAD_REQUEST" },
+    });
+    expect((await reviews(t))[0]).toMatchObject({
+      status: "resolved",
+      resolutionAction: "resolve",
+      resolutionNote: "Refunded in Lemon Squeezy",
+    });
+    expect(await report(t)).toEqual({ open: 0 });
+  });
+
+  it("are resolved only by an admin", async () => {
+    const t = convexTest(schema, modules);
+    const review = await openReview(t);
+    const userId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+    await expect(
+      (await asUser(t, userId)).mutation(
+        api.admin.paymentMutation.resolveSettlementReview,
+        { manualReviewId: review._id, note: "Handled" },
+      ),
+    ).rejects.toMatchObject({ data: { code: "FORBIDDEN" } });
+    expect((await reviews(t))[0]).toMatchObject({ status: "open" });
   });
 });

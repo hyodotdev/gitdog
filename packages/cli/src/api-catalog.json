@@ -40,6 +40,11 @@
     "args": "{\n    manualReviewId: v.id(\"paymentSettlementManualReviews\"),\n    evidenceReference: v.string(),\n    confirmRetry: v.literal(true),\n  }"
   },
   {
+    "path": "admin/paymentMutation:resolveSettlementReview",
+    "kind": "mutation",
+    "args": "{\n    manualReviewId: v.id(\"paymentSettlementManualReviews\"),\n    note: v.string(),\n  }"
+  },
+  {
     "path": "admin/paymentMutation:updatePaymentLog",
     "kind": "mutation",
     "args": "{\n    paymentLogId: v.id(\"paymentLogs\"),\n    adminNote: v.string(),\n  }"

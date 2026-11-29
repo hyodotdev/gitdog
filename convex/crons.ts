@@ -149,6 +149,14 @@ crons.daily(
   {},
 );
 
+// Name payment reviews an admin still has to requeue or resolve.
+crons.daily(
+  "report-open-payment-reviews",
+  { hourUTC: 3, minuteUTC: 30 },
+  internal.paymentLogs.internalMutation.reportOpenSettlementReviews,
+  {},
+);
+
 crons.daily(
   "trim-review-traces",
   { hourUTC: 3, minuteUTC: 40 },

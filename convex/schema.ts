@@ -1687,8 +1687,12 @@ const applicationTables = {
     currency: v.optional(v.string()),
     reason: v.string(),
     status: v.union(v.literal("open"), v.literal("resolved")),
-    resolutionAction: v.optional(v.literal("requeue")),
+    // "resolve": an admin closed it with `resolutionNote`, changing nothing.
+    resolutionAction: v.optional(
+      v.union(v.literal("requeue"), v.literal("resolve")),
+    ),
     resolutionEvidenceReference: v.optional(v.string()),
+    resolutionNote: v.optional(v.string()),
     resolvedAt: v.optional(v.number()),
     resolvedBy: v.optional(v.id("users")),
     expiresAt: v.number(),

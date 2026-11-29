@@ -757,6 +757,57 @@ export const updatePaymentLog = mutation({
   },
 });
 
+/**
+ * Admin: close a payment review that needs no change in Gitdog, such as a
+ * paid webhook event already handled in Lemon Squeezy, with a note saying
+ * why. Its event stays unapplied. An invoice review is requeued instead.
+ */
+export const resolveSettlementReview = mutation({
+  args: {
+    manualReviewId: v.id("paymentSettlementManualReviews"),
+    note: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const { isAdmin, userId: adminUserId } = await checkAdmin(ctx);
+    if (!isAdmin || !adminUserId) {
+      userError("FORBIDDEN", "Unauthorized: Admin access required");
+    }
+    const note = args.note.trim();
+    if (note.length === 0 || note.length > 500) {
+      userError("BAD_REQUEST", "A note of at most 500 characters is required");
+    }
+    const review = await ctx.db.get(args.manualReviewId);
+    if (!review) {
+      userError("NOT_FOUND", "Payment review not found");
+    }
+    if (review.reviewType === "invoice_processing") {
+      userError(
+        "BAD_REQUEST",
+        "Invoice processing reviews are requeued, not resolved",
+      );
+    }
+    if (review.status === "resolved") {
+      if (
+        review.resolutionAction === "resolve" &&
+        review.resolutionNote === note
+      ) {
+        return { success: true, idempotent: true };
+      }
+      userError("BAD_REQUEST", "Payment review was already resolved");
+    }
+    const now = Date.now();
+    await ctx.db.patch(review._id, {
+      status: "resolved",
+      resolutionAction: "resolve",
+      resolutionNote: note,
+      resolvedAt: now,
+      resolvedBy: adminUserId,
+      updatedAt: now,
+    });
+    return { success: true };
+  },
+});
+
 /** Admin: requeue one terminal invoice after recording external evidence. */
 export const requeueSubscriptionInvoiceReview = mutation({
   args: {
