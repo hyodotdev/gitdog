@@ -362,7 +362,11 @@
         "title": "リポジトリの接続を解除しますか？",
         "description": "<strong>{{owner}}/{{repo}}</strong>の接続を解除してもよろしいですか？このリポジトリのすべての自動化設定が削除されます。",
         "cancel": "キャンセル",
-        "confirm": "接続解除"
+        "confirm": "接続解除",
+        "warningTitle": "インデックス済みのデータはすべて完全に削除されます",
+        "warningIndex": "リポジトリのインデックスとファイルマッピング",
+        "warningLearnings_other": "過去のやり取りからGitdogが学習したガイドライン{{count}}件",
+        "irreversible": "この操作は元に戻せません。"
       },
       "disconnectSuccess": "リポジトリの接続が解除されました",
       "disconnectFailed": "リポジトリの接続解除に失敗しました",
@@ -797,7 +801,12 @@
     },
     "ownerOnly": "オーナーのみがチームを管理できます",
     "remove": "削除",
-    "leave": "退出"
+    "leave": "退出",
+    "removeMemberLabel": "@{{username}}を削除",
+    "confirmRemoveTitle": "メンバーを削除しますか？",
+    "confirmRemoveMessage": "@{{username}}さんはすぐにこのリポジトリにアクセスできなくなります。",
+    "confirmLeaveTitle": "リポジトリから退出しますか？",
+    "confirmLeaveMessage": "オーナーに再度招待されるまで、このリポジトリにアクセスできなくなります。"
   },
   "notifications": {
     "title": "通知",

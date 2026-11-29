@@ -362,7 +362,12 @@
         "title": "Disconnect Repository?",
         "description": "Are you sure you want to disconnect <strong>{{owner}}/{{repo}}</strong>? This will remove all automation settings for this repository.",
         "cancel": "Cancel",
-        "confirm": "Disconnect"
+        "confirm": "Disconnect",
+        "warningTitle": "All indexed data will be permanently deleted",
+        "warningIndex": "The repository index and file mappings",
+        "warningLearnings_one": "{{count}} guideline Gitdog learned from past interactions",
+        "warningLearnings_other": "{{count}} guidelines Gitdog learned from past interactions",
+        "irreversible": "This action cannot be undone."
       },
       "disconnectSuccess": "Repository disconnected successfully",
       "disconnectFailed": "Failed to disconnect repository",
@@ -800,7 +805,12 @@
     },
     "ownerOnly": "Only the repository owner can manage team members.",
     "remove": "Remove",
-    "leave": "Leave"
+    "leave": "Leave",
+    "removeMemberLabel": "Remove @{{username}}",
+    "confirmRemoveTitle": "Remove member?",
+    "confirmRemoveMessage": "@{{username}} will lose access to this repository right away.",
+    "confirmLeaveTitle": "Leave repository?",
+    "confirmLeaveMessage": "You will lose access to this repository until the owner invites you again."
   },
   "notifications": {
     "title": "Notifications",

@@ -54,11 +54,13 @@ export function NotificationBell() {
     return { title: notification.title, message: notification.message };
   };
 
-  const handleNotificationClick = async (
+  const handleNotificationClick = (
     notification: NonNullable<typeof unreadNotifications>[0],
   ) => {
-    // Mark as read
-    await markAsRead({ notificationId: notification._id });
+    // Marking as read must not block navigation when it fails
+    void markAsRead({ notificationId: notification._id }).catch((error) =>
+      console.error("Failed to mark notification as read:", error),
+    );
 
     // Navigate based on notification type
     switch (notification.type) {

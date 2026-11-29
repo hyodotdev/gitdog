@@ -362,7 +362,11 @@
         "title": "저장소 연결을 해제하시겠습니까?",
         "description": "<strong>{{owner}}/{{repo}}</strong> 연결을 해제하시겠습니까? 이 저장소의 모든 자동화 설정이 제거됩니다.",
         "cancel": "취소",
-        "confirm": "연결 해제"
+        "confirm": "연결 해제",
+        "warningTitle": "인덱싱된 모든 데이터가 영구적으로 삭제됩니다",
+        "warningIndex": "저장소 인덱스와 파일 매핑",
+        "warningLearnings_other": "이전 상호작용에서 Gitdog가 학습한 가이드라인 {{count}}개",
+        "irreversible": "이 작업은 되돌릴 수 없습니다."
       },
       "disconnectSuccess": "저장소 연결이 해제되었습니다",
       "disconnectFailed": "저장소 연결 해제 실패",
@@ -797,7 +801,12 @@
     },
     "ownerOnly": "저장소 소유자만 팀 멤버를 관리할 수 있습니다.",
     "remove": "삭제",
-    "leave": "나가기"
+    "leave": "나가기",
+    "removeMemberLabel": "@{{username}} 제거",
+    "confirmRemoveTitle": "멤버를 제거하시겠습니까?",
+    "confirmRemoveMessage": "@{{username}}님은 즉시 이 저장소에 접근할 수 없게 됩니다.",
+    "confirmLeaveTitle": "저장소에서 나가시겠습니까?",
+    "confirmLeaveMessage": "소유자가 다시 초대할 때까지 이 저장소에 접근할 수 없습니다."
   },
   "notifications": {
     "title": "알림",

@@ -1,10 +1,12 @@
 import { X, CheckCircle, AlertCircle, Info } from "lucide-react";
 import { toasts, dismissToast } from "../../utils/signals/toast";
 import { useSignals } from "@preact/signals-react/runtime";
+import { useTranslation } from "react-i18next";
 import { cn } from "../../utils/cn";
 
 export function ToastContainer() {
   useSignals();
+  const { t } = useTranslation();
 
   return (
     <div
@@ -84,7 +86,7 @@ export function ToastContainer() {
               "dark:hover:text-gray-300",
             )}
             type="button"
-            aria-label="Close"
+            aria-label={t("common.close")}
           >
             <X size={16} />
           </button>

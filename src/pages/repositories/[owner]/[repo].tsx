@@ -12,10 +12,11 @@ import { getErrorMessage } from "../../../utils/errorMessages";
 import { Accordion } from "../../../components/uis/Accordion";
 import { Checkbox } from "../../../components/uis/Checkbox";
 import { LoadingIndicator } from "../../../components/uis/LoadingIndicator";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { cn } from "../../../utils/cn";
 import { IndexingStatus } from "../../home/IndexingStatus";
 import { Button } from "../../../components/uis/Button";
+import { Modal } from "../../../components/uis/Modal";
 import { TeamSection } from "../../../components/TeamSection";
 import { resolveGitHubAppSlug } from "../connectFlow";
 
@@ -904,112 +905,83 @@ export function RepositorySettingsPage() {
           </div>
 
           {/* Disconnect Confirmation Modal */}
-          {isOwner && showDisconnectConfirm && (
-            <div
-              className={cn(
-                "fixed inset-0 bg-black/50 flex items-center justify-center z-50",
-              )}
+          {isOwner && (
+            <Modal
+              isOpen={showDisconnectConfirm}
+              onClose={() => {
+                if (!disconnecting) setShowDisconnectConfirm(false);
+              }}
+              title={t("repositories.settings.disconnectModal.title")}
+              className="max-w-md"
             >
+              <p className={cn("text-gray-600 mb-4", "dark:text-gray-400")}>
+                <Trans
+                  i18nKey="repositories.settings.disconnectModal.description"
+                  values={{ owner, repo }}
+                  components={{ strong: <strong /> }}
+                />
+              </p>
               <div
                 className={cn(
-                  "relative p-8 max-w-md w-full mx-4",
-                  "bg-white",
-                  "border-2 border-gray-200",
-                  "dark:bg-black dark:border-gray-800",
+                  "p-4 mb-6",
+                  "bg-red-50 dark:bg-red-900/20",
+                  "border border-red-200 dark:border-red-800",
                 )}
               >
-                <button
-                  onClick={() => setShowDisconnectConfirm(false)}
-                  className={cn(
-                    "absolute top-4 right-4 text-gray-400",
-                    "transition-colors",
-                    "hover:text-black",
-                    "dark:hover:text-white",
-                  )}
-                  aria-label="Close"
-                >
-                  <X size={24} />
-                </button>
-                <h3
-                  className={cn(
-                    "text-2xl font-brand font-bold text-black mb-4 pr-8",
-                    "dark:text-white",
-                  )}
-                >
-                  {t("repositories.settings.disconnectModal.title")}
-                </h3>
                 <p
-                  className={cn("text-gray-600 mb-4", "dark:text-gray-400")}
-                  dangerouslySetInnerHTML={{
-                    __html: t(
-                      "repositories.settings.disconnectModal.description",
-                      {
-                        owner,
-                        repo,
-                      },
-                    ),
-                  }}
-                />
-                {/* Warning about data loss */}
-                <div
                   className={cn(
-                    "p-4 mb-6",
-                    "bg-red-50 dark:bg-red-900/20",
-                    "border border-red-200 dark:border-red-800",
+                    "text-sm font-medium text-red-800 dark:text-red-200 mb-2",
                   )}
                 >
-                  <p
-                    className={cn(
-                      "text-sm font-medium text-red-800 dark:text-red-200 mb-2",
-                    )}
-                  >
-                    ⚠️ Warning: All indexed data will be permanently deleted
-                  </p>
-                  <ul
-                    className={cn(
-                      "text-xs text-red-700 dark:text-red-300 list-disc ml-4 space-y-1",
-                    )}
-                  >
-                    <li>Code structure analysis and file mappings</li>
-                    <li>Dependency graphs and indexing data</li>
-                    {learningCount && learningCount > 0 && (
-                      <li className="font-semibold">
-                        {learningCount} AI learned guideline
-                        {learningCount > 1 ? "s" : ""} from past interactions
-                      </li>
-                    )}
-                  </ul>
-                  <p
-                    className={cn(
-                      "text-xs text-red-700 dark:text-red-300 mt-2 font-medium",
-                    )}
-                  >
-                    This action cannot be undone.
-                  </p>
-                </div>
-                <div className={cn("flex gap-3")}>
-                  <Button
-                    variant="secondary"
-                    size="lg"
-                    onClick={() => setShowDisconnectConfirm(false)}
-                    className="flex-1"
-                    disabled={disconnecting}
-                  >
-                    {t("repositories.settings.disconnectModal.cancel")}
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="lg"
-                    onClick={handleDisconnect}
-                    loading={disconnecting}
-                    icon={!disconnecting && <Trash2 size={16} />}
-                    className="flex-1"
-                  >
-                    {t("repositories.settings.disconnectModal.confirm")}
-                  </Button>
-                </div>
+                  {t("repositories.settings.disconnectModal.warningTitle")}
+                </p>
+                <ul
+                  className={cn(
+                    "text-xs text-red-700 dark:text-red-300 list-disc ml-4 space-y-1",
+                  )}
+                >
+                  <li>
+                    {t("repositories.settings.disconnectModal.warningIndex")}
+                  </li>
+                  {learningCount !== undefined && learningCount > 0 && (
+                    <li className="font-semibold">
+                      {t(
+                        "repositories.settings.disconnectModal.warningLearnings",
+                        { count: learningCount },
+                      )}
+                    </li>
+                  )}
+                </ul>
+                <p
+                  className={cn(
+                    "text-xs text-red-700 dark:text-red-300 mt-2 font-medium",
+                  )}
+                >
+                  {t("repositories.settings.disconnectModal.irreversible")}
+                </p>
               </div>
-            </div>
+              <div className={cn("flex gap-3")}>
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  onClick={() => setShowDisconnectConfirm(false)}
+                  className="flex-1"
+                  disabled={disconnecting}
+                >
+                  {t("repositories.settings.disconnectModal.cancel")}
+                </Button>
+                <Button
+                  variant="danger"
+                  size="lg"
+                  onClick={handleDisconnect}
+                  loading={disconnecting}
+                  icon={!disconnecting && <Trash2 size={16} />}
+                  className="flex-1"
+                >
+                  {t("repositories.settings.disconnectModal.confirm")}
+                </Button>
+              </div>
+            </Modal>
           )}
 
           {/* Logs Modal */}

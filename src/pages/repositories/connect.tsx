@@ -1065,7 +1065,7 @@ export function RepositoryConnect() {
                                   setConnectingRepo(null);
                                 }
                               }}
-                              disabled={connectingRepo === repo.id}
+                              disabled={connectingRepo !== null}
                               className={cn(
                                 "w-full p-4 text-left group",
                                 "bg-white",

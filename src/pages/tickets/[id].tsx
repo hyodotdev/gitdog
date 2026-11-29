@@ -1095,7 +1095,7 @@ export function TicketDetailPage() {
                                         setApprovingActionId(null);
                                       }
                                     }}
-                                    disabled={isApproving}
+                                    disabled={isApproving || isRejecting}
                                     className={cn(
                                       "flex items-center gap-2 px-4 py-2",
                                       "bg-green-600 text-white font-medium",
@@ -1165,7 +1165,7 @@ export function TicketDetailPage() {
                                         setRejectingActionId(null);
                                       }
                                     }}
-                                    disabled={isRejecting}
+                                    disabled={isApproving || isRejecting}
                                     className={cn(
                                       "flex items-center gap-2 px-4 py-2",
                                       "border border-gray-300 text-gray-700 font-medium",
