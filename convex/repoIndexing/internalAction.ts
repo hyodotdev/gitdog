@@ -330,46 +330,20 @@ export const triggerIncrementalIndex = internalAction({
 export const cleanupOldFileCache = internalAction({
   args: {},
   handler: async (ctx): Promise<{ checked: number; deleted: number }> => {
-    const now = Date.now();
     const ONE_WEEK = 7 * 24 * 60 * 60 * 1000; // 1 week in milliseconds
 
-    // Get a bounded batch of blobs not accessed in the last week.
-    const staleBlobs = await ctx.runQuery(
-      internal.repoIndexing.internalQuery.getStaleFileBlobs,
-      {
-        threshold: now - ONE_WEEK,
-      },
+    // One mutation checks and deletes a bounded batch of blobs not accessed
+    // in the last week.
+    const result = await ctx.runMutation(
+      internal.repoIndexing.mutation.deleteStaleFileBlobs,
+      { threshold: Date.now() - ONE_WEEK },
     );
 
-    console.log(`Found ${staleBlobs.length} stale file blobs to clean up`);
+    console.log(
+      `Deleted ${result.deleted} of ${result.checked} stale file blobs`,
+    );
 
-    let deleted = 0;
-
-    for (const blob of staleBlobs) {
-      try {
-        // Delete blob record (storage deletion happens inside mutation now)
-        const wasDeleted = await ctx.runMutation(
-          internal.repoIndexing.mutation.deleteFileBlobIfStale,
-          {
-            blobId: blob._id,
-            threshold: now - ONE_WEEK,
-          },
-        );
-
-        if (wasDeleted) {
-          deleted++;
-        }
-      } catch {
-        console.error("Failed to delete stale file blob");
-      }
-    }
-
-    console.log(`Deleted ${deleted} stale file blobs`);
-
-    return {
-      checked: staleBlobs.length,
-      deleted,
-    };
+    return result;
   },
 });
 

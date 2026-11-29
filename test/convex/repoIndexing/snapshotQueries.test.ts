@@ -10,6 +10,8 @@ const modules = {
     import("../../../convex/_generated/api"),
   "../../../convex/repoIndexing/internalQuery.ts": () =>
     import("../../../convex/repoIndexing/internalQuery"),
+  "../../../convex/repoIndexing/mutation.ts": () =>
+    import("../../../convex/repoIndexing/mutation"),
   "../../../convex/ragV2/internalQuery.ts": () =>
     import("../../../convex/ragV2/internalQuery"),
 };
@@ -101,14 +103,17 @@ describe("repository snapshot queries", () => {
       }
     });
 
-    const blobs = await t.query(
-      internal.repoIndexing.internalQuery.getStaleFileBlobs,
-      { threshold: now },
-    );
+    expect(
+      await t.mutation(internal.repoIndexing.mutation.deleteStaleFileBlobs, {
+        threshold: now,
+      }),
+    ).toEqual({ checked: 100, deleted: 100 });
 
-    expect(blobs).toHaveLength(100);
-    expect(blobs.every((blob) => blob.accessCount === 6)).toBe(true);
-    expect(blobs[0]?.sha256).toBe("too-frequently-accessed-0");
+    const remaining = await t.run((ctx) =>
+      ctx.db.query("repoFileBlobs").withIndex("by_last_accessed").collect(),
+    );
+    expect(remaining).toHaveLength(150);
+    expect(remaining[0]?.sha256).toBe("too-frequently-accessed-100");
   });
 
   it("returns file metadata only from the requested index version", async () => {

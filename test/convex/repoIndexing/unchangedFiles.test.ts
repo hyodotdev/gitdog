@@ -688,6 +688,55 @@ describe("unchanged file reuse", () => {
     });
   });
 
+  it("evicts every stale blob of a cleanup run in one mutation", async () => {
+    const t = convexTest(schema, modules);
+    const { repositoryId } = await insertIndexingRepository(t);
+    await insertFileMap(t, repositoryId, "kept.ts", "sha-kept", 4);
+    const storageIds = await t.run(async (ctx) => {
+      const old = Date.now() - 8 * 24 * 60 * 60 * 1_000;
+      const ids = [];
+      for (const sha256 of ["sha-kept", "sha-gone-1", "sha-gone-2"]) {
+        const storageId = await ctx.storage.store(new Blob([sha256]));
+        ids.push(storageId);
+        await ctx.db.insert("repoFileBlobs", {
+          sha256,
+          storageId,
+          size: sha256.length,
+          createdAt: old,
+          lastAccessedAt: old,
+          accessCount: 1,
+        });
+      }
+      await ctx.db.insert("repoFileBlobs", {
+        sha256: "sha-recent",
+        storageId: await ctx.storage.store(new Blob(["recent"])),
+        size: 6,
+        createdAt: old,
+        lastAccessedAt: Date.now(),
+        accessCount: 1,
+      });
+      return ids;
+    });
+
+    expect(
+      await t.action(
+        internal.repoIndexing.internalAction.cleanupOldFileCache,
+        {},
+      ),
+    ).toEqual({ checked: 3, deleted: 2 });
+
+    const state = await t.run(async (ctx) => ({
+      blobs: (await ctx.db.query("repoFileBlobs").collect()).map(
+        (blob) => blob.sha256,
+      ),
+      urls: await Promise.all(
+        storageIds.map((storageId) => ctx.storage.getUrl(storageId)),
+      ),
+    }));
+    expect(state.blobs.sort()).toEqual(["sha-kept", "sha-recent"]);
+    expect(state.urls).toEqual([expect.any(String), null, null]);
+  });
+
   it("rechecks a referenced stale blob only after a long interval", async () => {
     const t = convexTest(schema, modules);
     const { repositoryId } = await insertIndexingRepository(t);
@@ -705,19 +754,18 @@ describe("unchanged file reuse", () => {
     });
     const threshold = Date.now() - 7 * 24 * 60 * 60 * 1_000;
     expect(
-      await t.mutation(internal.repoIndexing.mutation.deleteFileBlobIfStale, {
-        blobId,
+      await t.mutation(internal.repoIndexing.mutation.deleteStaleFileBlobs, {
         threshold,
       }),
-    ).toBe(false);
+    ).toEqual({ checked: 1, deleted: 0 });
     const blob = await t.run((ctx) => ctx.db.get(blobId));
     expect(blob?.lastAccessedAt).toBeGreaterThanOrEqual(
       Date.now() + REFERENCED_BLOB_RECHECK_MS - 1_000,
     );
-    const stale = await t.query(
-      internal.repoIndexing.internalQuery.getStaleFileBlobs,
-      { threshold },
-    );
-    expect(stale).toHaveLength(0);
+    expect(
+      await t.mutation(internal.repoIndexing.mutation.deleteStaleFileBlobs, {
+        threshold,
+      }),
+    ).toEqual({ checked: 0, deleted: 0 });
   });
 });

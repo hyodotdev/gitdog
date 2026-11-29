@@ -1453,11 +1453,10 @@ describe("prepareIncrementalIndex", () => {
     expect(reused.result).toBe(true);
     expect(reused.now).toBeGreaterThanOrEqual(now);
     expect(
-      await t.mutation(internal.repoIndexing.mutation.deleteFileBlobIfStale, {
-        blobId,
+      await t.mutation(internal.repoIndexing.mutation.deleteStaleFileBlobs, {
         threshold: now - 7 * 24 * 60 * 60 * 1000,
       }),
-    ).toBe(false);
+    ).toEqual({ checked: 0, deleted: 0 });
 
     const state = await t.run(async (ctx) => ({
       blob: await ctx.db.get(blobId),
@@ -1534,18 +1533,11 @@ describe("prepareIncrementalIndex", () => {
     });
     await t.run(async (ctx) => ctx.db.delete(fixture.fileMapId));
 
-    const candidates = await t.query(
-      internal.repoIndexing.internalQuery.getStaleFileBlobs,
-      { threshold },
-    );
-    expect(candidates.map((blob) => blob._id)).toContain(fixture.blobId);
-
     await expect(
-      t.mutation(internal.repoIndexing.mutation.deleteFileBlobIfStale, {
-        blobId: fixture.blobId,
+      t.mutation(internal.repoIndexing.mutation.deleteStaleFileBlobs, {
         threshold,
       }),
-    ).resolves.toBe(true);
+    ).resolves.toEqual({ checked: 1, deleted: 1 });
     await expect(
       t.run(async (ctx) => ({
         blob: await ctx.db.get(fixture.blobId),
@@ -1625,10 +1617,10 @@ describe("prepareIncrementalIndex", () => {
 
     const cleanup = await mutationWithTime(
       t,
-      internal.repoIndexing.mutation.deleteFileBlobIfStale,
-      { blobId, threshold: now - 7 * 24 * 60 * 60 * 1000 },
+      internal.repoIndexing.mutation.deleteStaleFileBlobs,
+      { threshold: now - 7 * 24 * 60 * 60 * 1000 },
     );
-    expect(cleanup.result).toBe(false);
+    expect(cleanup.result).toEqual({ checked: 1, deleted: 0 });
     expect(cleanup.now).toBeGreaterThanOrEqual(now);
 
     const state = await t.run(async (ctx) => ({

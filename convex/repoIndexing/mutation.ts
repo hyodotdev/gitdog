@@ -2313,34 +2313,51 @@ export const cleanupOldChunks = internalMutation({
   },
 });
 
-export const deleteFileBlobIfStale = internalMutation({
+const STALE_FILE_BLOB_BATCH_SIZE = 100;
+
+/**
+ * Evict one bounded batch of blobs last accessed before `threshold`, in a
+ * single transaction.
+ */
+export const deleteStaleFileBlobs = internalMutation({
   args: {
-    blobId: v.id("repoFileBlobs"),
     threshold: v.number(),
   },
-  handler: async (ctx, args): Promise<boolean> => {
-    const blob = await ctx.db.get(args.blobId);
-    if (!blob || blob.lastAccessedAt >= args.threshold) {
-      return false;
+  handler: async (ctx, args): Promise<{ checked: number; deleted: number }> => {
+    if (!Number.isFinite(args.threshold)) {
+      return { checked: 0, deleted: 0 };
     }
+    const staleBlobs = await ctx.db
+      .query("repoFileBlobs")
+      .withIndex("by_last_accessed", (q) =>
+        q.lt("lastAccessedAt", args.threshold),
+      )
+      .take(STALE_FILE_BLOB_BATCH_SIZE);
 
-    const referencedFile = await ctx.db
-      .query("repoFileMap")
-      .withIndex("by_sha256", (q) => q.eq("sha256", blob.sha256))
-      .first();
-    if (referencedFile) {
-      // Unchanged files reuse their blobs without touching them, so a
-      // referenced blob is rechecked once per REFERENCED_BLOB_RECHECK_MS
-      // instead of coming back into the stale window every week.
-      await ctx.db.patch(args.blobId, {
-        lastAccessedAt: Date.now() + REFERENCED_BLOB_RECHECK_MS,
-      });
-      return false;
+    let deleted = 0;
+    for (const blob of staleBlobs) {
+      const referencedFile = await ctx.db
+        .query("repoFileMap")
+        .withIndex("by_sha256", (q) => q.eq("sha256", blob.sha256))
+        .first();
+      if (referencedFile) {
+        // Unchanged files reuse their blobs without touching them, so a
+        // referenced blob is rechecked once per REFERENCED_BLOB_RECHECK_MS
+        // instead of coming back into the stale window every week.
+        await ctx.db.patch(blob._id, {
+          lastAccessedAt: Date.now() + REFERENCED_BLOB_RECHECK_MS,
+        });
+        continue;
+      }
+
+      // A stored file that is already gone must not fail the whole batch.
+      if ((await ctx.db.system.get(blob.storageId)) !== null) {
+        await ctx.storage.delete(blob.storageId);
+      }
+      await ctx.db.delete(blob._id);
+      deleted++;
     }
-
-    await ctx.storage.delete(blob.storageId);
-    await ctx.db.delete(args.blobId);
-    return true;
+    return { checked: staleBlobs.length, deleted };
   },
 });
 

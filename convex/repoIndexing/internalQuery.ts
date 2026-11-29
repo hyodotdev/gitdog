@@ -19,8 +19,6 @@ interface RepositoryFilePageItem {
   hasBlob?: boolean;
 }
 
-const STALE_FILE_BLOB_BATCH_SIZE = 100;
-
 /** Whether every stored file map is current, so readers ignore generations. */
 function usesPathFileMapLayout(repository: Doc<"repositories">): boolean {
   return repository.fileMapLayout === "path_v1";
@@ -523,27 +521,6 @@ export const getRepositoryFilePathsPage = internalQuery({
       cursor: page.isDone ? null : page.continueCursor,
       hasMore: !page.isDone,
     };
-  },
-});
-
-/**
- * Get stale file blobs for cache cleanup
- */
-export const getStaleFileBlobs = internalQuery({
-  args: {
-    threshold: v.number(), // Timestamp threshold
-  },
-  handler: async (ctx, args) => {
-    if (!Number.isFinite(args.threshold)) {
-      return [];
-    }
-
-    return await ctx.db
-      .query("repoFileBlobs")
-      .withIndex("by_last_accessed", (q) =>
-        q.lt("lastAccessedAt", args.threshold),
-      )
-      .take(STALE_FILE_BLOB_BATCH_SIZE);
   },
 });
 
