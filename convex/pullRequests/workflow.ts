@@ -19,6 +19,71 @@ import {
 } from "./errors";
 import type { DiscussionEntry } from "./github";
 import {
+  BATCH_HEAD_CONTEXT_CHARS,
+  CARRIED_CANDIDATES_CHARS,
+  COMPACT_CHANGE_DIFF_CHARS,
+  COMPACT_CHANGE_FILES,
+  COMPACT_CHANGE_LINES,
+  COMPACT_DESCRIPTION_CHARS,
+  COMPACT_GUIDE_CONTEXT_CHARS,
+  COMPACT_GUIDE_EXCERPT_CHARS,
+  CONVERSATION_BYTES,
+  COVERAGE_PASS_REQUEST,
+  COVERAGE_PASS_SOURCE,
+  DESCRIPTION_CHARS,
+  FINAL_REQUEST_END_MS,
+  FINAL_TIMEOUT_MS,
+  GUIDE_CONTEXT_CHARS,
+  GUIDE_EXCERPT_CHARS,
+  HEAD_CONTEXT_CHARS,
+  IMPORT_SCAN_CHARS,
+  INITIAL_REQUEST_BYTES,
+  LAST_TURNS_WARNING,
+  LATE_REQUEST_END_MS,
+  LISTED_GUIDES,
+  LISTED_OTHER_PATHS,
+  MAX_BATCH_COVERAGE_PASSES,
+  MAX_COVERAGE_PASSES,
+  MAX_EVIDENCE_CORRECTIONS,
+  MAX_FILE_READS,
+  MAX_FORMAT_CORRECTIONS,
+  MAX_GUIDES,
+  MAX_PATH_QUERY,
+  MAX_REFUTATION_QUOTE,
+  MAX_SEARCH_FILES,
+  MAX_SEARCH_PATTERN,
+  MAX_TOOL_CALLS,
+  MIN_REFUTATION_QUOTE,
+  MIN_SEARCH_PATTERN,
+  MIN_SLOW_TIMEOUT_MS,
+  MIN_SUGGESTION_CONFIDENCE,
+  OPTIONAL_PASS_CUTOFF_MS,
+  PRELOAD_CALLERS,
+  PRELOAD_CALLER_CHARS,
+  PRELOAD_DEPENDENCIES,
+  PRELOAD_DEPENDENCY_CHARS,
+  PRELOAD_READS,
+  REQUEST_END_MS,
+  REVIEW_OUTPUT_TOKENS,
+  REVIEW_REQUEST_TIMEOUT_MS,
+  REVIEW_TURNS,
+  SEARCH_PATHS_CHARS,
+  SEARCH_PATHS_RESULTS,
+  SHOWN_CHANGED_FILE_REQUEST_BYTES,
+  SHOWN_CONTEXT_REQUEST_BYTES,
+  SLOW_REQUEST_MIN_MS,
+  SMALL_CHANGE_DIFF_CHARS,
+  SMALL_CHANGE_FILES,
+  SMALL_CHANGE_HEAD_CONTEXT_CHARS,
+  SMALL_CHANGE_LINES,
+  SOURCE_BUDGET_CHARS,
+  SOURCE_PASS_STOP_CHARS,
+  SUGGESTED_PATHS,
+  TITLE_CHARS,
+  TOOL_CALLS_PER_TURN,
+  TOOL_RESULTS_CHARS,
+} from "./limits";
+import {
   MAX_REVIEW_FINDINGS,
   validOpenRequests,
   type OpenRequest,
@@ -34,8 +99,6 @@ import {
   type Finding,
   type ReadEvidence,
 } from "./review";
-
-const REVIEW_OUTPUT_TOKENS = 16_384;
 
 const tools: ToolDefinition[] = [
   {
@@ -94,7 +157,7 @@ function confidentCandidates(
     typeof value !== "object" ||
     !("findings" in value) ||
     !Array.isArray(value.findings) ||
-    value.findings.length > 8
+    value.findings.length > MAX_REVIEW_FINDINGS
   )
     return value;
   return {
@@ -120,7 +183,8 @@ function confidentCandidates(
           groupPaths.has(item.path),
       )
       .map((item: unknown) =>
-        (allowSuggestions === false || (confidenceOf(item) ?? 1) < 0.95) &&
+        (allowSuggestions === false ||
+          (confidenceOf(item) ?? 1) < MIN_SUGGESTION_CONFIDENCE) &&
         item !== null &&
         typeof item === "object" &&
         "suggestion" in item &&
@@ -182,46 +246,6 @@ function relativeSourcePaths(path: string, source: string, known: Set<string>) {
   return [...result];
 }
 
-// Up to 8 guides plus 8 preloaded files leave 8 of the 24 file reads for tools.
-const PRELOAD_READS = 8;
-
-// Changed files the main review never read are reviewed afterwards in fresh
-// requests of their own. Each pass shows up to this much head source.
-const COVERAGE_PASS_SOURCE = 90_000;
-const COVERAGE_PASS_REQUEST = 150_000;
-const MAX_COVERAGE_PASSES = 8;
-// A batch group covers the few files its main review did not read in at most
-// this many passes; the groups themselves cover the rest of a large change.
-// The per-batch quota hold does not count these passes: each request's own
-// reservation is what keeps spend within the account limit.
-const MAX_BATCH_COVERAGE_PASSES = 2;
-// Request timing, measured from when the action started. Convex stops an
-// action at 10 minutes, and a request cut off mid-flight leaves its usage
-// unknown, which blocks the account's AI work for 30 minutes.
-// - No request runs past REQUEST_END_MS, however long it waited to start; the
-//   provider enforces it when sending, and does not send one that would get
-//   less than its minimum time (30 seconds, SLOW_REQUEST_MIN_MS for slow ones).
-// - Requests wait up to REQUEST_TIMEOUT_MS by default: a reasoning model can
-//   spend over two minutes on the turn that writes its findings.
-// - Slow requests after the main review aim to end by LATE_REQUEST_END_MS, and
-//   the closing synthesis by FINAL_REQUEST_END_MS (up to FINAL_TIMEOUT_MS),
-//   each getting at least MIN_SLOW_TIMEOUT_MS.
-// - Optional passes (coverage passes, second looks, the second check of a
-//   refutation) start only before OPTIONAL_PASS_CUTOFF_MS, leaving room for
-//   what has to follow.
-const REQUEST_END_MS = 9 * 60_000;
-const REQUEST_TIMEOUT_MS = 4 * 60_000;
-const FINAL_REQUEST_END_MS = 7 * 60_000;
-const FINAL_TIMEOUT_MS = 5 * 60_000;
-const LATE_REQUEST_END_MS = 8 * 60_000;
-const MIN_SLOW_TIMEOUT_MS = 2 * 60_000;
-const SLOW_REQUEST_MIN_MS = 90_000;
-const OPTIONAL_PASS_CUTOFF_MS = 4 * 60_000;
-// The main review's turns. The state each turn shows how many are left, so a
-// model that keeps exploring answers before the slower closing synthesis.
-const REVIEW_TURNS = 8;
-// The largest request a review conversation may send.
-const CONVERSATION_BYTES = 180_000;
 // After the main review, focused second looks at the same source. Each one
 // resends the main review's last request with only its closing state
 // replaced, so the repository context and sources are read from the prompt
@@ -347,7 +371,7 @@ export async function reviewWithContext(args: {
     minTimeMs: SLOW_REQUEST_MIN_MS,
   });
   const lateRequest = () =>
-    slowRequest(LATE_REQUEST_END_MS, REQUEST_TIMEOUT_MS);
+    slowRequest(LATE_REQUEST_END_MS, REVIEW_REQUEST_TIMEOUT_MS);
   const discussion = args.discussion ?? [];
   // The latest answer's unaddressed reviewer requests.
   let openRequests: OpenRequest[] = [];
@@ -398,7 +422,7 @@ export async function reviewWithContext(args: {
       missing: true,
       suggestedPaths: [...knownPaths(ref)]
         .filter((p) => p.split("/").at(-1)?.toLowerCase() === filename)
-        .slice(0, 8),
+        .slice(0, SUGGESTED_PATHS),
       warning:
         "This path is absent from the commit file inventory. Discover the actual path with search_paths before reading it. No source was inspected.",
     };
@@ -416,7 +440,7 @@ export async function reviewWithContext(args: {
       () =>
         args.provider.chat(messages, {
           endBy,
-          timeoutMs: REQUEST_TIMEOUT_MS,
+          timeoutMs: REVIEW_REQUEST_TIMEOUT_MS,
           ...options,
         }),
     );
@@ -435,7 +459,11 @@ export async function reviewWithContext(args: {
   let cappedReads = 0;
   const readCapReached = (path: string, ref: "head" | "base") => {
     const key = `${ref}:${path}`;
-    return !sourceCache.has(key) && !groupSources.has(key) && cappedReads >= 24;
+    return (
+      !sourceCache.has(key) &&
+      !groupSources.has(key) &&
+      cappedReads >= MAX_FILE_READS
+    );
   };
   const read = async (path: string, ref: "head" | "base"): Promise<string> => {
     const key = `${ref}:${path}`;
@@ -454,7 +482,7 @@ export async function reviewWithContext(args: {
   const recordRead = (path: string, ref: "head" | "base", content: string) => {
     const existing = reads.find((r) => r.path === path && r.ref === ref);
     const additional = content.length - (existing?.content.length ?? 0);
-    if (readBudget + additional > 100_000)
+    if (readBudget + additional > SOURCE_BUDGET_CHARS)
       throw new Error("Review source budget exhausted");
     readBudget += additional;
     if (existing) existing.content = content;
@@ -490,18 +518,24 @@ export async function reviewWithContext(args: {
     guides.add(path);
   const guidePaths = [...guides].filter((p) => args.basePaths.includes(p));
   const smallChange =
-    args.files.length <= 2 &&
-    args.files.reduce((sum, f) => sum + f.additions + f.deletions, 0) <= 20 &&
-    JSON.stringify(args.files).length <= 4000;
+    args.files.length <= SMALL_CHANGE_FILES &&
+    args.files.reduce((sum, f) => sum + f.additions + f.deletions, 0) <=
+      SMALL_CHANGE_LINES &&
+    JSON.stringify(args.files).length <= SMALL_CHANGE_DIFF_CHARS;
   const compactChange =
-    args.files.length <= 8 &&
-    args.files.reduce((sum, f) => sum + f.additions + f.deletions, 0) <= 100 &&
-    JSON.stringify(args.files).length <= 12_000;
-  const contextLimit = compactChange ? 4000 : 12_000;
-  const perGuideLimit = compactChange ? 1000 : 3000;
+    args.files.length <= COMPACT_CHANGE_FILES &&
+    args.files.reduce((sum, f) => sum + f.additions + f.deletions, 0) <=
+      COMPACT_CHANGE_LINES &&
+    JSON.stringify(args.files).length <= COMPACT_CHANGE_DIFF_CHARS;
+  const contextLimit = compactChange
+    ? COMPACT_GUIDE_CONTEXT_CHARS
+    : GUIDE_CONTEXT_CHARS;
+  const perGuideLimit = compactChange
+    ? COMPACT_GUIDE_EXCERPT_CHARS
+    : GUIDE_EXCERPT_CHARS;
   const context: Array<ReadEvidence & { truncated: boolean }> = [];
   for (const path of guidePaths) incompleteGuides.add(path);
-  for (const path of guidePaths.slice(0, 8)) {
+  for (const path of guidePaths.slice(0, MAX_GUIDES)) {
     // Reserve room for the serialized path, ref and truncation metadata too.
     const entry = { path, ref: "base" as const, content: "", truncated: true };
     const available = Math.min(
@@ -557,18 +591,21 @@ export async function reviewWithContext(args: {
     }));
   // A batched group leaves source budget for the reviewer's own tool reads.
   const headContextLimit = smallChange
-    ? 12_000
+    ? SMALL_CHANGE_HEAD_CONTEXT_CHARS
     : args.batchGroup && !compactChange
-      ? 40_000
-      : 60_000;
-  let description = args.body.slice(0, compactChange ? 1200 : 8000);
+      ? BATCH_HEAD_CONTEXT_CHARS
+      : HEAD_CONTEXT_CHARS;
+  let description = args.body.slice(
+    0,
+    compactChange ? COMPACT_DESCRIPTION_CHARS : DESCRIPTION_CHARS,
+  );
   const descriptionTruncated = description.length < args.body.length;
   const reviewTools = descriptionTruncated
     ? [...tools, descriptionTool]
     : tools;
   const initialMetadata = (sources = headContext) => ({
     repository: args.repository,
-    title: args.title.slice(0, 500),
+    title: args.title.slice(0, TITLE_CHARS),
     description,
     descriptionTruncated,
     uninspectedChangedPaths: args.files
@@ -576,8 +613,8 @@ export async function reviewWithContext(args: {
         (f) => !sources.some((r) => r.path === f.filename && r.ref === "head"),
       )
       .map((f) => f.filename),
-    incompleteGuidePaths: [...incompleteGuides].slice(0, 8),
-    additionalGuideCount: Math.max(0, incompleteGuides.size - 8),
+    incompleteGuidePaths: [...incompleteGuides].slice(0, LISTED_GUIDES),
+    additionalGuideCount: Math.max(0, incompleteGuides.size - LISTED_GUIDES),
     guideContextWarning:
       "Guide excerpts and the guide path list may be incomplete. Discover other guides with search_paths. Use read_file at base for truncated or omitted guides when conventions or compatibility affect a finding. Never infer omitted content.",
     unavailableContextPaths: [...unavailablePaths],
@@ -627,7 +664,7 @@ export async function reviewWithContext(args: {
     // Use the same UTF-8/escaping estimate as billing before claiming source
     // inspection, so optional preparation stays bounded. Billing holds up to
     // a quarter more for the cache write of this prefix.
-    if (initialBytes(prepared) > 90_000) return true;
+    if (initialBytes(prepared) > INITIAL_REQUEST_BYTES) return true;
     headContext.push(evidence);
     preparedReads.push(evidence);
     return true;
@@ -662,24 +699,24 @@ export async function reviewWithContext(args: {
             b.split("/").length - a.split("/").length ||
             (a < b ? -1 : a > b ? 1 : 0),
         )
-        .slice(0, 2);
+        .slice(0, PRELOAD_CALLERS);
       for (const path of callers) {
         const content = await readOptionalContext(path, "head");
         if (
           content !== null &&
-          content.length <= 8000 &&
+          content.length <= PRELOAD_CALLER_CHARS &&
           relativeSourcePaths(path, content, headPaths).some((dependency) =>
             changedPaths.has(dependency),
           )
         )
-          await preloadHead(path, 8000);
+          await preloadHead(path, PRELOAD_CALLER_CHARS);
       }
       const dependencies = new Set<string>();
       for (const file of args.files) {
         const shown = headContext.some((r) => r.path === file.filename)
           ? sourceCache.get(`head:${file.filename}`)
           : undefined;
-        if (shown === undefined || shown.length > 8000) continue;
+        if (shown === undefined || shown.length > IMPORT_SCAN_CHARS) continue;
         for (const path of relativeSourcePaths(
           file.filename,
           shown,
@@ -688,13 +725,13 @@ export async function reviewWithContext(args: {
           if (!headContext.some((r) => r.path === path)) dependencies.add(path);
         }
       }
-      for (const path of [...dependencies].slice(0, 4))
-        await preloadHead(path, 4000);
+      for (const path of [...dependencies].slice(0, PRELOAD_DEPENDENCIES))
+        await preloadHead(path, PRELOAD_DEPENDENCY_CHARS);
     }
   }
   // Later unavailable-path metadata can increase the prepared request too.
   // Commit evidence only after the final initial envelope has been bounded.
-  while (headContext.length > 0 && initialBytes() > 90_000) {
+  while (headContext.length > 0 && initialBytes() > INITIAL_REQUEST_BYTES) {
     headContext.pop();
     preparedReads.pop();
   }
@@ -729,7 +766,7 @@ export async function reviewWithContext(args: {
   let validationFeedback: Record<string, unknown> | undefined;
   const addObservation = (result: Record<string, unknown>) => {
     observations.push(result);
-    while (JSON.stringify(observations).length > 12_000) {
+    while (JSON.stringify(observations).length > TOOL_RESULTS_CHARS) {
       observations.shift();
       omittedObservations++;
     }
@@ -756,13 +793,16 @@ export async function reviewWithContext(args: {
                 !reads.some((r) => r.ref === "head" && r.path === f.filename),
             )
             .map((f) => f.filename),
-          incompleteGuidePaths: [...incompleteGuides].slice(0, 8),
-          additionalGuideCount: Math.max(0, incompleteGuides.size - 8),
+          incompleteGuidePaths: [...incompleteGuides].slice(0, LISTED_GUIDES),
+          additionalGuideCount: Math.max(
+            0,
+            incompleteGuides.size - LISTED_GUIDES,
+          ),
           unavailableContextPaths: [...unavailablePaths],
           recentToolResults: observations,
           omittedToolResultCount: omittedObservations,
           ...(turnsLeft === undefined ? {} : { turnsLeft }),
-          ...(turnsLeft !== undefined && turnsLeft <= 2
+          ...(turnsLeft !== undefined && turnsLeft <= LAST_TURNS_WARNING
             ? {
                 turnWarning:
                   "This is one of the last turns. Return findings from the source shown now; a turn without findings may end the review with less.",
@@ -794,15 +834,16 @@ export async function reviewWithContext(args: {
       const previous = { messages, readBudget, content: shown?.content };
       const guide = incompleteGuides.has(path);
       const fits =
-        readBudget + content.length - (shown?.content.length ?? 0) <= 100_000;
+        readBudget + content.length - (shown?.content.length ?? 0) <=
+        SOURCE_BUDGET_CHARS;
       if (fits) {
         recordRead(path, ref, content);
         rebuildMessages();
       }
       const limit =
         ref === "head" && args.files.some((f) => f.filename === path)
-          ? 176_000
-          : 150_000;
+          ? SHOWN_CHANGED_FILE_REQUEST_BYTES
+          : SHOWN_CONTEXT_REQUEST_BYTES;
       if (!fits || requestBytes() > limit) {
         if (fits) {
           if (shown && previous.content !== undefined)
@@ -835,7 +876,7 @@ export async function reviewWithContext(args: {
     } catch (error) {
       if (!(error instanceof ReviewResponseFormatError)) throw error;
       if (
-        formatCorrections >= 1 ||
+        formatCorrections >= MAX_FORMAT_CORRECTIONS ||
         !reads.some(
           (r) =>
             r.ref === "head" && args.files.some((f) => f.filename === r.path),
@@ -993,8 +1034,8 @@ export async function reviewWithContext(args: {
         typeof r.id === "string" &&
         "quote" in r &&
         typeof r.quote === "string" &&
-        r.quote.trim().length >= 12 &&
-        r.quote.length <= 1500 &&
+        r.quote.trim().length >= MIN_REFUTATION_QUOTE &&
+        r.quote.length <= MAX_REFUTATION_QUOTE &&
         !refuted.has(r.id) &&
         refutes(r.id, r.quote)
       )
@@ -1119,7 +1160,7 @@ export async function reviewWithContext(args: {
     reviewContextMessage(
       {
         repository: args.repository,
-        title: args.title.slice(0, 500),
+        title: args.title.slice(0, TITLE_CHARS),
         description,
         descriptionTruncated: description.length < args.body.length,
         changedFiles: files.map((file) => ({
@@ -1132,7 +1173,7 @@ export async function reviewWithContext(args: {
         otherChangedPaths: args.files
           .filter((f) => !files.includes(f))
           .map((f) => f.filename)
-          .slice(0, 80),
+          .slice(0, LISTED_OTHER_PATHS),
         guideContextWarning:
           "Guide excerpts may be incomplete. Never infer omitted content.",
       },
@@ -1454,7 +1495,7 @@ export async function reviewWithContext(args: {
     for (const file of args.files) {
       const { filename } = file;
       // Stop fetching once the source budget cannot take another file.
-      if (readBudget >= 96_000) break;
+      if (readBudget >= SOURCE_PASS_STOP_CHARS) break;
       if (
         excludedPaths.includes(filename) ||
         unavailablePaths.has(filename) ||
@@ -1517,12 +1558,15 @@ export async function reviewWithContext(args: {
     if (response.finishReason === "tool_use" && response.toolUse?.length) {
       // Calls past the budget are refused, not fatal: the review answers
       // from the source it already has.
-      const allowed = response.toolUse.slice(0, Math.min(6, 24 - calls));
+      const allowed = response.toolUse.slice(
+        0,
+        Math.min(TOOL_CALLS_PER_TURN, MAX_TOOL_CALLS - calls),
+      );
       if (allowed.length === 0) break;
       const refused = response.toolUse.length - allowed.length;
       if (refused > 0)
         addObservation({
-          error: `${refused} tool calls were not run. Use at most 6 tool calls per turn; ${24 - calls - allowed.length} remain for this review.`,
+          error: `${refused} tool calls were not run. Use at most ${TOOL_CALLS_PER_TURN} tool calls per turn; ${MAX_TOOL_CALLS - calls - allowed.length} remain for this review.`,
         });
       for (const tool of allowed) {
         calls++;
@@ -1584,10 +1628,10 @@ export async function reviewWithContext(args: {
         } else if (
           tool.name === "search_code" &&
           typeof tool.input.pattern === "string" &&
-          tool.input.pattern.length >= 3 &&
-          tool.input.pattern.length <= 100 &&
+          tool.input.pattern.length >= MIN_SEARCH_PATTERN &&
+          tool.input.pattern.length <= MAX_SEARCH_PATTERN &&
           Array.isArray(tool.input.paths) &&
-          tool.input.paths.length <= 6 &&
+          tool.input.paths.length <= MAX_SEARCH_FILES &&
           tool.input.paths.every((p) => typeof p === "string" && safePath(p)) &&
           (tool.input.ref === "head" || tool.input.ref === "base")
         ) {
@@ -1623,7 +1667,7 @@ export async function reviewWithContext(args: {
             matchedPaths,
             missingPaths,
             unavailablePaths: unavailable,
-            suggestedPaths: [...suggestions].slice(0, 8),
+            suggestedPaths: [...suggestions].slice(0, SUGGESTED_PATHS),
             warning:
               "Only matching source in SOURCE blocks was inspected. Missing paths were not fetched; use search_paths for actual filenames. Do not infer unavailable contents.",
           });
@@ -1632,22 +1676,23 @@ export async function reviewWithContext(args: {
           descriptionTruncated &&
           Object.keys(tool.input).length === 0
         ) {
-          description = args.body.slice(0, 8000);
+          description = args.body.slice(0, DESCRIPTION_CHARS);
           addObservation({
             tool: tool.name,
-            truncated: args.body.length > 8000,
+            truncated: args.body.length > DESCRIPTION_CHARS,
           });
         } else if (
           tool.name === "search_paths" &&
           typeof tool.input.query === "string" &&
-          tool.input.query.length <= 200
+          tool.input.query.length <= MAX_PATH_QUERY
         ) {
           const requested = tool.input.query.trim().toLowerCase();
           const q = requested === "*" || requested === "." ? "" : requested;
           const paths = args.paths.filter((p) => p.toLowerCase().includes(q));
           const visible: string[] = [];
-          for (const path of paths.slice(0, 80)) {
-            if (JSON.stringify([...visible, path]).length > 6000) break;
+          for (const path of paths.slice(0, SEARCH_PATHS_RESULTS)) {
+            if (JSON.stringify([...visible, path]).length > SEARCH_PATHS_CHARS)
+              break;
             visible.push(path);
           }
           addObservation({
@@ -1689,10 +1734,10 @@ export async function reviewWithContext(args: {
     } catch (error) {
       if (
         !(error instanceof ReviewEvidenceError) ||
-        evidenceCorrections >= 1 ||
+        evidenceCorrections >= MAX_EVIDENCE_CORRECTIONS ||
         !knownPaths(error.source.ref).has(error.source.path) ||
         unavailablePaths.has(error.source.path) ||
-        JSON.stringify(value).length > 32_000
+        JSON.stringify(value).length > CARRIED_CANDIDATES_CHARS
       )
         throw error;
       evidenceCorrections++;
@@ -1710,7 +1755,8 @@ export async function reviewWithContext(args: {
     if (needsSource() && !sourceRetried && turn < REVIEW_TURNS - 1) {
       sourceRetried = true;
       const carried =
-        findings.length === 0 || JSON.stringify(value).length > 32_000
+        findings.length === 0 ||
+        JSON.stringify(value).length > CARRIED_CANDIDATES_CHARS
           ? undefined
           : value;
       const readCount = reads.length;

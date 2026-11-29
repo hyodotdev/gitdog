@@ -100,6 +100,7 @@ import type * as pullRequests_github from "../pullRequests/github.js";
 import type * as pullRequests_internalAction from "../pullRequests/internalAction.js";
 import type * as pullRequests_internalMutation from "../pullRequests/internalMutation.js";
 import type * as pullRequests_internalQuery from "../pullRequests/internalQuery.js";
+import type * as pullRequests_limits from "../pullRequests/limits.js";
 import type * as pullRequests_records from "../pullRequests/records.js";
 import type * as pullRequests_review from "../pullRequests/review.js";
 import type * as pullRequests_webhook from "../pullRequests/webhook.js";
@@ -272,6 +273,7 @@ declare const fullApi: ApiFromModules<{
   "pullRequests/internalAction": typeof pullRequests_internalAction;
   "pullRequests/internalMutation": typeof pullRequests_internalMutation;
   "pullRequests/internalQuery": typeof pullRequests_internalQuery;
+  "pullRequests/limits": typeof pullRequests_limits;
   "pullRequests/records": typeof pullRequests_records;
   "pullRequests/review": typeof pullRequests_review;
   "pullRequests/webhook": typeof pullRequests_webhook;
