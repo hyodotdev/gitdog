@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { stripVTControlCharacters } from "node:util";
 
-export const VERSION = "0.5.1";
+export const VERSION = "0.6.0";
 export const DOG = String.raw`
   ▗██▄▄                      ▄▄██▖
   ██▀▜██▙▄  ▙▄            ▄▟██▛▀██
@@ -74,14 +74,17 @@ export function errorMessage(error: unknown): string {
 export function unreachable(url: string, error: unknown): Error {
   const failure = asRecord(error);
   const cause = asRecord(failure?.cause);
-  const reason =
-    failure?.name === "TimeoutError"
-      ? "timed out"
-      : [cause?.code, cause?.message, failure?.message].find(
-          (value) => typeof value === "string" && value.length > 0,
-        );
+  const origin = new URL(url).origin;
+  if (failure?.name === "TimeoutError")
+    return new Error(
+      `The request to Gitdog at ${origin} timed out. It may still finish on the server; check its result before running it again.`,
+      { cause: error },
+    );
+  const reason = [cause?.code, cause?.message, failure?.message].find(
+    (value) => typeof value === "string" && value.length > 0,
+  );
   return new Error(
-    `Cannot reach Gitdog at ${new URL(url).origin} (${String(reason ?? "network error")}). Check your network connection.`,
+    `Cannot reach Gitdog at ${origin} (${String(reason ?? "network error")}). Check your network connection.`,
     { cause: error },
   );
 }
@@ -182,7 +185,9 @@ export class Ui {
         this.info(`Next page: --cursor ${JSON.stringify(record.nextCursor)}`);
       }
       if (record?.hasMore === true && record.nextCursor == null)
-        this.info("More results are available.");
+        this.info(
+          `Showing ${rows.length}. More results are available; use --offset and --limit for more.`,
+        );
       return;
     }
     process.stdout.write(

@@ -137,8 +137,7 @@ export class GitdogApi implements Api {
     if (this.ready && (!this.session || !tokenExpiresSoon(this.session.token)))
       return;
     const initial = await this.store.read();
-    if (!initial)
-      throw new Error("You are not logged in. Run npx gitdog@latest login.");
+    if (!initial) throw new Error(NOT_SIGNED_IN);
     if (initial.apiUrl !== this.apiUrl)
       throw new Error(
         "This session belongs to another API URL. Run npx gitdog@latest login --api-url <url> first.",

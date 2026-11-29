@@ -10,7 +10,7 @@ import {
   logout,
   validateAuthRedirect,
 } from "../dist/auth.js";
-import { GitdogApi } from "../dist/client.js";
+import { GitdogApi, NOT_SIGNED_IN } from "../dist/client.js";
 import { SessionStore, validateUrl } from "../dist/storage.js";
 import { unreachable } from "../dist/ui.js";
 import { CaptureUi, fixture, jwt, mockServer, unusedUrl } from "./helpers.mjs";
@@ -593,6 +593,21 @@ function useToken(t, value) {
   });
 }
 
+test("a call without a saved session uses the shared not-signed-in message", async (t) => {
+  const store = new SessionStore();
+  Object.defineProperty(store, "path", {
+    value: join(await fixture(t), "session.json"),
+  });
+  await assert.rejects(
+    new GitdogApi(
+      "https://example.convex.cloud",
+      "https://gitdog.dev",
+      store,
+    ).call("query", "users/query:getCurrentUser"),
+    (error) => error.message === NOT_SIGNED_IN,
+  );
+});
+
 test("an unreachable backend is named with the reason instead of fetch failed", async (t) => {
   const url = await unusedUrl();
   const store = await savedSession(t, url);
@@ -615,7 +630,7 @@ test("an unreachable backend is named with the reason instead of fetch failed", 
       "https://example.convex.cloud/api/query",
       new DOMException("The operation timed out.", "TimeoutError"),
     ).message,
-    /^Cannot reach Gitdog at https:\/\/example\.convex\.cloud \(timed out\)\./,
+    /^The request to Gitdog at https:\/\/example\.convex\.cloud timed out\. It may still finish on the server/,
   );
   assert.match(
     unreachable("https://example.convex.cloud", new TypeError("fetch failed"))

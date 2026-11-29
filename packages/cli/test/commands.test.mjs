@@ -481,6 +481,15 @@ test("all catalog paths are unique public functions and version matches the npm 
     await readFile(new URL("../package.json", import.meta.url), "utf8"),
   );
   assert.equal(VERSION, pkg.version);
+  const readme = await readFile(
+    new URL("../README.md", import.meta.url),
+    "utf8",
+  );
+  const pins = [
+    ...readme.matchAll(/(?:gitdog@|terminal\.svg\?v=)(\d+\.\d+\.\d+)/g),
+  ].map((match) => match[1]);
+  assert.ok(pins.length > 0);
+  assert.deepEqual([...new Set(pins)], [VERSION]);
 });
 
 test("sync failures are reported as failures rather than successful commands", async () => {
@@ -510,6 +519,20 @@ test("table output retains the next-page cursor", () => {
     nextCursor: "next-page",
   });
   assert.match(ui.messages.at(-1), /--cursor "next-page"/);
+});
+
+test("table output without a cursor names --offset for the next page", () => {
+  const ui = new CaptureUi();
+  ui.json = false;
+  ui.table = () => {};
+  Object.getPrototypeOf(Object.getPrototypeOf(ui)).output.call(ui, {
+    items: [{ title: "One" }, { title: "Two" }],
+    hasMore: true,
+  });
+  assert.equal(
+    ui.messages.at(-1),
+    "Showing 2. More results are available; use --offset and --limit for more.",
+  );
 });
 
 test("admin page sizes match the backend's 100-record limit", async () => {
@@ -719,7 +742,6 @@ test("a review request that starts no review fails unless the commit is covered"
     ["bot_author", /Review not started: .*opened by bots/],
     ["stale", /Review not started: .*newer update/],
     ["unavailable", /Review not started: .*pullRequestReviewsEnabled/],
-    ["not_allowed", /Full review not started/],
   ])
     await assert.rejects(request(status, "--full"), expected);
   for (const [status, expected] of [

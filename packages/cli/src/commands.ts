@@ -81,7 +81,7 @@ const PROVIDER_NAMES: Record<KeyProvider, string> = {
   openai: "OpenAI",
 };
 const PROVIDER_KEY_ERRORS: Record<string, string> = {
-  unauthorized: "You are not logged in. Run npx gitdog@latest login.",
+  unauthorized: NOT_SIGNED_IN,
   not_found: "No API key is saved for this provider.",
   malformed: "That does not look like an API key for this provider.",
   wrong_provider:
@@ -108,8 +108,6 @@ const REVIEW_NOT_STARTED: Record<string, string> = {
     "Review not started: Gitdog does not review pull requests opened by bots, such as Dependabot.",
   stale:
     "Review not started: Gitdog is processing a newer update to this pull request. Run reviews request again in a moment.",
-  not_allowed:
-    "Full review not started: only repository collaborators can request a full review.",
   unavailable:
     "Review not started: pull request reviews are not available for this project right now. Check that pullRequestReviewsEnabled is on (config get --remote), the project is enabled and account consent is complete.",
 };
