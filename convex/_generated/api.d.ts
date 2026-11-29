@@ -111,6 +111,7 @@ import type * as pullRequests_internalMutation from "../pullRequests/internalMut
 import type * as pullRequests_internalQuery from "../pullRequests/internalQuery.js";
 import type * as pullRequests_limits from "../pullRequests/limits.js";
 import type * as pullRequests_preload from "../pullRequests/preload.js";
+import type * as pullRequests_proposal from "../pullRequests/proposal.js";
 import type * as pullRequests_records from "../pullRequests/records.js";
 import type * as pullRequests_review from "../pullRequests/review.js";
 import type * as pullRequests_scope from "../pullRequests/scope.js";
@@ -302,6 +303,7 @@ declare const fullApi: ApiFromModules<{
   "pullRequests/internalQuery": typeof pullRequests_internalQuery;
   "pullRequests/limits": typeof pullRequests_limits;
   "pullRequests/preload": typeof pullRequests_preload;
+  "pullRequests/proposal": typeof pullRequests_proposal;
   "pullRequests/records": typeof pullRequests_records;
   "pullRequests/review": typeof pullRequests_review;
   "pullRequests/scope": typeof pullRequests_scope;

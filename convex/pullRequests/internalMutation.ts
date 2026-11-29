@@ -29,13 +29,12 @@ import {
 } from "./review";
 import { isBotPullRequestAuthor, REVIEW_BATCH_TOKEN_ESTIMATE } from "./github";
 import { REVIEW_TRACE_RETENTION_MS, reviewTraceStepValidator } from "./records";
+import {
+  openRequestValidator,
+  snapshotValidator,
+  type ReviewProposal,
+} from "./proposal";
 
-const snapshotValidator = v.object({
-  headSha: v.string(),
-  baseSha: v.string(),
-  title: v.string(),
-  body: v.string(),
-});
 const SUPERSEDED_REVIEW =
   "Pull request changed or closed; this review is superseded";
 
@@ -853,24 +852,23 @@ export const propose = internalMutation({
     actionId: v.id("ticketActions"),
     source: snapshotValidator,
     findings: v.array(findingValidator),
-    openRequests: v.optional(
-      v.array(v.object({ author: v.string(), request: v.string() })),
-    ),
+    openRequests: v.optional(v.array(openRequestValidator)),
     excludedPaths: v.array(v.string()),
     refusedPaths: v.optional(v.array(v.string())),
-    refusalCategories: v.optional(v.array(v.string())),
     fallbackFiles: v.optional(v.number()),
     filesRead: v.array(v.string()),
     page: v.optional(v.number()),
     group: v.optional(v.number()),
     next: v.optional(v.object({ page: v.number(), group: v.number() })),
     batchProgress: v.optional(reviewBatchProgressValidator),
-    // A single review's finding count when more were found than kept.
+    // The fields below describe a single (non-batched) review; a batch
+    // carries its own in batchProgress.
+    // The finding count when more were found than kept.
     findingCount: v.optional(v.number()),
-    // Coverage of a single (non-batched) review; batches carry their own.
     // The merge base the review compared against, so a later push can tell
     // whether a merge of the base branch brought new changes into the diff.
     mergeBaseSha: v.optional(v.string()),
+    refusalCategories: v.optional(v.array(v.string())),
     coverage: v.optional(
       v.object({
         changedFiles: v.number(),
@@ -1005,71 +1003,74 @@ export const propose = internalMutation({
     // approve, so "@gitdogai review" restores an approval a push such as a
     // base merge withdrew.
     const unpublished = verificationOnly || (nothingNew && !coverageComplete);
+    // A batch carries its merge base and refusal categories in its progress.
+    const mergeBaseSha = batch?.mergeBaseSha ?? args.mergeBaseSha;
+    const refusalCategories =
+      batch?.refusalCategories ?? args.refusalCategories;
+    const proposedChanges: ReviewProposal = {
+      source: args.source,
+      ...(batch
+        ? {
+            batchCount: batch.batchCount,
+            findingCount: batch.findingCount,
+            changedFiles: batch.changedFiles,
+            uncoveredFiles: batch.uncoveredFiles,
+            coverageLimited: batch.coverageLimited,
+            ...(batch.scope ? { reviewedSince: batch.scope.since } : {}),
+          }
+        : args.coverage
+          ? {
+              changedFiles: args.coverage.changedFiles,
+              uncoveredFiles: args.coverage.uncoveredFiles,
+              ...(args.coverage.since
+                ? { reviewedSince: args.coverage.since }
+                : {}),
+              ...(args.findingCount !== undefined
+                ? { findingCount: args.findingCount }
+                : {}),
+            }
+          : {}),
+      findings: args.findings,
+      ...(openRequests.length ? { openRequests } : {}),
+      excludedPaths: args.excludedPaths,
+      ...(args.refusedPaths?.length ? { refusedPaths: args.refusedPaths } : {}),
+      ...(refusalCategories?.length
+        ? { refusalCategories: refusalCategories }
+        : {}),
+      ...(args.fallbackFiles ? { fallbackFiles: args.fallbackFiles } : {}),
+      filesRead: args.filesRead,
+      ...(mergeBaseSha ? { mergeBaseSha } : {}),
+      coverageComplete,
+      // Approvers preview the posted summary and every finding, which a
+      // batched review posts inline like a single one.
+      suggestedResponse: [
+        reviewSummary(
+          batch?.findingCount ?? args.findingCount ?? args.findings.length,
+          args.source.headSha,
+          coverage,
+          [
+            ...((batch?.findingCount ?? args.findingCount ?? 0) >
+            args.findings.length
+              ? [
+                  `Showing the ${args.findings.length} highest-priority findings out of ${batch?.findingCount ?? args.findingCount}.`,
+                ]
+              : []),
+            ...refusalNotes(
+              args.refusedPaths,
+              refusalCategories,
+              args.fallbackFiles,
+            ),
+            ...openRequestNotes(openRequests),
+          ],
+        ),
+        ...args.findings.map(
+          (f) => `${f.path}:${f.line}\n${findingBody(f, suggestions)}`,
+        ),
+      ].join("\n\n"),
+    };
     await ctx.db.patch(action._id, {
       ...ENDED_BATCH,
-      proposedChanges: {
-        source: args.source,
-        ...(batch
-          ? {
-              batchCount: batch.batchCount,
-              findingCount: batch.findingCount,
-              changedFiles: batch.changedFiles,
-              uncoveredFiles: batch.uncoveredFiles,
-              coverageLimited: batch.coverageLimited,
-              ...(batch.scope ? { reviewedSince: batch.scope.since } : {}),
-            }
-          : args.coverage
-            ? {
-                changedFiles: args.coverage.changedFiles,
-                uncoveredFiles: args.coverage.uncoveredFiles,
-                ...(args.coverage.since
-                  ? { reviewedSince: args.coverage.since }
-                  : {}),
-                ...(args.findingCount !== undefined
-                  ? { findingCount: args.findingCount }
-                  : {}),
-              }
-            : {}),
-        findings: args.findings,
-        ...(openRequests.length ? { openRequests } : {}),
-        excludedPaths: args.excludedPaths,
-        ...(args.refusedPaths?.length
-          ? { refusedPaths: args.refusedPaths }
-          : {}),
-        ...(args.refusalCategories?.length
-          ? { refusalCategories: args.refusalCategories }
-          : {}),
-        ...(args.fallbackFiles ? { fallbackFiles: args.fallbackFiles } : {}),
-        filesRead: args.filesRead,
-        ...(args.mergeBaseSha ? { mergeBaseSha: args.mergeBaseSha } : {}),
-        coverageComplete,
-        // Approvers preview the posted summary and every finding, which a
-        // batched review posts inline like a single one.
-        suggestedResponse: [
-          reviewSummary(
-            batch?.findingCount ?? args.findingCount ?? args.findings.length,
-            args.source.headSha,
-            coverage,
-            [
-              ...((batch?.findingCount ?? args.findingCount ?? 0) >
-              args.findings.length
-                ? [
-                    `Showing the ${args.findings.length} highest-priority findings out of ${batch?.findingCount ?? args.findingCount}.`,
-                  ]
-                : []),
-              ...refusalNotes(
-                args.refusedPaths,
-                args.refusalCategories,
-                args.fallbackFiles,
-              ),
-              ...openRequestNotes(openRequests),
-            ],
-          ),
-          ...args.findings.map(
-            (f) => `${f.path}:${f.line}\n${findingBody(f, suggestions)}`,
-          ),
-        ].join("\n\n"),
-      },
+      proposedChanges,
       // The no-findings summary is fixed text, so it needs no approval.
       status: unpublished
         ? "completed"

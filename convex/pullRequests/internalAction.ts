@@ -32,6 +32,7 @@ import {
 } from "./github";
 import { reviewWithContext } from "./workflow";
 import { reviewGroup, type RunRecord } from "./group";
+import { parseReviewProposal } from "./proposal";
 import { summarizeReviewTrace } from "./records";
 import {
   hasReviewableDiff,
@@ -678,7 +679,6 @@ export const generate = internalAction({
       const {
         findings,
         refusedPaths,
-        refusalCategories,
         fallbackFiles,
         excludedPaths,
         filesRead,
@@ -687,19 +687,11 @@ export const generate = internalAction({
         actionId: args.actionId,
         source,
         page: args.page,
-        mergeBaseSha: data.baseSha,
         group: args.group,
         next,
         findings: findings.slice(0, MAX_REVIEW_FINDINGS),
         ...(openRequests.length ? { openRequests } : {}),
-        // Findings past the cap never become threads.
-        ...(!batched && findings.length > MAX_REVIEW_FINDINGS
-          ? { findingCount: findings.length }
-          : {}),
         refusedPaths: [...refusedPaths].slice(0, REVIEW_COVERAGE_PREVIEW),
-        ...(refusalCategories.size
-          ? { refusalCategories: [...refusalCategories] }
-          : {}),
         ...(fallbackFiles ? { fallbackFiles } : {}),
         excludedPaths: [...excludedPaths].slice(
           0,
@@ -709,32 +701,41 @@ export const generate = internalAction({
           0,
           batched ? REVIEW_COVERAGE_PREVIEW : undefined,
         ),
-        batchProgress: batched
-          ? batchProgress(tally, {
-              changedFiles: data.changedFiles,
-              mergeBaseSha: data.baseSha,
-              remainingBatches: next
-                ? groups.length -
-                  group -
-                  1 +
-                  minimumReviewBatches(data.changedFiles - fileKeys.size)
-                : 0,
-              pageLayout,
-              scope: batchScope,
-            })
-          : undefined,
-        coverage: batched
-          ? undefined
+        ...(batched
+          ? {
+              batchProgress: batchProgress(tally, {
+                changedFiles: data.changedFiles,
+                mergeBaseSha: data.baseSha,
+                remainingBatches: next
+                  ? groups.length -
+                    group -
+                    1 +
+                    minimumReviewBatches(data.changedFiles - fileKeys.size)
+                  : 0,
+                pageLayout,
+                scope: batchScope,
+              }),
+            }
           : {
-              changedFiles: presentFiles(data.files).length,
-              uncoveredFiles: tally.uncoveredFiles,
-              ...(scoped
-                ? {
-                    since: since?.headSha,
-                    ...(leftDiff ? { removedFiles: leftDiff } : {}),
-                  }
+              // Findings past the cap never become threads.
+              ...(findings.length > MAX_REVIEW_FINDINGS
+                ? { findingCount: findings.length }
                 : {}),
-            },
+              mergeBaseSha: data.baseSha,
+              ...(tally.refusalCategories.size
+                ? { refusalCategories: [...tally.refusalCategories] }
+                : {}),
+              coverage: {
+                changedFiles: presentFiles(data.files).length,
+                uncoveredFiles: tally.uncoveredFiles,
+                ...(scoped
+                  ? {
+                      since: since?.headSha,
+                      ...(leftDiff ? { removedFiles: leftDiff } : {}),
+                    }
+                  : {}),
+              },
+            }),
       });
       await recordRun();
     } catch (error) {
@@ -908,15 +909,9 @@ export const publish = internalAction({
             "Pull request changed after the review was generated" satisfies LifecycleChange,
           );
       }
-      const proposal = initial.action.proposedChanges;
-      const findings = proposal?.findings as Finding[];
-      const openRequests: OpenRequest[] = Array.isArray(proposal?.openRequests)
-        ? (proposal.openRequests as OpenRequest[])
-        : [];
-      if (!Array.isArray(findings) || findings.length > MAX_REVIEW_FINDINGS)
-        throw new Error("Review findings are invalid");
+      const proposal = parseReviewProposal(initial.action.proposedChanges);
+      const { findings, findingCount, openRequests } = proposal;
       // Re-read diff and evidence at publication, including after human approval.
-      const batched = typeof proposal.batchCount === "number";
       const data =
         findings.length === 0
           ? undefined
@@ -1021,7 +1016,7 @@ export const publish = internalAction({
           : true;
       // A follow-up with no new PR changes posts only to approve again.
       if (
-        proposal.changedFiles === 0 &&
+        proposal.coverage?.changedFiles === 0 &&
         findings.length === 0 &&
         (threadsOpen ||
           live.head.sha !== source.headSha ||
@@ -1048,10 +1043,6 @@ export const publish = internalAction({
           reason: "Review approval or repository settings changed",
         };
       }
-      const findingCount =
-        typeof proposal.findingCount === "number"
-          ? proposal.findingCount
-          : findings.length;
       if (prior) {
         if (prior.state === "APPROVED")
           await ctx.runMutation(
@@ -1099,18 +1090,7 @@ export const publish = internalAction({
           const suggestions =
             current.state.repository.settings.pullRequestSuggestionsEnabled !==
             false;
-          const coverage =
-            typeof proposal.changedFiles === "number" &&
-            typeof proposal.uncoveredFiles === "number"
-              ? {
-                  changedFiles: proposal.changedFiles,
-                  uncoveredFiles: proposal.uncoveredFiles,
-                  since:
-                    typeof proposal.reviewedSince === "string"
-                      ? proposal.reviewedSince
-                      : undefined,
-                }
-              : undefined;
+          const { coverage } = proposal;
           // Approve only a trusted author's fully covered changes with no
           // finding left open, including one an earlier Gitdog review
           // raised, and only while the reviewed commit is still the PR head.
@@ -1130,7 +1110,8 @@ export const publish = internalAction({
               { actionId: args.actionId },
             );
           // A follow-up with no new PR changes posts only to approve again.
-          const noChange = proposal.changedFiles === 0 && findingCount === 0;
+          const noChange =
+            proposal.coverage?.changedFiles === 0 && findingCount === 0;
           if (noChange && !approve) return null;
           const declined = refusalNotes(
             proposal.refusedPaths,
@@ -1190,20 +1171,14 @@ export const publish = internalAction({
           }
           // GitHub creates nothing when it rejects an inline comment, so a
           // batched review that cost many batches falls back to one body.
-          if (response.status === 422 && batched && findings.length) {
+          if (response.status === 422 && proposal.batch && findings.length) {
             await response.body?.cancel().catch(() => undefined);
             inlineFindings = false;
             response = await post({
               body: `${combinedReviewBody(
                 findings,
                 source.headSha,
-                {
-                  batchCount: proposal.batchCount,
-                  findingCount,
-                  changedFiles: proposal.changedFiles,
-                  uncoveredFiles: proposal.uncoveredFiles,
-                  since: coverage?.since,
-                },
+                proposal.batch,
                 suggestions,
                 declined,
               )}\n\n${marker}`,
