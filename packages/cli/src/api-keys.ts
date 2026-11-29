@@ -92,6 +92,11 @@ export async function assertUntrackedKeyPath(path: string): Promise<void> {
       /fatal: not a git repository/i.test(gitError.stderr ?? "")
     )
       return;
+    if (gitError.code === "ENOENT")
+      throw new Error(
+        "Git was not found, so the key path cannot be checked against a repository. Install Git, or omit --out to use the default private key location.",
+        { cause: error },
+      );
     throw new Error(
       "Could not verify the key path with Git. Fix Git configuration or choose the default private key location.",
       { cause: error },

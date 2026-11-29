@@ -409,6 +409,19 @@ test("key path checks follow directory symlinks and fail closed on Git errors", 
   );
 });
 
+test("a key path check without Git installed says Git was not found", async (t) => {
+  const directory = await fixture(t);
+  const path = process.env.PATH;
+  process.env.PATH = directory;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+  await assert.rejects(
+    assertUntrackedKeyPath(join(directory, "secret.json")),
+    /^Error: Git was not found, .* omit --out to use the default private key location\.$/,
+  );
+});
+
 test("an unreachable project key endpoint is named with the reason", async () => {
   const url = await unusedUrl();
   await assert.rejects(
