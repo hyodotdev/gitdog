@@ -297,7 +297,18 @@ export const refundTokens = mutation({
     ) {
       throw new Error("Lemon Squeezy refunds must be processed by its webhook");
     }
-    if (paymentLog.status === "refunded") {
+    // The refund row, not the credit's status, records that it was refunded.
+    const priorRefund = await ctx.db
+      .query("paymentLogs")
+      .withIndex("by_refund_of_payment_log", (q) =>
+        q.eq("refundOfPaymentLogId", paymentLog._id),
+      )
+      .first();
+    if (
+      priorRefund ||
+      paymentLog.refundedAt !== undefined ||
+      paymentLog.status === "refunded"
+    ) {
       return { success: true, alreadyRefunded: true };
     }
     if (paymentLog.status !== "success") {
@@ -381,6 +392,7 @@ export const refundTokens = mutation({
       adminNote: args.adminNote || `Refunded ${args.tokensToRefund} tokens`,
       refundedAt: Date.now(),
       refundedBy: adminUserId || undefined,
+      refundOfPaymentLogId: paymentLog._id,
       createdAt: now,
     });
 
@@ -705,36 +717,23 @@ export const reactivateSubscription = mutation({
 });
 
 /**
- * Admin: Update payment log status/note
+ * Admin: Update a payment log's note. Its status is a settlement record and
+ * only the payment flows change it.
  */
 export const updatePaymentLog = mutation({
   args: {
     paymentLogId: v.id("paymentLogs"),
-    status: v.optional(
-      v.union(
-        v.literal("success"),
-        v.literal("failed"),
-        v.literal("pending"),
-        v.literal("refunded"),
-        v.literal("canceled"),
-      ),
-    ),
-    adminNote: v.optional(v.string()),
+    adminNote: v.string(),
   },
   handler: async (ctx, args) => {
     const { isAdmin } = await checkAdmin(ctx);
     if (!isAdmin) {
       throw new Error("Unauthorized: Admin access required");
     }
-
-    const updates: {
-      status?: "success" | "failed" | "pending" | "refunded" | "canceled";
-      adminNote?: string;
-    } = {};
-    if (args.status) updates.status = args.status;
-    if (args.adminNote) updates.adminNote = args.adminNote;
-
-    await ctx.db.patch(args.paymentLogId, updates);
+    if (!(await ctx.db.get(args.paymentLogId))) {
+      throw new Error("Payment log not found");
+    }
+    await ctx.db.patch(args.paymentLogId, { adminNote: args.adminNote });
 
     return { success: true };
   },

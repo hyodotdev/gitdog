@@ -42,7 +42,7 @@
   {
     "path": "admin/paymentMutation:updatePaymentLog",
     "kind": "mutation",
-    "args": "{\n    paymentLogId: v.id(\"paymentLogs\"),\n    status: v.optional(\n      v.union(\n        v.literal(\"success\"),\n        v.literal(\"failed\"),\n        v.literal(\"pending\"),\n        v.literal(\"refunded\"),\n        v.literal(\"canceled\"),\n      ),\n    ),\n    adminNote: v.optional(v.string()),\n  }"
+    "args": "{\n    paymentLogId: v.id(\"paymentLogs\"),\n    adminNote: v.string(),\n  }"
   },
   {
     "path": "admin/paymentQuery:getPaymentStats",

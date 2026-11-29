@@ -1601,11 +1601,14 @@ const applicationTables = {
     adminNote: v.optional(v.string()),
     refundedAt: v.optional(v.number()),
     refundedBy: v.optional(v.id("users")),
+    // On an admin refund row: the manual credit it reversed.
+    refundOfPaymentLogId: v.optional(v.id("paymentLogs")),
 
     createdAt: v.number(),
   })
     .index("by_created", ["createdAt"])
     .index("by_user", ["userId"])
+    .index("by_refund_of_payment_log", ["refundOfPaymentLogId"])
     .index("by_status", ["status"])
     .index("by_event_type", ["eventType"])
     .index("by_status_and_created", ["status", "createdAt"])
