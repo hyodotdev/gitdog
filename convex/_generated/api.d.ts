@@ -94,6 +94,7 @@ import type * as providerApiKeys_encryptionState from "../providerApiKeys/encryp
 import type * as providerApiKeys_internalMutation from "../providerApiKeys/internalMutation.js";
 import type * as providerApiKeys_internalQuery from "../providerApiKeys/internalQuery.js";
 import type * as providerApiKeys_mutation from "../providerApiKeys/mutation.js";
+import type * as providerApiKeys_priority from "../providerApiKeys/priority.js";
 import type * as providerApiKeys_query from "../providerApiKeys/query.js";
 import type * as providerApiKeys_usability from "../providerApiKeys/usability.js";
 import type * as providerApiKeys_validation from "../providerApiKeys/validation.js";
@@ -173,6 +174,7 @@ import type * as ticketActions_executionRecovery from "../ticketActions/executio
 import type * as ticketActions_internalAction from "../ticketActions/internalAction.js";
 import type * as ticketActions_internalMutation from "../ticketActions/internalMutation.js";
 import type * as ticketActions_internalQuery from "../ticketActions/internalQuery.js";
+import type * as ticketActions_limitNotice from "../ticketActions/limitNotice.js";
 import type * as ticketActions_query from "../ticketActions/query.js";
 import type * as tickets_internalAction from "../tickets/internalAction.js";
 import type * as tickets_internalMutation from "../tickets/internalMutation.js";
@@ -288,6 +290,7 @@ declare const fullApi: ApiFromModules<{
   "providerApiKeys/internalMutation": typeof providerApiKeys_internalMutation;
   "providerApiKeys/internalQuery": typeof providerApiKeys_internalQuery;
   "providerApiKeys/mutation": typeof providerApiKeys_mutation;
+  "providerApiKeys/priority": typeof providerApiKeys_priority;
   "providerApiKeys/query": typeof providerApiKeys_query;
   "providerApiKeys/usability": typeof providerApiKeys_usability;
   "providerApiKeys/validation": typeof providerApiKeys_validation;
@@ -367,6 +370,7 @@ declare const fullApi: ApiFromModules<{
   "ticketActions/internalAction": typeof ticketActions_internalAction;
   "ticketActions/internalMutation": typeof ticketActions_internalMutation;
   "ticketActions/internalQuery": typeof ticketActions_internalQuery;
+  "ticketActions/limitNotice": typeof ticketActions_limitNotice;
   "ticketActions/query": typeof ticketActions_query;
   "tickets/internalAction": typeof tickets_internalAction;
   "tickets/internalMutation": typeof tickets_internalMutation;
