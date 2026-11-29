@@ -29,7 +29,11 @@ export type UserErrorCode =
   | "OWNER_CANNOT_LEAVE"
   | "ACTION_NOT_PENDING"
   | "ACTION_STALE"
-  | "REVIEW_CHANGES_UNSUPPORTED";
+  | "REVIEW_CHANGES_UNSUPPORTED"
+  | "REVIEW_NOT_FAILED"
+  | "BOT_PULL_REQUEST"
+  | "DRAFT_PULL_REQUEST"
+  | "USAGE_UNVERIFIED";
 
 export type UserErrorData = { code: UserErrorCode; message: string };
 

@@ -1,4 +1,5 @@
 import { getAuthUserId } from "../_utils/auth";
+import { userError } from "../_utils/userError";
 import {
   createCheckout,
   lemonSqueezySetup,
@@ -22,7 +23,7 @@ export const createCheckoutUrl = action({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
     // A second subscription would be charged and then rejected by the webhook.
     const refusal = await ctx.runQuery(
@@ -78,7 +79,7 @@ export const createTokenPackCheckoutUrl = action({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     initLemonSqueezy();

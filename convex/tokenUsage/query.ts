@@ -3,6 +3,7 @@ import { query, type QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { getAuthUserId } from "../_utils/auth";
 import { MAX_COLLECT_LIMIT } from "../_utils/pagination";
+import { userError } from "../_utils/userError";
 import { getSubscriptionForEntitlement } from "../subscriptions/entitlement";
 import { readEffectiveSubscriptionQuota } from "../subscriptions/quotaEntitlement";
 import { readCompletePeriodTotals } from "./periodTotals";
@@ -20,11 +21,11 @@ function checkedTokenSum(current: number, value: number): number {
     !Number.isSafeInteger(value) ||
     value < 0
   ) {
-    throw new Error(INVALID_USAGE_TOTAL_MESSAGE);
+    userError("USAGE_UNVERIFIED", INVALID_USAGE_TOTAL_MESSAGE);
   }
   const total = current + value;
   if (!Number.isSafeInteger(total)) {
-    throw new Error(INVALID_USAGE_TOTAL_MESSAGE);
+    userError("USAGE_UNVERIFIED", INVALID_USAGE_TOTAL_MESSAGE);
   }
   return total;
 }
@@ -38,18 +39,19 @@ function checkedCostSum(current: number, value: number): number {
     value < 0 ||
     value > Number.MAX_SAFE_INTEGER
   ) {
-    throw new Error(INVALID_USAGE_TOTAL_MESSAGE);
+    userError("USAGE_UNVERIFIED", INVALID_USAGE_TOTAL_MESSAGE);
   }
   const total = current + value;
   if (!Number.isFinite(total) || total > Number.MAX_SAFE_INTEGER) {
-    throw new Error(INVALID_USAGE_TOTAL_MESSAGE);
+    userError("USAGE_UNVERIFIED", INVALID_USAGE_TOTAL_MESSAGE);
   }
   return total;
 }
 
 export function assertCompleteUsageAggregation(recordCount: number): void {
   if (recordCount > MAX_TOKEN_USAGE_AGGREGATION_RECORDS) {
-    throw new Error(
+    userError(
+      "USAGE_UNVERIFIED",
       "Usage history is too large to aggregate safely. Please contact support.",
     );
   }
@@ -99,7 +101,8 @@ export const getCurrentMonthUsage = query({
     const subscription = await getSubscriptionForEntitlement(ctx, userId);
 
     const quota = await readEffectiveSubscriptionQuota(ctx, subscription);
-    if (!quota.verified) throw new Error(INVALID_USAGE_TOTAL_MESSAGE);
+    if (!quota.verified)
+      userError("USAGE_UNVERIFIED", INVALID_USAGE_TOTAL_MESSAGE);
     const entitlement = quota.entitlement;
     const { periodStart, periodEnd } = entitlement;
     const yearMonth = new Date().toISOString().slice(0, 7);
@@ -211,7 +214,8 @@ export const getUsageByRepository = query({
     const subscription = await getSubscriptionForEntitlement(ctx, userId);
 
     const quota = await readEffectiveSubscriptionQuota(ctx, subscription);
-    if (!quota.verified) throw new Error(INVALID_USAGE_TOTAL_MESSAGE);
+    if (!quota.verified)
+      userError("USAGE_UNVERIFIED", INVALID_USAGE_TOTAL_MESSAGE);
     const { periodStart, periodEnd } = quota.entitlement;
 
     const period = await readCompletePeriodTotals(

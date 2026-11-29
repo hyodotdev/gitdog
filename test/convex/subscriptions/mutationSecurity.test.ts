@@ -240,7 +240,12 @@ describe("subscription mutation trust boundary", () => {
           operationId: "00000000-0000-4000-8000-000000000001",
         },
       ),
-    ).rejects.toThrow("Admin access required");
+    ).rejects.toMatchObject({
+      data: {
+        code: "FORBIDDEN",
+        message: "Unauthorized: Admin access required",
+      },
+    });
 
     const subscriptions = await t.run(async (ctx) =>
       ctx.db

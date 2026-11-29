@@ -178,7 +178,14 @@ describe("token usage numeric safety", () => {
 
     await expect(
       authenticated.query(api.tokenUsage.query.getCurrentMonthUsage, {}),
-    ).rejects.toThrow("Usage data contains values outside the supported range");
+    ).rejects.toMatchObject({
+      data: {
+        code: "USAGE_UNVERIFIED",
+        message: expect.stringContaining(
+          "Usage data contains values outside the supported range",
+        ),
+      },
+    });
     await expect(
       authenticated.query(api.tokenUsage.query.getUsageByRepository, {}),
     ).rejects.toThrow("Usage data contains values outside the supported range");

@@ -917,7 +917,11 @@
       "OWNER_CANNOT_LEAVE": "リポジトリのオーナーはリポジトリから退出できません。",
       "ACTION_NOT_PENDING": "このアクションはもう承認待ちではありません。",
       "ACTION_STALE": "提案の生成後にチケットが変更されました。承認する前に再生成してください。",
-      "REVIEW_CHANGES_UNSUPPORTED": "このレビューを却下し、新しいコミットをプッシュして新しいレビューをリクエストしてください。"
+      "REVIEW_CHANGES_UNSUPPORTED": "このレビューを却下し、新しいコミットをプッシュして新しいレビューをリクエストしてください。",
+      "REVIEW_NOT_FAILED": "再確認できるのは失敗したレビューだけです。",
+      "BOT_PULL_REQUEST": "Gitdogはボットが作成したPRをレビューしません。",
+      "DRAFT_PULL_REQUEST": "ドラフトのPRは再確認できません。先にPRをレビュー可能な状態にしてください。",
+      "USAGE_UNVERIFIED": "Gitdogはこのアカウントの使用量データを確認できませんでした。サポートにお問い合わせください。"
     }
   },
   "admin": {

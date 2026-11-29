@@ -1810,7 +1810,12 @@ describe("bot review quota protection at the live GitHub boundary", () => {
         (await asUser(f.t, f.userId)).action(api.pullRequests.action.recheck, {
           actionId,
         }),
-      ).rejects.toThrow("Bot-authored pull requests are not reviewed");
+      ).rejects.toMatchObject({
+        data: {
+          code: "BOT_PULL_REQUEST",
+          message: "Bot-authored pull requests are not reviewed",
+        },
+      });
       expect(f.provider).not.toHaveBeenCalled();
     },
   );

@@ -27,6 +27,7 @@ import {
 } from "../subscriptions/wallet";
 import { reconcileChatUsageInTransaction } from "../tokenUsage/internalMutation";
 import { readQuotaTokenUsage } from "../tokenUsage/quota";
+import { userError } from "../_utils/userError";
 import { checkAdmin } from "./utils";
 
 const chatReconciliationEvidenceSourceValidator = v.union(
@@ -53,7 +54,7 @@ async function getExistingAdminOperation(
   userId: Doc<"subscriptions">["userId"],
 ): Promise<Doc<"paymentLogs"> | null> {
   if (!ADMIN_OPERATION_ID_PATTERN.test(operationId)) {
-    throw new Error("Invalid admin operation ID");
+    userError("BAD_REQUEST", "Invalid admin operation ID");
   }
   const existing = await ctx.db
     .query("paymentLogs")
@@ -65,7 +66,10 @@ async function getExistingAdminOperation(
     existing &&
     (existing.eventType !== eventType || existing.userId !== userId)
   ) {
-    throw new Error("Admin operation ID was already used for another action");
+    userError(
+      "BAD_REQUEST",
+      "Admin operation ID was already used for another action",
+    );
   }
   return existing;
 }
@@ -249,7 +253,7 @@ export const reconcileChatUsage = mutation({
   handler: async (ctx, args) => {
     const { isAdmin, userId: adminUserId } = await checkAdmin(ctx);
     if (!isAdmin || !adminUserId) {
-      throw new Error("Unauthorized: Admin access required");
+      userError("FORBIDDEN", "Unauthorized: Admin access required");
     }
     return await reconcileChatUsageInTransaction(ctx, {
       ...args,
@@ -273,12 +277,12 @@ export const refundTokens = mutation({
   handler: async (ctx, args) => {
     const { isAdmin, userId: adminUserId } = await checkAdmin(ctx);
     if (!isAdmin) {
-      throw new Error("Unauthorized: Admin access required");
+      userError("FORBIDDEN", "Unauthorized: Admin access required");
     }
 
     const subscription = await ctx.db.get(args.subscriptionId);
     if (!subscription) {
-      throw new Error("Subscription not found");
+      userError("NOT_FOUND", "Subscription not found");
     }
     const paymentLog = await ctx.db.get(args.paymentLogId);
     if (
@@ -288,14 +292,20 @@ export const refundTokens = mutation({
       paymentLog.productType !== "token_pack" ||
       paymentLog.tokensAdded !== args.tokensToRefund
     ) {
-      throw new Error("Refund must match a manual token credit for this user");
+      userError(
+        "BAD_REQUEST",
+        "Refund must match a manual token credit for this user",
+      );
     }
     if (
       paymentLog.lemonSqueezyOrderId ||
       paymentLog.lemonSqueezyEventId ||
       paymentLog.lemonSqueezySubscriptionId
     ) {
-      throw new Error("Lemon Squeezy refunds must be processed by its webhook");
+      userError(
+        "BAD_REQUEST",
+        "Lemon Squeezy refunds must be processed by its webhook",
+      );
     }
     // The refund row, not the credit's status, records that it was refunded.
     const priorRefund = await ctx.db
@@ -312,13 +322,16 @@ export const refundTokens = mutation({
       return { success: true, alreadyRefunded: true };
     }
     if (paymentLog.status !== "success") {
-      throw new Error("Only a successful manual credit can be refunded");
+      userError(
+        "BAD_REQUEST",
+        "Only a successful manual credit can be refunded",
+      );
     }
     if (
       !Number.isSafeInteger(args.tokensToRefund) ||
       args.tokensToRefund <= 0
     ) {
-      throw new Error("Refund amount must be a positive safe integer");
+      userError("BAD_REQUEST", "Refund amount must be a positive safe integer");
     }
 
     const now = Date.now();
@@ -425,15 +438,15 @@ export const addTokens = mutation({
   handler: async (ctx, args) => {
     const { isAdmin, userId: adminUserId } = await checkAdmin(ctx);
     if (!isAdmin) {
-      throw new Error("Unauthorized: Admin access required");
+      userError("FORBIDDEN", "Unauthorized: Admin access required");
     }
 
     const subscription = await ctx.db.get(args.subscriptionId);
     if (!subscription) {
-      throw new Error("Subscription not found");
+      userError("NOT_FOUND", "Subscription not found");
     }
     if (!Number.isSafeInteger(args.tokensToAdd) || args.tokensToAdd <= 0) {
-      throw new Error("Credit amount must be a positive safe integer");
+      userError("BAD_REQUEST", "Credit amount must be a positive safe integer");
     }
     const existingOperation = await getExistingAdminOperation(
       ctx,
@@ -501,17 +514,18 @@ export const cancelSubscription = mutation({
   handler: async (ctx, args) => {
     const { isAdmin, userId: adminUserId } = await checkAdmin(ctx);
     if (!isAdmin) {
-      throw new Error("Unauthorized: Admin access required");
+      userError("FORBIDDEN", "Unauthorized: Admin access required");
     }
 
     const subscription = await ctx.db.get(args.subscriptionId);
     if (!subscription) {
-      throw new Error("Subscription not found");
+      userError("NOT_FOUND", "Subscription not found");
     }
     if (
       isLemonProviderProvenance(subscription.proEntitlementProvenance?.source)
     ) {
-      throw new Error(
+      userError(
+        "BAD_REQUEST",
         "Lemon Squeezy subscriptions must be canceled in Lemon Squeezy",
       );
     }
@@ -574,17 +588,18 @@ export const reactivateSubscription = mutation({
   handler: async (ctx, args) => {
     const { isAdmin, userId: adminUserId } = await checkAdmin(ctx);
     if (!isAdmin) {
-      throw new Error("Unauthorized: Admin access required");
+      userError("FORBIDDEN", "Unauthorized: Admin access required");
     }
 
     const subscription = await ctx.db.get(args.subscriptionId);
     if (!subscription) {
-      throw new Error("Subscription not found");
+      userError("NOT_FOUND", "Subscription not found");
     }
     if (
       isLemonProviderProvenance(subscription.proEntitlementProvenance?.source)
     ) {
-      throw new Error(
+      userError(
+        "BAD_REQUEST",
         "Lemon Squeezy subscriptions must be reactivated in Lemon Squeezy",
       );
     }
@@ -617,7 +632,10 @@ export const reactivateSubscription = mutation({
             row._id !== subscription._id && hasTrustedProEntitlement(row, now),
         )
       ) {
-        throw new Error("User already has an active trusted subscription");
+        userError(
+          "BAD_REQUEST",
+          "User already has an active trusted subscription",
+        );
       }
 
       const preserveExistingPeriod = hasTrustedProEntitlement(
@@ -728,10 +746,10 @@ export const updatePaymentLog = mutation({
   handler: async (ctx, args) => {
     const { isAdmin } = await checkAdmin(ctx);
     if (!isAdmin) {
-      throw new Error("Unauthorized: Admin access required");
+      userError("FORBIDDEN", "Unauthorized: Admin access required");
     }
     if (!(await ctx.db.get(args.paymentLogId))) {
-      throw new Error("Payment log not found");
+      userError("NOT_FOUND", "Payment log not found");
     }
     await ctx.db.patch(args.paymentLogId, { adminNote: args.adminNote });
 
@@ -749,16 +767,19 @@ export const requeueSubscriptionInvoiceReview = mutation({
   handler: async (ctx, args) => {
     const { isAdmin, userId: adminUserId } = await checkAdmin(ctx);
     if (!isAdmin || !adminUserId) {
-      throw new Error("Unauthorized: Admin access required");
+      userError("FORBIDDEN", "Unauthorized: Admin access required");
     }
     const evidenceReference = args.evidenceReference.trim();
     if (evidenceReference.length === 0 || evidenceReference.length > 500) {
-      throw new Error("A bounded provider evidence reference is required");
+      userError(
+        "BAD_REQUEST",
+        "A bounded provider evidence reference is required",
+      );
     }
 
     const review = await ctx.db.get(args.manualReviewId);
     if (!review || review.reviewType !== "invoice_processing") {
-      throw new Error("Invoice processing review not found");
+      userError("NOT_FOUND", "Invoice processing review not found");
     }
     if (
       review.status === "resolved" &&
@@ -768,7 +789,10 @@ export const requeueSubscriptionInvoiceReview = mutation({
       return { success: true, idempotent: true };
     }
     if (review.status !== "open") {
-      throw new Error("Invoice processing review was already resolved");
+      userError(
+        "BAD_REQUEST",
+        "Invoice processing review was already resolved",
+      );
     }
     if (!review.invoiceInboxId) {
       throw new Error("Invoice processing review has no durable inbox binding");

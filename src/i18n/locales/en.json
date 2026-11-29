@@ -921,7 +921,11 @@
       "OWNER_CANNOT_LEAVE": "The repository owner can't leave the repository.",
       "ACTION_NOT_PENDING": "This action is no longer waiting for approval.",
       "ACTION_STALE": "The ticket changed after this suggestion was generated. Regenerate it before approval.",
-      "REVIEW_CHANGES_UNSUPPORTED": "Reject this review and push a new commit to request a fresh review."
+      "REVIEW_CHANGES_UNSUPPORTED": "Reject this review and push a new commit to request a fresh review.",
+      "REVIEW_NOT_FAILED": "Only a failed review can be rechecked.",
+      "BOT_PULL_REQUEST": "Gitdog does not review pull requests opened by bots.",
+      "DRAFT_PULL_REQUEST": "Draft pull requests can't be rechecked. Mark the pull request ready for review first.",
+      "USAGE_UNVERIFIED": "Gitdog couldn't verify this account's usage data. Contact support."
     }
   },
   "admin": {
