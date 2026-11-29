@@ -54,6 +54,22 @@ export function clean(value: string): string {
       .replace(UNSAFE_UNICODE, ""),
   );
 }
+/**
+ * The sentence to show for a failure: the server's own words when it sent
+ * any, and something to act on when the deployment redacted them.
+ */
+export function errorMessage(error: unknown): string {
+  if (!(error instanceof Error)) return "Unexpected error.";
+  const data = (error as { data?: unknown }).data;
+  const sent = typeof data === "string" ? data : asRecord(data)?.message;
+  if (typeof sent === "string" && sent.length > 0) return sent;
+  const redacted = /^(?:\[Request ID: ([^\]]+)\] )?Server Error$/.exec(
+    error.message.trim(),
+  );
+  if (!redacted) return error.message;
+  return `Gitdog could not complete this request${redacted[1] ? ` (request ID ${redacted[1]})` : ""}. Run npx gitdog@latest whoami to check your session, then try again.`;
+}
+
 /** Escape characters JSON.stringify leaves raw; the JSON value is unchanged. */
 export function safeJson(value: unknown): string {
   return redactSecrets(JSON.stringify(value ?? null, null, 2)).replace(

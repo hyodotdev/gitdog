@@ -20,7 +20,10 @@ export interface Api {
     args?: Args,
     options?: CallOptions,
   ): Promise<T>;
+  /** Throw unless the server still accepts the credentials in use. */
+  assertSignedIn?(): Promise<void>;
 }
+export const NOT_SIGNED_IN = "Not signed in. Run npx gitdog@latest login.";
 
 function remainingTimeout(deadline?: number): number {
   if (deadline === undefined) return 120_000;
@@ -87,15 +90,39 @@ export class GitdogApi implements Api {
     this.client = httpClient(apiUrl);
   }
 
-  private async authenticate(deadline?: number): Promise<void> {
-    if (this.ready && (!this.session || !tokenExpiresSoon(this.session.token)))
+  private get projectKeyFile(): string | undefined {
+    return this.keyFile ?? process.env.GITDOG_API_KEY_FILE;
+  }
+  private get usesProjectKey(): boolean {
+    return Boolean(this.projectKeyFile || process.env.GITDOG_API_KEY);
+  }
+
+  /**
+   * The backend answers a session it no longer accepts with null or an empty
+   * list, not an error. Project keys are refused outright, so they pass.
+   */
+  async assertSignedIn(): Promise<void> {
+    if (
+      this.usesProjectKey ||
+      (await this.call<boolean>("query", "auth:isAuthenticated"))
+    )
       return;
+    throw new Error(
+      process.env.GITDOG_TOKEN
+        ? "Gitdog did not accept GITDOG_TOKEN. Unset it and run npx gitdog@latest login, or use a project API key (npx gitdog@latest keys create)."
+        : NOT_SIGNED_IN,
+    );
+  }
+
+  private async authenticate(deadline?: number): Promise<void> {
     const token = process.env.GITDOG_TOKEN;
     if (token) {
       this.client.setAuth(token);
       this.ready = true;
       return;
     }
+    if (this.ready && (!this.session || !tokenExpiresSoon(this.session.token)))
+      return;
     const initial = await this.store.read();
     if (!initial)
       throw new Error("You are not logged in. Run npx gitdog@latest login.");
@@ -153,11 +180,10 @@ export class GitdogApi implements Api {
       options?.timeoutMs === undefined
         ? undefined
         : Date.now() + options.timeoutMs;
-    const keyFile = this.keyFile ?? process.env.GITDOG_API_KEY_FILE;
-    if (keyFile || process.env.GITDOG_API_KEY)
+    if (this.usesProjectKey)
       return callWithProjectKey<T>(
         this.apiUrl,
-        keyFile,
+        this.projectKeyFile,
         process.env.GITDOG_API_KEY,
         kind,
         path,

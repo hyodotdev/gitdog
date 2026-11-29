@@ -65,6 +65,8 @@ export async function mockServer(t, handler) {
         JSON.stringify({
           status: "error",
           errorMessage: error.message,
+          // Set by handlers that throw as the backend's ConvexError does.
+          errorData: error.data,
           logLines: [],
         }),
       );
