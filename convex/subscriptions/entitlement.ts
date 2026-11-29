@@ -178,14 +178,18 @@ export function getEffectiveSubscriptionEntitlement(
     };
   }
 
+  const fallbackPeriod = getUtcMonthBounds(now);
+  // A stored Free period lies within the current UTC month, so it cannot
+  // carry one month's included allowance into the next.
   const freePeriodIsValid =
     subscription?.plan === "free" &&
     (subscription.status === "active" || subscription.status === "canceled") &&
     Number.isFinite(subscription.periodStart) &&
     Number.isFinite(subscription.periodEnd) &&
     subscription.periodStart <= now &&
-    now < subscription.periodEnd;
-  const fallbackPeriod = getUtcMonthBounds(now);
+    now < subscription.periodEnd &&
+    subscription.periodStart >= fallbackPeriod.periodStart &&
+    subscription.periodEnd <= fallbackPeriod.periodEnd;
   const endedTrustedProPeriodStart =
     subscription?.plan === "pro" &&
     subscription.proEntitlementProvenance !== undefined &&

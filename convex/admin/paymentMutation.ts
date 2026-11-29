@@ -602,11 +602,11 @@ export const reactivateSubscription = mutation({
     const thirtyDaysLater = now + 30 * 24 * 60 * 60 * 1000;
 
     if (subscription.plan === "free") {
+      // The refresh already wrote the current UTC month. A rolling period
+      // would carry the old included allowance into the next month.
       await refreshFreeSubscriptionPeriod(ctx, subscription, now);
       await ctx.db.patch(args.subscriptionId, {
         status: "active",
-        periodStart: now,
-        periodEnd: thirtyDaysLater,
         updatedAt: now,
       });
     } else {
