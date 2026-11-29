@@ -899,11 +899,14 @@ export async function getIssueComment(
   return (await response.json()) as { id: number; body: string };
 }
 
-// Get repository maintainers as actual GitHub user logins.
-// The `owner` field on a repo can be either a User or an Organization — only
-// the User case is a mentionable person. For Organization-owned repos we rely
-// solely on collaborators (and org admins, when accessible) so we never
-// @-mention the org name as if it were a user.
+const MAINTAINER_COLLABORATOR_PAGE_LIMIT = 10;
+
+// Get repository maintainers as actual GitHub user logins: everyone with push
+// access, which includes organization owners. The `owner` field on a repo can
+// be a User or an Organization, and only a User is a mentionable person.
+// Organization admins are not read from /orgs/{org}/members: the app has no
+// Members permission, and without it GitHub lists public members only, so
+// the role filter cannot be trusted there.
 export async function getRepositoryMaintainers(
   owner: string,
   repo: string,
@@ -936,15 +939,6 @@ export async function getRepositoryMaintainers(
       };
       if (ownerData.type === "User") {
         add(ownerData.login);
-      } else if (ownerData.type === "Organization") {
-        const adminsRes = await fetchGitHubApi(
-          `https://api.github.com/orgs/${owner}/members?role=admin&per_page=100`,
-          { headers },
-        );
-        if (adminsRes.ok) {
-          const admins = (await adminsRes.json()) as Array<{ login: string }>;
-          for (const admin of admins) add(admin.login);
-        }
       }
     }
   } catch {
@@ -952,22 +946,21 @@ export async function getRepositoryMaintainers(
   }
 
   try {
-    const response = await fetchGitHubApi(
-      `https://api.github.com/repos/${owner}/${repo}/collaborators?permission=push&per_page=100`,
-      { headers },
-    );
-
-    if (response.ok) {
+    for (let page = 1; page <= MAINTAINER_COLLABORATOR_PAGE_LIMIT; page++) {
+      const response = await fetchGitHubApi(
+        `https://api.github.com/repos/${owner}/${repo}/collaborators?permission=push&per_page=100&page=${page}`,
+        { headers },
+      );
+      if (!response.ok) break;
       const collaborators = (await response.json()) as Array<{
         login: string;
         type?: "User" | "Bot";
-        permissions?: { admin?: boolean; push?: boolean };
       }>;
-
       for (const collab of collaborators) {
         if (collab.type === "Bot") continue;
         add(collab.login);
       }
+      if (collaborators.length < 100) break;
     }
   } catch {
     // If we can't get collaborators, return what we have so far.

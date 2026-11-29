@@ -98,71 +98,11 @@ describe("getRepositoryMaintainers", () => {
   });
 
   describe("Organization-owned repositories", () => {
-    it("does NOT include the org login as a maintainer", async () => {
-      const { fn } = buildFetchMock([
+    it("does NOT include the org login and never reads organization members", async () => {
+      const { fn, calls } = buildFetchMock([
         {
           matcher: (url) => url === "https://api.github.com/users/hyodotdev",
           json: { login: "hyodotdev", type: "Organization" },
-        },
-        {
-          matcher: (url) => url.includes("/orgs/hyodotdev/members"),
-          json: [{ login: "hyochan" }],
-        },
-        {
-          matcher: (url) => url.includes("/collaborators"),
-          json: [],
-        },
-      ]);
-      globalThis.fetch = fn as unknown as typeof globalThis.fetch;
-
-      const result = await getRepositoryMaintainers(
-        "hyodotdev",
-        "openiap",
-        TOKEN,
-      );
-
-      expect(result).not.toContain("hyodotdev");
-      expect(result).toEqual(["hyochan"]);
-    });
-
-    it("merges org admins with repo collaborators, deduplicating", async () => {
-      const { fn } = buildFetchMock([
-        {
-          matcher: (url) => url === "https://api.github.com/users/hyodotdev",
-          json: { login: "hyodotdev", type: "Organization" },
-        },
-        {
-          matcher: (url) => url.includes("/orgs/hyodotdev/members"),
-          json: [{ login: "hyochan" }, { login: "alice" }],
-        },
-        {
-          matcher: (url) => url.includes("/collaborators"),
-          json: [
-            { login: "alice", type: "User" }, // duplicate of admin
-            { login: "carol", type: "User" },
-          ],
-        },
-      ]);
-      globalThis.fetch = fn as unknown as typeof globalThis.fetch;
-
-      const result = await getRepositoryMaintainers(
-        "hyodotdev",
-        "openiap",
-        TOKEN,
-      );
-
-      expect(result).toEqual(["hyochan", "alice", "carol"]);
-    });
-
-    it("handles empty org admin list (e.g. token lacks org permission)", async () => {
-      const { fn } = buildFetchMock([
-        {
-          matcher: (url) => url === "https://api.github.com/users/hyodotdev",
-          json: { login: "hyodotdev", type: "Organization" },
-        },
-        {
-          matcher: (url) => url.includes("/orgs/hyodotdev/members"),
-          status: 403,
         },
         {
           matcher: (url) => url.includes("/collaborators"),
@@ -178,6 +118,43 @@ describe("getRepositoryMaintainers", () => {
       );
 
       expect(result).toEqual(["hyochan"]);
+      expect(calls.some((url) => url.includes("/orgs/"))).toBe(false);
+    });
+
+    it("reads every page of push collaborators", async () => {
+      const page = (start: number, count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          login: `user-${start + index}`,
+          type: "User",
+        }));
+      const { fn, calls } = buildFetchMock([
+        {
+          matcher: (url) => url === "https://api.github.com/users/hyodotdev",
+          json: { login: "hyodotdev", type: "Organization" },
+        },
+        {
+          matcher: (url) => url.endsWith("&page=1"),
+          json: page(0, 100),
+        },
+        {
+          matcher: (url) => url.endsWith("&page=2"),
+          json: page(100, 3),
+        },
+      ]);
+      globalThis.fetch = fn as unknown as typeof globalThis.fetch;
+
+      const result = await getRepositoryMaintainers(
+        "hyodotdev",
+        "openiap",
+        TOKEN,
+      );
+
+      expect(result).toHaveLength(103);
+      expect(result.at(-1)).toBe("user-102");
+      expect(calls.filter((url) => url.includes("/collaborators"))).toEqual([
+        "https://api.github.com/repos/hyodotdev/openiap/collaborators?permission=push&per_page=100&page=1",
+        "https://api.github.com/repos/hyodotdev/openiap/collaborators?permission=push&per_page=100&page=2",
+      ]);
     });
   });
 
@@ -301,10 +278,6 @@ describe("getRepositoryMaintainers", () => {
         {
           matcher: (url) => url === "https://api.github.com/users/hyodotdev",
           json: { login: "hyodotdev", type: "Organization" },
-        },
-        {
-          matcher: (url) => url.includes("/orgs/hyodotdev/members"),
-          json: [{ login: "hyochan" }],
         },
         {
           matcher: (url) => url.includes("/collaborators"),
