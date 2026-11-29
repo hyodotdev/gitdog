@@ -4391,9 +4391,10 @@ describe("batched PR reviews", () => {
     expect(f.batches).toEqual([]);
     const urls = f.fetch.mock.calls.map(([url]) => String(url));
     expect(urls.some((url) => url.includes("/reviews"))).toBe(false);
-    expect(f.statusComments.add.mock.calls.at(-1)?.[3]).toContain(
-      "**No new changes to review**",
-    );
+    const body = f.statusComments.add.mock.calls.at(-1)?.[3];
+    expect(body).toContain("**No new changes to review**");
+    // The author may not run a full review, so the advice names who can.
+    expect(body).toContain("A collaborator can comment");
     expect(await f.t.run((ctx) => ctx.db.get(f.nextId))).toMatchObject({
       status: "completed",
       executionResult: { published: false, reason: "no_new_changes" },

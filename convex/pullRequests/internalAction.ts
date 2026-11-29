@@ -1264,7 +1264,7 @@ export function commandReply(
     case "running":
       return `**A review is already running.** Comment \`${mention} review\` again once it is posted.`;
     case "up_to_date":
-      return `**Already reviewed** ${result.headSha}\n\nComment \`${mention} full review\` to review the whole pull request again.`;
+      return `**Already reviewed** ${result.headSha}\n\nA collaborator can comment \`${mention} full review\` to review the whole pull request again.`;
     case "closed":
       return "**Review not started**\n\nGitdog reviews open pull requests that are ready for review.";
     case "bot_author":

@@ -115,7 +115,7 @@ export const REVIEW_QUOTA_FAILURES: Record<ReviewQuotaRefusal, string> = {
 
 export class ReviewContextLimitError extends Error {
   constructor() {
-    super("Review context exceeds the 40 KB file limit");
+    super("Review context exceeds the file size limit");
     this.name = "ReviewContextLimitError";
   }
 }
@@ -368,7 +368,7 @@ function reviewFailureReason(error: unknown): string {
     case error instanceof GitHubAppRateLimitError:
       return "GitHub rate limited review source reads. Wait for the rate limit to reset.";
     case error instanceof ReviewContextLimitError:
-      return "A required source file exceeded the 40 KB review limit.";
+      return "A required source file was too large to review.";
     case error instanceof ReviewEvidenceError ||
       [
         "Finding target was not read at the head commit",
@@ -386,7 +386,7 @@ function reviewFailureReason(error: unknown): string {
     case error instanceof ChatProviderRequestError:
       return providerFailureReason(error);
     case REVIEW_LIMIT_MESSAGES.includes(message):
-      return "Review exceeded a source or context limit, or encountered an unsupported file. Large source files are limited to 40 KB; use smaller changes where possible.";
+      return "Review exceeded a source or context limit, or encountered an unsupported file. Files too large to show around their diff are not reviewed; use smaller changes where possible.";
     case /^(Read pull request|Read pull request diff(?: \(page \d+\))?|Read merge base|Read review context|Read review source paths) failed \(HTTP (401|403)\)$/.test(
       message,
     ):
@@ -578,8 +578,7 @@ export function reviewFailureKind(
       return "github_rate_limit";
     case cause instanceof UninspectedReviewError:
       return cause.unreadable ? "unreadable" : undefined;
-    case cause instanceof ReviewContextLimitError ||
-      (cause instanceof Error && cause.message === UNINSPECTED_REVIEW):
+    case cause instanceof ReviewContextLimitError:
       return "unreadable";
     default:
       return undefined;

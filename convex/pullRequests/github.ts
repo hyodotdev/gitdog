@@ -433,8 +433,8 @@ export async function readFile(
 /**
  * Reads commit-pinned review source. A changed file over the 40 KB limit, read
  * at head with its diff, is shown around that diff instead of being skipped.
- * Files of roughly 20,000 lines or more cannot be windowed within the limit
- * and stay unreviewed.
+ * Files over 1 MB, or whose changed lines alone do not fit the window, stay
+ * unreviewed.
  */
 export async function readReviewFile(
   access: VerifiedRepositoryAccess,

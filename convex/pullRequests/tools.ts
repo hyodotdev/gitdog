@@ -177,7 +177,7 @@ async function readFile(
       : {
           warning:
             source === null
-              ? "This source is unsupported or exceeds the 40 KB limit. Do not infer its contents; it will be excluded."
+              ? "This source is unsupported or too large to show. Do not infer its contents; it will be excluded."
               : "The review context budget is used up, so this source was not shown. Do not infer its contents; finish with the source already shown.",
         }),
   });

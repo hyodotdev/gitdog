@@ -14,6 +14,7 @@ import {
   reviewFailureDetails,
   reviewFailureKind,
   runReviewRequest,
+  UninspectedReviewError,
 } from "../../../convex/pullRequests/errors";
 
 describe("safe PR generation diagnostics", () => {
@@ -41,7 +42,7 @@ describe("safe PR generation diagnostics", () => {
         new Error("Review context is unavailable, binary or too large"),
         stage,
       ),
-    ).toContain("40 KB");
+    ).toContain("too large to show around their diff");
     expect(
       reviewGenerationError(
         new Error("Review source, settings or lifecycle changed"),
@@ -161,7 +162,7 @@ describe("safe PR generation diagnostics", () => {
     ).toBe(
       [
         `Stage · ${stage}`,
-        "Reason · Review exceeded a source or context limit, or encountered an unsupported file. Large source files are limited to 40 KB; use smaller changes where possible.",
+        "Reason · Review exceeded a source or context limit, or encountered an unsupported file. Files too large to show around their diff are not reviewed; use smaller changes where possible.",
         "Limit · Review file-read budget exhausted",
       ].join("\n"),
     );
@@ -284,10 +285,8 @@ describe("review failure kinds", () => {
       "github_rate_limit",
     ],
     [new ReviewContextLimitError(), "unreadable"],
-    [
-      new Error("Reviewer did not inspect the changed implementation"),
-      "unreadable",
-    ],
+    [new UninspectedReviewError(true), "unreadable"],
+    [new UninspectedReviewError(false), undefined],
     // Nothing here is the owner's to act on, so the comment stays general.
     [new UserApiKeyError("service_unavailable", "anthropic"), undefined],
     [billing("reservation_closed"), undefined],
