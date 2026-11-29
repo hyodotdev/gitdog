@@ -74,6 +74,11 @@ those keys instead of Gitdog's:
   `printf %s "$BYOK_ENCRYPTION_KEY" | base64 -d | shasum -a 256`. Keys saved
   under the old server key then become unreadable, and their owners are asked
   to enter them again. There is no decrypt-only previous key.
+- When the recorded id is the id of the configured `BYOK_ENCRYPTION_KEY`, the
+  rotation also erases the ciphertext of every key saved under another server
+  key, in batches, so a leaked old server key decrypts nothing. The rows stay
+  so their owners still see the notice. This cannot be undone. An id that is
+  not the configured key's erases nothing.
 - Keys are validated against their chosen model on save, encrypted with
   AES-256-GCM using `BYOK_ENCRYPTION_KEY`, and never returned to clients.
 

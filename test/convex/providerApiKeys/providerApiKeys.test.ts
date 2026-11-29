@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import {
+  currentEncryptionKeyId,
   decryptProviderKey,
   encryptProviderKey,
 } from "../../../convex/providerApiKeys/crypto";
@@ -677,5 +678,193 @@ describe("provider key reports after replacement", () => {
     await expect(as.query(api.providerApiKeys.query.list, {})).resolves.toEqual(
       [expect.objectContaining({ status: "out_of_credit" })],
     );
+  });
+});
+
+describe("provider key rotation", () => {
+  const ROTATED_ENCRYPTION_KEY = btoa("z".repeat(32));
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function rotate(t: ReturnType<typeof convexTest>, keyId?: string) {
+    vi.useFakeTimers();
+    const result = await t.mutation(
+      internal.providerApiKeys.internalMutation.setExpectedEncryptionKeyId,
+      { keyId: keyId ?? (await currentEncryptionKeyId())! },
+    );
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers());
+    vi.useRealTimers();
+    return result;
+  }
+
+  const savedRows = (t: ReturnType<typeof convexTest>) =>
+    t.run(async (ctx) => ctx.db.query("providerApiKeys").collect());
+
+  it("erases keys saved under the old server key and still asks the owner to enter them again", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, as } = await signedIn(t);
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("{}", { status: 200 }));
+    await as.action(api.providerApiKeys.action.save, {
+      provider: "anthropic",
+      apiKey: ANTHROPIC_KEY,
+    });
+    await as.action(api.providerApiKeys.action.save, {
+      provider: "openai",
+      apiKey: OPENAI_KEY,
+    });
+    const oldKeyId = await currentEncryptionKeyId();
+    const [before] = await savedRows(t);
+
+    process.env.BYOK_ENCRYPTION_KEY = ROTATED_ENCRYPTION_KEY;
+    const newKeyId = (await currentEncryptionKeyId())!;
+    await expect(rotate(t)).resolves.toEqual({
+      expectedKeyId: newKeyId,
+      erasingOtherKeys: true,
+    });
+
+    const erased = await savedRows(t);
+    expect(erased).toHaveLength(2);
+    for (const row of erased)
+      expect(row).toMatchObject({
+        userId,
+        ciphertext: "",
+        iv: "",
+        encryptionKeyId: oldKeyId,
+        status: "active",
+      });
+    expect(erased[0].last4).toBe(before.last4);
+    await expect(as.query(api.providerApiKeys.query.list, {})).resolves.toEqual(
+      [
+        expect.objectContaining({ readable: false, serviceUnavailable: false }),
+        expect.objectContaining({ readable: false, serviceUnavailable: false }),
+      ],
+    );
+
+    // Every reader fails as it does for a key saved under another server
+    // key, whichever server key is configured, without calling the provider.
+    fetch.mockClear();
+    await expect(decryptProviderKey(erased[0])).rejects.toMatchObject({
+      kind: "unreadable",
+    });
+    await expect(
+      as.action(api.providerApiKeys.action.revalidate, {
+        provider: "anthropic",
+      }),
+    ).rejects.toMatchObject({ data: { reason: "unreadable" } });
+    await expect(
+      as.action(api.providerApiKeys.action.setModel, {
+        provider: "openai",
+        modelId: "gpt-6.2-sol",
+      }),
+    ).rejects.toMatchObject({ data: { reason: "unreadable" } });
+    process.env.BYOK_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+    await expect(decryptProviderKey(erased[0])).rejects.toMatchObject({
+      kind: "unreadable",
+    });
+    process.env.BYOK_ENCRYPTION_KEY = ROTATED_ENCRYPTION_KEY;
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(
+      t.run(async (ctx) => ctx.db.query("notifications").collect()),
+    ).resolves.toEqual([
+      expect.objectContaining({
+        userId,
+        type: "provider_key_failed",
+        providerKey: { provider: "anthropic", reason: "unreadable" },
+      }),
+    ]);
+
+    // Entering the key again replaces the erased row.
+    await as.action(api.providerApiKeys.action.save, {
+      provider: "anthropic",
+      apiKey: ANTHROPIC_KEY,
+    });
+    const [replaced] = await savedRows(t);
+    expect(replaced.encryptionKeyId).toBe(newKeyId);
+    await expect(decryptProviderKey(replaced)).resolves.toBe(ANTHROPIC_KEY);
+    await rotate(t);
+    await expect(savedRows(t)).resolves.toEqual([
+      replaced,
+      expect.objectContaining({ provider: "openai", ciphertext: "", iv: "" }),
+    ]);
+    expect(replaced.unreadableAt).toBeUndefined();
+  });
+
+  it("erases every page of old keys", async () => {
+    const t = convexTest(schema, modules);
+    const oldKeyId = (await currentEncryptionKeyId())!;
+    process.env.BYOK_ENCRYPTION_KEY = ROTATED_ENCRYPTION_KEY;
+    const newKeyId = (await currentEncryptionKeyId())!;
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 205; index++)
+        await ctx.db.insert("providerApiKeys", {
+          userId: await ctx.db.insert("users", {}),
+          provider: "openai",
+          ciphertext: "ciphertext",
+          iv: "iv",
+          // Every fifth key was already saved under the new server key.
+          encryptionKeyId: index % 5 === 0 ? newKeyId : oldKeyId,
+          last4: "abcd",
+          status: "active",
+          lastValidatedAt: 0,
+          createdAt: 0,
+          updatedAt: 0,
+        });
+    });
+
+    await rotate(t);
+
+    const rows = await savedRows(t);
+    expect(rows.filter((row) => row.ciphertext === "")).toHaveLength(164);
+    for (const row of rows)
+      expect(row.ciphertext === "" && row.iv === "").toBe(
+        row.encryptionKeyId === oldKeyId,
+      );
+  });
+
+  it("erases nothing for an id that is not the configured server key", async () => {
+    const t = convexTest(schema, modules);
+    const { as } = await signedIn(t);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("{}", { status: 200 }),
+    );
+    await as.action(api.providerApiKeys.action.save, {
+      provider: "openai",
+      apiKey: OPENAI_KEY,
+    });
+    const [saved] = await savedRows(t);
+
+    // A mistyped id pauses saved keys, as before, and can still be corrected.
+    await expect(rotate(t, "0123456789abcdef")).resolves.toEqual({
+      expectedKeyId: "0123456789abcdef",
+      erasingOtherKeys: false,
+    });
+    await expect(savedRows(t)).resolves.toEqual([saved]);
+
+    // A run left over from an earlier rotation stops too.
+    await expect(
+      t.mutation(
+        internal.providerApiKeys.internalMutation.eraseKeysSavedUnderOtherKeys,
+        { keyId: (await currentEncryptionKeyId())!, cursor: null },
+      ),
+    ).resolves.toEqual({ erased: 0, complete: true, stale: true });
+    process.env.BYOK_ENCRYPTION_KEY = ROTATED_ENCRYPTION_KEY;
+    await expect(
+      t.mutation(
+        internal.providerApiKeys.internalMutation.eraseKeysSavedUnderOtherKeys,
+        { keyId: "0123456789abcdef", cursor: null },
+      ),
+    ).resolves.toEqual({ erased: 0, complete: true, stale: true });
+    await expect(savedRows(t)).resolves.toEqual([saved]);
+
+    process.env.BYOK_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+    await rotate(t);
+    await expect(savedRows(t)).resolves.toEqual([saved]);
+    await expect(
+      as.action(api.providerApiKeys.action.revalidate, { provider: "openai" }),
+    ).resolves.toEqual({ provider: "openai", status: "active" });
   });
 });
