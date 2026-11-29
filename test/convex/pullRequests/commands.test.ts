@@ -50,6 +50,41 @@ describe("pull request commands", () => {
     expect(parseReviewCommand(body, "gitdogbot")).toBe(expected);
   });
   it.each([
+    // A longer fence shows a shorter one without ending.
+    ["````\n```\n@gitdogbot review\n```\n````", null],
+    ["````md\n```\n@gitdogbot review\n```\n````\n@gitdogbot help", "help"],
+    ["~~~~\n~~~\n@gitdogbot review\n~~~\n~~~~", null],
+    // Only a fence of the same character closes one.
+    ["~~~\n```\n@gitdogbot review\n```\n~~~", null],
+    ["~~~\n@gitdogbot review\n```\n@gitdogbot review", null],
+    ["```\n~~~\n```\n@gitdogbot review", "review"],
+    // A closing fence is at least as long and has nothing after it.
+    ["```\ncode\n````\n@gitdogbot review", "review"],
+    ["````\ncode\n```\n@gitdogbot review", null],
+    ["```\ncode\n``` still code\n@gitdogbot review", null],
+    ["```\r\n@gitdogbot review\r\n```", null],
+    // Without a closing fence the block runs to the end.
+    ["Example:\n```sh\n@gitdogbot review", null],
+    // Fences indented up to three spaces, as in a list item.
+    ["   ```\n@gitdogbot review\n   ```", null],
+    ["- Then comment:\n  ```\n  @gitdogbot review\n  ```", null],
+    ["```\n@gitdogbot review\n    ```\n@gitdogbot review", null],
+    // Four spaces make an indented code block, not a fence.
+    ["    ```\n@gitdogbot review", "review"],
+    // Backticks inside a line are not a fence.
+    ["Wrap it in ``` like so\n@gitdogbot review", "review"],
+    ["```js `x`\n@gitdogbot review", "review"],
+    // Inline code, also when it wraps onto the next line.
+    ["`@gitdogbot review`", null],
+    ["Comment `\n@gitdogbot review\n` to ask again", null],
+    ["``\n@gitdogbot review `now`\n``", null],
+    ["Use `x` first\n@gitdogbot review", "review"],
+    ["A stray ` here\n\n@gitdogbot review", "review"],
+    ["A stray ` here\n```\ncode `\n```\n@gitdogbot review", "review"],
+  ])("reads code in %j as %s", (body, expected) => {
+    expect(parseReviewCommand(body, "gitdogbot")).toBe(expected);
+  });
+  it.each([
     ["@gitdogai review", "review"],
     ["@gitdogai: full review", "full_review"],
     ["@coderabbitai review @gitdogai review", "review"],
