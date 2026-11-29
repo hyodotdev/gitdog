@@ -27,7 +27,10 @@ and CLI never store provider keys.
   `refusalCategory`.
 - Each logical call holds one durable usage reservation, and a billed result
   is checkpointed so it is never charged twice across retries or a provider
-  switch.
+  switch. Held tokens count as used in every quota check and on the Usage
+  page. A Gitdog-key call whose outcome is still unknown after a week is
+  released unbilled (`ambiguous_expired_unbilled`); an admin reconciling a
+  billed call above its reservation charges it at the reservation ceiling.
 - `AI_GENERATION_ROUTE=claude-openai` is the only supported route.
 
 ## Your own provider keys
@@ -122,7 +125,8 @@ indexing costs no AI tokens.
 On Gitdog's keys, each provider token counts as its model's quota weight in
 Gitdog tokens: an Opus 5.5 call with 30K input and 5K output tokens uses 70K.
 Every reservation holds the highest weight a request could be routed to, so a
-call that falls back to Sol holds 2x but is charged 1x. A call is charged the
+call that falls back to Sol holds 2x but is charged 1x; once the Claude route
+ends, new reservations hold Sol's 1x. A call is charged the
 lower of its model's weight and its reservation's, so a reservation made before
 weights existed is charged at most 1x. Usage on your own key is billed by the
 provider and is never weighted.
