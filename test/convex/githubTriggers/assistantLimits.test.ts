@@ -187,13 +187,117 @@ describe("assistant work limits for GitHub users", () => {
     expect(runs[0].scheduledTime).toBeGreaterThanOrEqual(
       Date.now() + EDIT_REPROCESS_DELAY_MS - 1_000,
     );
-    // The second edit replaced a run that had not started, so it is not
-    // counted again.
+    // Only the new issue counts; edits are not limited.
     const triggers = await t.run(async (ctx) =>
       ctx.db.query("assistantTriggers").collect(),
     );
-    expect(triggers).toHaveLength(2);
+    expect(triggers).toHaveLength(1);
     await cancelScheduledFunctions(t);
+  });
+
+  it("answers an edit after the author used up the hourly limit", async () => {
+    const t = convexTest(schema, modules);
+    await insertRepository(t);
+    for (let number = 1; number <= 10; number += 1) {
+      await t.mutation(
+        internal.tickets.internalMutation.createFromGithubIssue,
+        openIssue(number, 77),
+      );
+    }
+    await cancelScheduledFunctions(t);
+
+    await t.mutation(internal.tickets.internalMutation.createFromGithubIssue, {
+      ...openIssue(1, 77),
+      action: "edited",
+      issueTitle: "Retitled",
+      githubStateUpdatedAt: 5_000,
+    });
+
+    const runs = await pendingRuns(t);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].args[0]).toMatchObject({ issueTitle: "Retitled" });
+    await cancelScheduledFunctions(t);
+  });
+
+  it("does not limit the repository owner or trusted authors", async () => {
+    const t = convexTest(schema, modules);
+    const repositoryId = await insertRepository(t);
+    await t.run(async (ctx) => {
+      const repository = await ctx.db.get(repositoryId);
+      await ctx.db.patch(repository!.userId, { githubAccountId: "77" });
+    });
+
+    for (let number = 1; number <= 11; number += 1) {
+      await t.mutation(
+        internal.tickets.internalMutation.createFromGithubIssue,
+        openIssue(number, 77),
+      );
+      await t.mutation(
+        internal.tickets.internalMutation.createFromGithubIssue,
+        { ...openIssue(100 + number, 88), authorAssociation: "MEMBER" },
+      );
+    }
+
+    expect(await pendingRuns(t)).toHaveLength(22);
+    const triggers = await t.run(async (ctx) =>
+      ctx.db.query("assistantTriggers").collect(),
+    );
+    expect(triggers).toHaveLength(0);
+    await cancelScheduledFunctions(t);
+  });
+
+  it("keeps the existing answer when a paused user's request is refused", async () => {
+    const t = convexTest(schema, modules);
+    const repositoryId = await insertRepository(t);
+    const { ticketId, answerId } = await t.run(async (ctx) => {
+      const repository = await ctx.db.get(repositoryId);
+      const now = Date.now();
+      await ctx.db.insert("assistantTriggers", {
+        repositoryId,
+        githubUserId: 77,
+        source: "issue",
+        outcome: "paused",
+        createdAt: now,
+      });
+      const ticketId = await ctx.db.insert("tickets", {
+        aiInputVersion: 1,
+        repositoryId,
+        userId: repository!.userId,
+        githubRepo: "owner/repo",
+        ticketType: "issue",
+        githubNumber: 1,
+        githubTitle: "Issue 1",
+        githubBody: "Body",
+        status: "open",
+        createdAt: now,
+      });
+      const answerId = await ctx.db.insert("ticketActions", {
+        ticketId,
+        actionType: "answer",
+        chatHistory: [],
+        proposalVersion: 1,
+        status: "pending_approval",
+        createdAt: now,
+      });
+      return { ticketId, answerId };
+    });
+
+    await t.mutation(internal.tickets.internalMutation.createFromGithubIssue, {
+      ...openIssue(1, 77),
+      issueTitle: "New title",
+    });
+
+    const state = await t.run(async (ctx) => ({
+      answer: await ctx.db.get(answerId),
+      latest: await ctx.db
+        .query("ticketActions")
+        .withIndex("by_ticket", (q) => q.eq("ticketId", ticketId))
+        .order("desc")
+        .first(),
+    }));
+    expect(state.answer?.status).toBe("pending_approval");
+    expect(state.latest?.errorMessage).toBe(ASSISTANT_TRIGGER_PAUSED_MESSAGE);
+    expect(await pendingRuns(t)).toHaveLength(0);
   });
 
   it("records a paused follow-up without scheduling it", async () => {

@@ -2165,8 +2165,9 @@ export const createFollowUp = internalMutation({
     const accepted =
       args.githubUserId === undefined ||
       (await claimAssistantTrigger(ctx, {
-        repositoryId: access.workflow.repository._id,
+        repository: access.workflow.repository,
         githubUserId: args.githubUserId,
+        authorAssociation: args.commentAuthorRole,
         source: "follow_up",
       }));
 

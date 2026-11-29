@@ -4,8 +4,6 @@ import { internal } from "../_generated/api";
 import { v } from "convex/values";
 import {
   COMMAND_PAUSE_MS,
-  COMMANDS_PER_DAY,
-  COMMANDS_PER_HOUR,
   QUOTA_FAILURE_KINDS,
   reviewFailureKindValidator,
 } from "./commands";
@@ -13,6 +11,7 @@ import {
   getExactGitHubInstallation,
   isGitHubInstallationReady,
 } from "../github/installationAccess";
+import { readTriggerLimit } from "../githubTriggers/limits";
 import { hasCurrentLegalAttestation } from "../users/legal";
 import { checkAccountTokenAllowance } from "../subscriptions/internalQuery";
 import { isUsableProviderKey } from "../providerApiKeys/usability";
@@ -1393,20 +1392,15 @@ export const recordCommand = internalMutation({
       .first();
     if (seen) return "duplicate" as const;
     const now = Date.now();
-    const recent = await ctx.db
-      .query("pullRequestCommands")
-      .withIndex("by_repository_user", (q) =>
-        q
-          .eq("repositoryId", args.repositoryId)
-          .eq("githubUserId", args.githubUserId)
-          .gt("createdAt", now - COMMAND_PAUSE_MS),
-      )
-      .take(COMMANDS_PER_DAY + 1);
-    if (recent.some((row) => row.outcome === "paused"))
-      return "paused" as const;
-    const lastHour = recent.filter((row) => row.createdAt > now - 60 * 60_000);
-    const pause =
-      lastHour.length >= COMMANDS_PER_HOUR || recent.length >= COMMANDS_PER_DAY;
+    const limit = await readTriggerLimit(
+      ctx,
+      "pullRequestCommands",
+      args.repositoryId,
+      args.githubUserId,
+      now,
+    );
+    if (limit === "paused") return "paused" as const;
+    const pause = limit === "pause_now";
     await ctx.db.insert("pullRequestCommands", {
       ...args,
       outcome: pause ? "paused" : "accepted",

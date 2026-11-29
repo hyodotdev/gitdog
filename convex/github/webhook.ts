@@ -895,6 +895,7 @@ export async function handleIssuesEvent(
     body: string | null;
     html_url: string;
     user: { login: string; type?: unknown };
+    author_association?: unknown;
     state?: unknown;
     updated_at?: unknown;
   };
@@ -941,6 +942,9 @@ export async function handleIssuesEvent(
         action: payload.action as string,
         ...(delivery ? { deliveryId: delivery } : {}),
         ...(githubUserId !== undefined ? { githubUserId } : {}),
+        ...(typeof issue.author_association === "string"
+          ? { authorAssociation: issue.author_association }
+          : {}),
         ...(trustedExecutionKey ? { trustedExecutionKey } : {}),
         ...(githubState !== undefined ? { githubState } : {}),
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
@@ -1182,6 +1186,7 @@ export async function handleDiscussionEvent(
     body: string | null;
     html_url: string;
     user: { login: string; type?: unknown };
+    author_association?: unknown;
     state?: unknown;
     updated_at?: unknown;
   };
@@ -1228,6 +1233,9 @@ export async function handleDiscussionEvent(
         action: payload.action as string,
         ...(delivery ? { deliveryId: delivery } : {}),
         ...(githubUserId !== undefined ? { githubUserId } : {}),
+        ...(typeof discussion.author_association === "string"
+          ? { authorAssociation: discussion.author_association }
+          : {}),
         ...(trustedExecutionKey ? { trustedExecutionKey } : {}),
         ...(githubState !== undefined ? { githubState } : {}),
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
