@@ -1690,6 +1690,30 @@ describe("open pull requests when reviews turn on", () => {
     );
     expect(await scheduled(f, "internalAction:observe")).toHaveLength(1);
   });
+  it("grants a new account its trial before checking it can pay", async () => {
+    const f = await fixture();
+    await f.t.run(async (ctx) => {
+      for (const grant of await ctx.db.query("trialCreditGrants").collect())
+        await ctx.db.delete(grant._id);
+    });
+    vi.spyOn(
+      repositoryIdentity,
+      "resolveVerifiedRepositoryAccess",
+    ).mockRejectedValue(new Error("Stop after the allowance check"));
+    const allowance = vi.spyOn(
+      subscriptionQueries,
+      "checkAccountTokenAllowance",
+    );
+    await f.t.action(
+      internal.pullRequests.internalAction.reviewOpenPullRequests,
+      { repositoryId: f.repositoryId },
+    );
+    const grants = await f.t.run((ctx) =>
+      ctx.db.query("trialCreditGrants").collect(),
+    );
+    expect(grants).toHaveLength(1);
+    expect(allowance).toHaveBeenCalled();
+  });
   it("does nothing for a repository with reviews off", async () => {
     const f = await fixture();
     const github = await import("../../../convex/pullRequests/github");

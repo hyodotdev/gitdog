@@ -245,14 +245,24 @@ export const reviewOpenPullRequests = internalAction({
       userId: repo.userId,
     }).catch(() => null);
     if (!provider) return await release();
-    if (
-      !usesUserKey(provider) &&
-      !(await ctx.runQuery(
-        internal.pullRequests.internalQuery.hasReviewAllowance,
-        { userId: repo.userId },
-      ))
-    )
-      return await release();
+    if (!usesUserKey(provider)) {
+      // A new Free account has no balance until its trial is granted.
+      try {
+        await ctx.runMutation(
+          internal.subscriptions.internalMutation.grantTrialCredit,
+          { userId: repo.userId },
+        );
+      } catch {
+        console.warn("Trial credit grant was skipped");
+      }
+      if (
+        !(await ctx.runQuery(
+          internal.pullRequests.internalQuery.hasReviewAllowance,
+          { userId: repo.userId },
+        ))
+      )
+        return await release();
+    }
     const access = await resolveVerifiedRepositoryAccess(
       ctx,
       args.repositoryId,
