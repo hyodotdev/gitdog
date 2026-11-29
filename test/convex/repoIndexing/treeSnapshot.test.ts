@@ -235,6 +235,17 @@ describe("repository tree snapshots", () => {
       pathOrdered: true,
       previousPath: "src/file-39.ts",
     });
+    // A caller that holds the page before passes its last path instead of
+    // having the page read again.
+    await expect(
+      t.query(internal.repoIndexing.internalQuery.getIndexTreeSnapshotPage, {
+        repositoryId,
+        expectedIndexVersion: 4,
+        snapshotId: snapshotId!,
+        pageIndex: 1,
+        previousPath: first!.files.at(-1)!.path,
+      }),
+    ).resolves.toMatchObject({ previousPath: "src/file-39.ts" });
   });
 
   it("only excludes exact generated-directory path segments", () => {

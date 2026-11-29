@@ -1307,6 +1307,7 @@ export const indexRepository = internalAction({
             expectedIndexVersion: currentVersion,
             snapshotId: treeSnapshotId,
             pageIndex: followingPageIndex,
+            previousPath: currentPage.files.at(-1)?.path,
           },
         );
         if (!followingPage) {

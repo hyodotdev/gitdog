@@ -163,6 +163,8 @@ export const getIndexTreeSnapshotPage = internalQuery({
     expectedIndexVersion: v.number(),
     snapshotId: v.id("repoTreeSnapshots"),
     pageIndex: v.number(),
+    // The last path of the page before, when the caller already read it.
+    previousPath: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     if (!Number.isSafeInteger(args.pageIndex) || args.pageIndex < 0) {
@@ -220,8 +222,11 @@ export const getIndexTreeSnapshotPage = internalQuery({
     // path of the page before it.
     let previousPath: string | undefined;
     if (snapshot.pathOrdered === true && args.pageIndex > 0) {
-      const previousPage = await readPage(args.pageIndex - 1);
-      previousPath = previousPage?.files[previousPage.files.length - 1]?.path;
+      previousPath = args.previousPath;
+      if (previousPath === undefined) {
+        const previousPage = await readPage(args.pageIndex - 1);
+        previousPath = previousPage?.files[previousPage.files.length - 1]?.path;
+      }
       if (previousPath === undefined) {
         return null;
       }
