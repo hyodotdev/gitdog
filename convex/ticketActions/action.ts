@@ -23,6 +23,7 @@ import {
   responseMentionAllowList,
   CLAIMED_EXECUTION_RECOVERY_GRACE_MS,
 } from "./executionRecovery";
+import { userError } from "../_utils/userError";
 
 /**
  * Approve a pending action
@@ -37,7 +38,7 @@ export const approve = action({
   ): Promise<{ success: boolean; reason?: string; refreshing?: true }> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     // Get action
@@ -47,7 +48,7 @@ export const approve = action({
     );
 
     if (!ticketAction) {
-      throw new Error("Action not found");
+      userError("NOT_FOUND", "Action not found");
     }
 
     // Verify ticket ownership
@@ -56,7 +57,7 @@ export const approve = action({
     });
 
     if (!ticket || ticket.userId !== userId) {
-      throw new Error("Not authorized");
+      userError("FORBIDDEN", "Not authorized");
     }
 
     if (ticketAction.actionType === "review") {
@@ -67,12 +68,12 @@ export const approve = action({
     }
 
     if (ticketAction.status !== "pending_approval") {
-      throw new Error("Action is not pending approval");
+      userError("ACTION_NOT_PENDING", "Action is not pending approval");
     }
 
     // Get repository info for GitHub API
     if (!ticket.repositoryId) {
-      throw new Error("Ticket has no repository linked");
+      userError("REPOSITORY_UNAVAILABLE", "Ticket has no repository linked");
     }
 
     const failTerminalPreflight = async (message: string): Promise<void> => {
@@ -105,7 +106,7 @@ export const approve = action({
         const message =
           "Action is missing the source ticket snapshot and cannot be executed safely";
         await failTerminalPreflight(message);
-        throw new Error(message);
+        userError("ACTION_STALE", message);
       }
 
       const liveTicket = isDiscussion
@@ -119,7 +120,7 @@ export const approve = action({
         const message =
           "Ticket content changed after this suggestion was generated. Regenerate it before approval.";
         await failTerminalPreflight(message);
-        throw new Error(message);
+        userError("ACTION_STALE", message);
       }
 
       if (ticketAction.actionType === "follow_up") {
@@ -148,7 +149,7 @@ export const approve = action({
           const message =
             "The follow-up comment changed or was deleted during analysis. Regenerate the response.";
           await failTerminalPreflight(message);
-          throw new Error(message);
+          userError("ACTION_STALE", message);
         }
       }
 
@@ -381,7 +382,7 @@ export const reject = action({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     // Get action
@@ -391,7 +392,7 @@ export const reject = action({
     );
 
     if (!ticketAction) {
-      throw new Error("Action not found");
+      userError("NOT_FOUND", "Action not found");
     }
 
     // Verify ticket ownership
@@ -400,7 +401,7 @@ export const reject = action({
     });
 
     if (!ticket || ticket.userId !== userId) {
-      throw new Error("Not authorized");
+      userError("FORBIDDEN", "Not authorized");
     }
 
     // Reject only if approval has not already claimed execution.
@@ -424,7 +425,7 @@ export const requestChanges = action({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     // Get action
@@ -434,7 +435,7 @@ export const requestChanges = action({
     );
 
     if (!ticketAction) {
-      throw new Error("Action not found");
+      userError("NOT_FOUND", "Action not found");
     }
 
     // Verify ticket ownership
@@ -443,11 +444,12 @@ export const requestChanges = action({
     });
 
     if (!ticket || ticket.userId !== userId) {
-      throw new Error("Not authorized");
+      userError("FORBIDDEN", "Not authorized");
     }
 
     if (ticketAction.actionType === "review") {
-      throw new Error(
+      userError(
+        "REVIEW_CHANGES_UNSUPPORTED",
         "Reject this review and wait for a new commit to request a fresh review",
       );
     }

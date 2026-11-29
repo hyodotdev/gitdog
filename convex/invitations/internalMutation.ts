@@ -11,6 +11,7 @@ import {
   isInvitationExpired,
   isInvitationRepositoryAvailable,
 } from "./availability";
+import { userError } from "../_utils/userError";
 
 const GITHUB_LOGIN_MAX_LENGTH = 39;
 const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
@@ -37,18 +38,18 @@ export const create = internalMutation({
       throw new Error("Invalid verified GitHub account");
     }
     if (!(await checkProSubscription(ctx, args.inviterUserId))) {
-      throw new Error("Pro subscription required to invite members");
+      userError("PRO_REQUIRED", "Pro subscription required to invite members");
     }
 
     const repository = await ctx.db.get(args.repositoryId);
     if (!repository || repository.userId !== args.inviterUserId) {
-      throw new Error("Only repository owner can invite members");
+      userError("FORBIDDEN", "Only repository owner can invite members");
     }
     if (
       !isInvitationRepositoryAvailable(repository) ||
       repository.installationId !== args.expectedInstallationId
     ) {
-      throw new Error("Repository is no longer available");
+      userError("REPOSITORY_UNAVAILABLE", "Repository is no longer available");
     }
 
     const installation = await getExactGitHubInstallation(
@@ -61,7 +62,10 @@ export const create = internalMutation({
       installation.userId !== args.inviterUserId ||
       installation.installationId !== args.expectedInstallationId
     ) {
-      throw new Error("GitHub App installation is not ready");
+      userError(
+        "INSTALLATION_NOT_READY",
+        "GitHub App installation is not ready",
+      );
     }
 
     const inviteeUserId = await readUserIdByGitHubAccountId(
@@ -69,11 +73,17 @@ export const create = internalMutation({
       args.githubAccountId.toString(),
     );
     if (!inviteeUserId) {
-      throw new Error("User not found. They must have a Gitdog account.");
+      userError(
+        "USER_NOT_FOUND",
+        "User not found. They must have a Gitdog account.",
+      );
     }
 
     if (inviteeUserId === repository.userId) {
-      throw new Error("User is already a member of this repository");
+      userError(
+        "ALREADY_MEMBER",
+        "User is already a member of this repository",
+      );
     }
     const existingMember = await ctx.db
       .query("repositoryMembers")
@@ -82,7 +92,10 @@ export const create = internalMutation({
       )
       .first();
     if (existingMember) {
-      throw new Error("User is already a member of this repository");
+      userError(
+        "ALREADY_MEMBER",
+        "User is already a member of this repository",
+      );
     }
 
     const pendingInvitation = await ctx.db
@@ -96,7 +109,10 @@ export const create = internalMutation({
       .first();
     if (pendingInvitation) {
       if (!isInvitationExpired(pendingInvitation, Date.now())) {
-        throw new Error("An invitation is already pending for this user");
+        userError(
+          "INVITATION_ALREADY_PENDING",
+          "An invitation is already pending for this user",
+        );
       }
       // An expired invitation can no longer be accepted; close it so the
       // new one is the only pending row.

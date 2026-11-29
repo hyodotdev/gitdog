@@ -9,6 +9,7 @@ import {
 } from "../github/helpers";
 import { parseCanonicalGitHubRepositoryFullName } from "../github/repositoryIdentity";
 import { isGitHubInstallationReady } from "../github/installationAccess";
+import { userError } from "../_utils/userError";
 
 type VerifiedGitHubRepository = {
   githubRepositoryId: number;
@@ -92,7 +93,7 @@ async function createVerifiedRepositoryAndIndex(
 ): Promise<Id<"repositories">> {
   const userId = await getAuthUserId(ctx);
   if (!userId) {
-    throw new Error("Not authenticated");
+    userError("UNAUTHORIZED", "Not authenticated");
   }
 
   const reconnectTarget =
@@ -102,7 +103,7 @@ async function createVerifiedRepositoryAndIndex(
           reconnectRepositoryId: args.reconnectRepositoryId,
         });
   if (args.reconnectRepositoryId !== undefined && !reconnectTarget) {
-    throw new Error("Repository reconnect target is not available");
+    userError("NOT_FOUND", "Repository reconnect target is not available");
   }
 
   const installation = await ctx.runQuery(
@@ -114,7 +115,7 @@ async function createVerifiedRepositoryAndIndex(
     installation.userId !== userId ||
     installation.installationId !== args.installationId
   ) {
-    throw new Error("Unauthorized for this installation");
+    userError("FORBIDDEN", "Unauthorized for this installation");
   }
 
   const appId = process.env.GITHUB_APP_ID;
@@ -132,7 +133,8 @@ async function createVerifiedRepositoryAndIndex(
       privateKey,
     );
   } catch {
-    throw new Error(
+    userError(
+      "REPOSITORY_VERIFICATION_FAILED",
       "Unable to verify repository access through the GitHub App installation",
     );
   }
@@ -176,7 +178,7 @@ export const syncRepository = action({
     // Verify authentication
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     // Get repository and verify ownership
@@ -185,11 +187,11 @@ export const syncRepository = action({
     });
 
     if (!repo) {
-      throw new Error("Repository not found");
+      userError("NOT_FOUND", "Repository not found");
     }
 
     if (repo.userId !== userId) {
-      throw new Error("Unauthorized");
+      userError("FORBIDDEN", "Unauthorized");
     }
 
     if (repo.githubAccessRevokedAt !== undefined) {

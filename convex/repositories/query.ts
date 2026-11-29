@@ -17,6 +17,7 @@ import {
   getIncrementalIndexStaleAt,
   hasIncrementalIndexWorkInProgress,
 } from "../repoIndexing/readiness";
+import { userError } from "../_utils/userError";
 
 export const REPOSITORY_ROUTE_DUPLICATE_LIMIT = 50;
 export const SHARED_REPOSITORY_MEMBERSHIP_LIMIT = 500;
@@ -339,18 +340,18 @@ export const getById = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("not authenticated");
+      userError("UNAUTHORIZED", "not authenticated");
     }
 
     const repo = await ctx.db.get(args.repositoryId);
     if (!repo || repo.disconnectCleanupPending === true) {
-      throw new Error("repository not found");
+      userError("NOT_FOUND", "repository not found");
     }
 
     // Check if user has access (owner or member)
     const access = await checkRepositoryAccess(ctx, args.repositoryId, userId);
     if (!access.hasAccess) {
-      throw new Error("unauthorized");
+      userError("FORBIDDEN", "unauthorized");
     }
 
     return { ...toPublicRepository(repo), userRole: access.role };

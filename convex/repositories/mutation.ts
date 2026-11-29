@@ -35,6 +35,7 @@ import {
   CLAIMED_EXECUTION_RECOVERY_TTL_MS,
   DISCONNECT_EXECUTION_RECONCILIATION_TTL_MS,
 } from "../ticketActions/executionRecovery";
+import { userError } from "../_utils/userError";
 
 async function reactivateInstallationReconnect(
   ctx: MutationCtx,
@@ -178,7 +179,7 @@ export const create = internalMutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("not authenticated");
+      userError("UNAUTHORIZED", "not authenticated");
     }
 
     const installation = await getExactGitHubInstallation(
@@ -190,7 +191,7 @@ export const create = internalMutation({
       installation.userId !== userId ||
       installation.installationId !== args.installationId
     ) {
-      throw new Error("unauthorized installation");
+      userError("FORBIDDEN", "unauthorized installation");
     }
     if (
       !Number.isSafeInteger(args.githubRepositoryId) ||
@@ -236,7 +237,10 @@ export const create = internalMutation({
         (repository) => repository._id !== reconnectRepository._id,
       );
       if (hasNameConflict || hasIdentityConflict) {
-        throw new Error("repository already connected");
+        userError(
+          "REPOSITORY_ALREADY_CONNECTED",
+          "repository already connected",
+        );
       }
       return await reactivateInstallationReconnect(
         ctx,
@@ -250,17 +254,23 @@ export const create = internalMutation({
         (repository) => repository.disconnectCleanupPending === true,
       )
     ) {
-      throw new Error("repository disconnect cleanup is still in progress");
+      userError(
+        "REPOSITORY_CLEANUP_PENDING",
+        "repository disconnect cleanup is still in progress",
+      );
     }
     if (identityMatches.length > 0) {
-      throw new Error("repository already connected");
+      userError("REPOSITORY_ALREADY_CONNECTED", "repository already connected");
     }
     if (
       existingByName.some(
         (repository) => repository.disconnectCleanupPending === true,
       )
     ) {
-      throw new Error("repository disconnect cleanup is still in progress");
+      userError(
+        "REPOSITORY_CLEANUP_PENDING",
+        "repository disconnect cleanup is still in progress",
+      );
     }
 
     // A GitHub full name can be reused for a different immutable repository.
@@ -387,19 +397,22 @@ export const updateSettings = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("not authenticated");
+      userError("UNAUTHORIZED", "not authenticated");
     }
 
     const repo = await ctx.db.get(args.repositoryId);
     if (!repo) {
-      throw new Error("repository not found");
+      userError("NOT_FOUND", "repository not found");
     }
 
     if (repo.userId !== userId) {
-      throw new Error("unauthorized");
+      userError("FORBIDDEN", "unauthorized");
     }
     if (repo.disconnectCleanupPending === true) {
-      throw new Error("repository disconnect cleanup is still in progress");
+      userError(
+        "REPOSITORY_CLEANUP_PENDING",
+        "repository disconnect cleanup is still in progress",
+      );
     }
     if (
       [
@@ -407,7 +420,8 @@ export const updateSettings = mutation({
         args.settings.discussionResponseStyle,
       ].some((style) => (style?.length ?? 0) > RESPONSE_STYLE_MAX_LENGTH)
     ) {
-      throw new Error(
+      userError(
+        "RESPONSE_STYLE_TOO_LONG",
         `response styles must contain at most ${RESPONSE_STYLE_MAX_LENGTH} characters`,
       );
     }
@@ -433,23 +447,29 @@ export const toggleActive = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("not authenticated");
+      userError("UNAUTHORIZED", "not authenticated");
     }
 
     const repo = await ctx.db.get(args.repositoryId);
     if (!repo) {
-      throw new Error("repository not found");
+      userError("NOT_FOUND", "repository not found");
     }
 
     if (repo.userId !== userId) {
-      throw new Error("unauthorized");
+      userError("FORBIDDEN", "unauthorized");
     }
     if (repo.disconnectCleanupPending === true) {
-      throw new Error("repository disconnect cleanup is still in progress");
+      userError(
+        "REPOSITORY_CLEANUP_PENDING",
+        "repository disconnect cleanup is still in progress",
+      );
     }
 
     if (repo.githubAccessRevokedAt !== undefined) {
-      throw new Error("GitHub App repository access has been removed");
+      userError(
+        "REPOSITORY_ACCESS_REMOVED",
+        "GitHub App repository access has been removed",
+      );
     }
 
     const nextIsActive = args.isActive ?? !repo.isActive;
@@ -464,7 +484,10 @@ export const toggleActive = mutation({
         installation.userId !== userId ||
         installation.installationId !== repo.installationId
       ) {
-        throw new Error("GitHub App installation is not ready");
+        userError(
+          "INSTALLATION_NOT_READY",
+          "GitHub App installation is not ready",
+        );
       }
     }
     if (!nextIsActive) {
@@ -685,14 +708,14 @@ export const remove = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("not authenticated");
+      userError("UNAUTHORIZED", "not authenticated");
     }
     const repository = await ctx.db.get(args.repositoryId);
     if (!repository) {
-      throw new Error("repository not found");
+      userError("NOT_FOUND", "repository not found");
     }
     if (repository.userId !== userId) {
-      throw new Error("unauthorized");
+      userError("FORBIDDEN", "unauthorized");
     }
     await beginRepositoryDisconnectCleanup(
       ctx,
