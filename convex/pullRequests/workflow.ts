@@ -1,12 +1,7 @@
 import { ChatBillingError } from "../_ai/chatBilling";
 import { chatRequestBytes } from "../_ai/requestSize";
 import { reviewContextMessage } from "./context";
-import type {
-  AiProvider,
-  ChatMessage,
-  ChatCompletionOptions,
-  ToolDefinition,
-} from "../_ai/model";
+import type { ChatMessage } from "../_ai/model";
 import { ChatProviderRequestError } from "../_ai/providerErrors";
 import {
   ReviewResponseFormatError,
@@ -15,16 +10,10 @@ import {
   isLifecycleChange,
   isReviewGroupModelFailure,
   reviewFailureCause,
-  runReviewRequest,
 } from "./errors";
-import type { DiscussionEntry } from "./github";
 import {
   BATCH_HEAD_CONTEXT_CHARS,
   CARRIED_CANDIDATES_CHARS,
-  COMPACT_CHANGE_DIFF_CHARS,
-  COMPACT_CHANGE_FILES,
-  COMPACT_CHANGE_LINES,
-  COMPACT_DESCRIPTION_CHARS,
   COMPACT_GUIDE_CONTEXT_CHARS,
   COMPACT_GUIDE_EXCERPT_CHARS,
   CONVERSATION_BYTES,
@@ -39,7 +28,6 @@ import {
   IMPORT_SCAN_CHARS,
   INITIAL_REQUEST_BYTES,
   LAST_TURNS_WARNING,
-  LATE_REQUEST_END_MS,
   LISTED_GUIDES,
   LISTED_OTHER_PATHS,
   MAX_BATCH_COVERAGE_PASSES,
@@ -55,27 +43,19 @@ import {
   MAX_TOOL_CALLS,
   MIN_REFUTATION_QUOTE,
   MIN_SEARCH_PATTERN,
-  MIN_SLOW_TIMEOUT_MS,
   MIN_SUGGESTION_CONFIDENCE,
-  OPTIONAL_PASS_CUTOFF_MS,
   PRELOAD_CALLERS,
   PRELOAD_CALLER_CHARS,
   PRELOAD_DEPENDENCIES,
   PRELOAD_DEPENDENCY_CHARS,
   PRELOAD_READS,
-  REQUEST_END_MS,
   REVIEW_OUTPUT_TOKENS,
-  REVIEW_REQUEST_TIMEOUT_MS,
   REVIEW_TURNS,
   SEARCH_PATHS_CHARS,
   SEARCH_PATHS_RESULTS,
   SHOWN_CHANGED_FILE_REQUEST_BYTES,
   SHOWN_CONTEXT_REQUEST_BYTES,
-  SLOW_REQUEST_MIN_MS,
-  SMALL_CHANGE_DIFF_CHARS,
-  SMALL_CHANGE_FILES,
   SMALL_CHANGE_HEAD_CONTEXT_CHARS,
-  SMALL_CHANGE_LINES,
   SOURCE_BUDGET_CHARS,
   SOURCE_PASS_STOP_CHARS,
   SUGGESTED_PATHS,
@@ -86,66 +66,28 @@ import {
 import {
   MAX_REVIEW_FINDINGS,
   validOpenRequests,
-  type OpenRequest,
   MIN_FINDING_CONFIDENCE,
   OMITTED_SOURCE_MARKER,
   REVIEW_PROMPT,
   REVIEW_RESPONSE_FORMAT,
   addedLines,
-  hasReviewablePatch,
   safePath,
   validateFindings,
   type ChangedFile,
   type Finding,
   type ReadEvidence,
 } from "./review";
-
-const tools: ToolDefinition[] = [
-  {
-    name: "read_file",
-    description:
-      "Read the exact entire file at the immutable head or merge-base commit. Source starts at line 1; addedLineAnchors maps allowed finding lines to the shown head text.",
-    input_schema: {
-      type: "object",
-      properties: {
-        path: { type: "string" },
-        ref: { type: "string", enum: ["head", "base"] },
-      },
-      required: ["path", "ref"],
-    },
-  },
-  {
-    name: "search_code",
-    description:
-      "Search an exact identifier in up to six chosen repository files at head or base. Returns exact full source for matching files; choose paths using search_paths first.",
-    input_schema: {
-      type: "object",
-      properties: {
-        pattern: { type: "string" },
-        paths: { type: "array", items: { type: "string" }, maxItems: 6 },
-        ref: { type: "string", enum: ["head", "base"] },
-      },
-      required: ["pattern", "paths", "ref"],
-    },
-  },
-  {
-    name: "search_paths",
-    description:
-      "Find source, tests, callers or documentation paths in this repository. Use an empty query to list paths. This searches filenames, not source contents.",
-    input_schema: {
-      type: "object",
-      properties: { query: { type: "string" } },
-      required: ["query"],
-    },
-  },
-];
-
-const descriptionTool: ToolDefinition = {
-  name: "read_pr_description",
-  description:
-    "Read up to 8,000 characters of the PR description when its initial excerpt omits relevant requirements.",
-  input_schema: { type: "object", properties: {}, required: [] },
-};
+import {
+  beforeOptionalCutoff,
+  chat,
+  createSession,
+  lateRequest,
+  proposed,
+  recordOpenRequests,
+  slowRequest,
+  type ReviewArgs,
+  type ReviewResult,
+} from "./session";
 
 function confidentCandidates(
   value: unknown,
@@ -313,105 +255,32 @@ function coverageRank(path: string): number {
   return 2;
 }
 
-export type ReviewTraceEvent =
-  | {
-      stage: "proposed";
-      step: string;
-      candidates: Array<{
-        path: unknown;
-        priority: unknown;
-        confidence: unknown;
-        title: unknown;
-      }>;
-    }
-  | { stage: "verified"; step: string; kept: string[]; discarded: string[] };
+export type { ReviewTraceEvent } from "./session";
 
-export async function reviewWithContext(args: {
-  provider: AiProvider;
-  allowSuggestions?: boolean;
-  // One group of a batched review: preload a bounded share of its files, and
-  // report the group as uncovered instead of failing when nothing in it was
-  // inspected, so the other groups can still publish.
-  batchGroup?: boolean;
-  repository: string;
-  title: string;
-  body: string;
-  files: ChangedFile[];
-  paths: string[];
-  basePaths: string[];
-  read: (path: string, ref: "head" | "base") => Promise<string>;
-  guard: () => Promise<void>;
-  // Receives what each step proposed and kept, for review-quality checks.
-  trace?: (event: ReviewTraceEvent) => void;
-  // When the enclosing action started, for its deadline; defaults to now.
-  startedAt?: number;
-  // What people and other reviewers said on the pull request.
-  discussion?: DiscussionEntry[];
-  // Run SECOND_LOOKS after the main review of a single review.
-  secondLooks?: boolean;
-  // Sources already read for this review, shared by a retry so it reads
-  // and checks nothing twice.
-  sourceCache?: Map<string, string>;
-}): Promise<{
-  findings: Finding[];
-  reads: ReadEvidence[];
-  excludedPaths: string[];
-  openRequests: OpenRequest[];
-}> {
-  const actionStarted = args.startedAt ?? Date.now();
-  const endBy = actionStarted + REQUEST_END_MS;
-  const beforeOptionalCutoff = () =>
-    Date.now() - actionStarted <= OPTIONAL_PASS_CUTOFF_MS;
-  // Timing for a slow request that should end by endMs after the start.
-  const slowRequest = (endMs: number, maxMs: number) => ({
-    timeoutMs: Math.min(
-      maxMs,
-      Math.max(MIN_SLOW_TIMEOUT_MS, actionStarted + endMs - Date.now()),
-    ),
-    minTimeMs: SLOW_REQUEST_MIN_MS,
-  });
-  const lateRequest = () =>
-    slowRequest(LATE_REQUEST_END_MS, REVIEW_REQUEST_TIMEOUT_MS);
-  const discussion = args.discussion ?? [];
-  // The latest answer's unaddressed reviewer requests.
-  let openRequests: OpenRequest[] = [];
-  const recordOpenRequests = (answer: unknown) => {
-    openRequests = validOpenRequests(answer, discussion);
-    return answer;
-  };
-  // Reports the raw candidates of one step before any filtering.
-  const proposed = (step: string, value: unknown) => {
-    if (
-      args.trace &&
-      value !== null &&
-      typeof value === "object" &&
-      "findings" in value &&
-      Array.isArray(value.findings)
-    )
-      args.trace({
-        stage: "proposed",
-        step,
-        candidates: value.findings.map((item: Record<string, unknown>) => ({
-          path: item?.path,
-          priority: item?.priority,
-          confidence: item?.confidence,
-          title: item?.title,
-        })),
-      });
-    return value;
-  };
-  const reads: ReadEvidence[] = [];
-  const sourceCache = args.sourceCache ?? new Map<string, string>();
-  const unavailablePaths = new Set<string>();
-  // Paths whose source cannot be read at all, unlike ones the main
-  // conversation had no room left to show.
-  const unreadablePaths = new Set<string>();
-  const incompleteGuides = new Set<string>();
-  const headPaths = new Set([
-    ...args.paths,
-    ...args.files.filter((f) => f.status !== "removed").map((f) => f.filename),
-  ]);
-  const basePaths = new Set(args.basePaths);
+export async function reviewWithContext(
+  args: ReviewArgs,
+): Promise<ReviewResult> {
+  const session = createSession(args);
+  const {
+    reads,
+    sourceCache,
+    unavailablePaths,
+    unreadablePaths,
+    incompleteGuides,
+    headPaths,
+    basePaths,
+    doubtfulPaths,
+    groupSources,
+    groupPaths,
+    excludedPaths,
+    smallChange,
+    compactChange,
+    guideContext: context,
+    descriptionTruncated,
+    reviewTools,
+    findingsPrompt,
+    observations,
+  } = session;
   const knownPaths = (ref: "head" | "base") =>
     ref === "head" ? headPaths : basePaths;
   const missingPath = (path: string, ref: "head" | "base") => {
@@ -427,42 +296,12 @@ export async function reviewWithContext(args: {
         "This path is absent from the commit file inventory. Discover the actual path with search_paths before reading it. No source was inspected.",
     };
   };
-  const chat = async (
-    messages: ChatMessage[],
-    options: ChatCompletionOptions,
-  ) => {
-    if (chatRequestBytes(messages, options) > CONVERSATION_BYTES)
-      throw new Error("Review conversation exceeds the context budget");
-    return await runReviewRequest(
-      {
-        operation: `Request AI review (${options.billingLabel ?? "generation"})`,
-      },
-      () =>
-        args.provider.chat(messages, {
-          endBy,
-          timeoutMs: REVIEW_REQUEST_TIMEOUT_MS,
-          ...options,
-        }),
-    );
-  };
-  let readBudget = 0;
-  // Files a dropped closing finding pointed at: they count as not reviewed,
-  // so a review that lost a finding there can never approve.
-  const doubtfulPaths = new Set<string>();
-  let turnsLeft: number | undefined;
-  // A review's own changed files are bounded by its file count and the source
-  // budget, so they do not use up the reads that guides and tools share.
-  const groupSources = new Set(args.files.map((f) => `head:${f.filename}`));
-  const groupPaths = args.batchGroup
-    ? new Set(args.files.map((f) => f.filename))
-    : undefined;
-  let cappedReads = 0;
   const readCapReached = (path: string, ref: "head" | "base") => {
     const key = `${ref}:${path}`;
     return (
       !sourceCache.has(key) &&
       !groupSources.has(key) &&
-      cappedReads >= MAX_FILE_READS
+      session.cappedReads >= MAX_FILE_READS
     );
   };
   const read = async (path: string, ref: "head" | "base"): Promise<string> => {
@@ -474,7 +313,7 @@ export async function reviewWithContext(args: {
     await args.guard();
     const content = await args.read(path, ref);
     sourceCache.set(key, content);
-    if (!groupSources.has(key)) cappedReads++;
+    if (!groupSources.has(key)) session.cappedReads++;
     return content;
   };
   // Evidence contains exactly the source shown to the reviewer, not fetched
@@ -482,9 +321,9 @@ export async function reviewWithContext(args: {
   const recordRead = (path: string, ref: "head" | "base", content: string) => {
     const existing = reads.find((r) => r.path === path && r.ref === ref);
     const additional = content.length - (existing?.content.length ?? 0);
-    if (readBudget + additional > SOURCE_BUDGET_CHARS)
+    if (session.readBudget + additional > SOURCE_BUDGET_CHARS)
       throw new Error("Review source budget exhausted");
-    readBudget += additional;
+    session.readBudget += additional;
     if (existing) existing.content = content;
     else reads.push({ path, ref, content });
     if (ref === "base" && content === sourceCache.get(`base:${path}`))
@@ -517,23 +356,12 @@ export async function reviewWithContext(args: {
   for (const path of ["CONTRIBUTING.md", "package.json", "README.md"])
     guides.add(path);
   const guidePaths = [...guides].filter((p) => args.basePaths.includes(p));
-  const smallChange =
-    args.files.length <= SMALL_CHANGE_FILES &&
-    args.files.reduce((sum, f) => sum + f.additions + f.deletions, 0) <=
-      SMALL_CHANGE_LINES &&
-    JSON.stringify(args.files).length <= SMALL_CHANGE_DIFF_CHARS;
-  const compactChange =
-    args.files.length <= COMPACT_CHANGE_FILES &&
-    args.files.reduce((sum, f) => sum + f.additions + f.deletions, 0) <=
-      COMPACT_CHANGE_LINES &&
-    JSON.stringify(args.files).length <= COMPACT_CHANGE_DIFF_CHARS;
   const contextLimit = compactChange
     ? COMPACT_GUIDE_CONTEXT_CHARS
     : GUIDE_CONTEXT_CHARS;
   const perGuideLimit = compactChange
     ? COMPACT_GUIDE_EXCERPT_CHARS
     : GUIDE_EXCERPT_CHARS;
-  const context: Array<ReadEvidence & { truncated: boolean }> = [];
   for (const path of guidePaths) incompleteGuides.add(path);
   for (const path of guidePaths.slice(0, MAX_GUIDES)) {
     // Reserve room for the serialized path, ref and truncation metadata too.
@@ -564,9 +392,6 @@ export async function reviewWithContext(args: {
     });
     recordRead(path, "base", excerpt);
   }
-  const excludedPaths = args.files
-    .filter((f) => !hasReviewablePatch(f))
-    .map((f) => f.filename);
   const headContext: ReadEvidence[] = [];
   const preparedReads: ReadEvidence[] = [];
   const lineAnchors = (file: ChangedFile, content: string | undefined) => {
@@ -595,18 +420,10 @@ export async function reviewWithContext(args: {
     : args.batchGroup && !compactChange
       ? BATCH_HEAD_CONTEXT_CHARS
       : HEAD_CONTEXT_CHARS;
-  let description = args.body.slice(
-    0,
-    compactChange ? COMPACT_DESCRIPTION_CHARS : DESCRIPTION_CHARS,
-  );
-  const descriptionTruncated = description.length < args.body.length;
-  const reviewTools = descriptionTruncated
-    ? [...tools, descriptionTool]
-    : tools;
   const initialMetadata = (sources = headContext) => ({
     repository: args.repository,
     title: args.title.slice(0, TITLE_CHARS),
-    description,
+    description: session.description,
     descriptionTruncated,
     uninspectedChangedPaths: args.files
       .filter(
@@ -624,12 +441,6 @@ export async function reviewWithContext(args: {
       "Excluded paths cannot be reviewed completely. No findings is not a clean bill of health.",
     ...(args.discussion?.length ? { discussion: args.discussion } : {}),
   });
-  // Every request that returns findings carries the repository's setting.
-  const findingsPrompt =
-    REVIEW_PROMPT +
-    (args.allowSuggestions === false
-      ? "\nCommit suggestions are disabled for this repository. Set suggestion to null."
-      : "");
   // Sources as a request shows them: an incomplete guide is marked truncated.
   const withTruncation = (sources: ReadEvidence[]) =>
     sources.map((r) => ({
@@ -758,34 +569,30 @@ export async function reviewWithContext(args: {
         ]),
       ],
     };
-  let messages = initialMessages();
-  const task: Record<string, unknown> = initialMetadata();
-  const observations: Array<Record<string, unknown>> = [];
-  let omittedObservations = 0;
-  let evidenceCorrections = 0;
-  let validationFeedback: Record<string, unknown> | undefined;
+  session.messages = initialMessages();
+  session.task = initialMetadata();
   const addObservation = (result: Record<string, unknown>) => {
     observations.push(result);
     while (JSON.stringify(observations).length > TOOL_RESULTS_CHARS) {
       observations.shift();
-      omittedObservations++;
+      session.omittedObservations++;
     }
   };
   const requestBytes = () =>
-    chatRequestBytes(messages, {
+    chatRequestBytes(session.messages, {
       tools: reviewTools,
       responseFormat: REVIEW_RESPONSE_FORMAT,
     });
   const rebuildMessages = () => {
     // Keep one copy of each shown source, without cached unseen tails,
     // duplicate tool transcripts, or provider reasoning from earlier turns.
-    messages = [
-      messages[0],
+    session.messages = [
+      session.messages[0],
       reviewContextMessage(
         {
-          ...task,
-          description,
-          descriptionTruncated: description.length < args.body.length,
+          ...session.task,
+          description: session.description,
+          descriptionTruncated: session.description.length < args.body.length,
           changedFiles: reviewFiles(reads),
           uninspectedChangedPaths: args.files
             .filter(
@@ -800,15 +607,20 @@ export async function reviewWithContext(args: {
           ),
           unavailableContextPaths: [...unavailablePaths],
           recentToolResults: observations,
-          omittedToolResultCount: omittedObservations,
-          ...(turnsLeft === undefined ? {} : { turnsLeft }),
-          ...(turnsLeft !== undefined && turnsLeft <= LAST_TURNS_WARNING
+          omittedToolResultCount: session.omittedObservations,
+          ...(session.turnsLeft === undefined
+            ? {}
+            : { turnsLeft: session.turnsLeft }),
+          ...(session.turnsLeft !== undefined &&
+          session.turnsLeft <= LAST_TURNS_WARNING
             ? {
                 turnWarning:
                   "This is one of the last turns. Return findings from the source shown now; a turn without findings may end the review with less.",
               }
             : {}),
-          ...(validationFeedback ? { validationFeedback } : {}),
+          ...(session.validationFeedback
+            ? { validationFeedback: session.validationFeedback }
+            : {}),
         },
         withTruncation(reads),
         { cached: true },
@@ -821,7 +633,7 @@ export async function reviewWithContext(args: {
     rebuildMessages();
     while (observations.length && requestBytes() > CONVERSATION_BYTES) {
       observations.shift();
-      omittedObservations++;
+      session.omittedObservations++;
       rebuildMessages();
     }
   };
@@ -831,10 +643,14 @@ export async function reviewWithContext(args: {
   const showRead = (path: string, ref: "head" | "base", content: string) => {
     const shown = reads.find((r) => r.path === path && r.ref === ref);
     if (shown?.content !== content) {
-      const previous = { messages, readBudget, content: shown?.content };
+      const previous = {
+        messages: session.messages,
+        readBudget: session.readBudget,
+        content: shown?.content,
+      };
       const guide = incompleteGuides.has(path);
       const fits =
-        readBudget + content.length - (shown?.content.length ?? 0) <=
+        session.readBudget + content.length - (shown?.content.length ?? 0) <=
         SOURCE_BUDGET_CHARS;
       if (fits) {
         recordRead(path, ref, content);
@@ -849,9 +665,9 @@ export async function reviewWithContext(args: {
           if (shown && previous.content !== undefined)
             shown.content = previous.content;
           else reads.pop();
-          readBudget = previous.readBudget;
+          session.readBudget = previous.readBudget;
           if (guide) incompleteGuides.add(path);
-          messages = previous.messages;
+          session.messages = previous.messages;
         }
         if (!reads.some((r) => r.path === path && r.ref === "head"))
           unavailablePaths.add(path);
@@ -861,7 +677,6 @@ export async function reviewWithContext(args: {
     } else recordRead(path, ref, content);
     return true;
   };
-  let formatCorrections = 0;
   const decode = (text: string): unknown => {
     const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(text.trim());
     try {
@@ -876,20 +691,21 @@ export async function reviewWithContext(args: {
     } catch (error) {
       if (!(error instanceof ReviewResponseFormatError)) throw error;
       if (
-        formatCorrections >= MAX_FORMAT_CORRECTIONS ||
+        session.formatCorrections >= MAX_FORMAT_CORRECTIONS ||
         !reads.some(
           (r) =>
             r.ref === "head" && args.files.some((f) => f.filename === r.path),
         )
       )
         throw error;
-      formatCorrections++;
+      session.formatCorrections++;
       await args.guard();
       const correctionContext = {
         previousResponse: content,
         changedFiles: reviewFiles(reads),
       };
       const corrected = await chat(
+        session,
         [
           {
             role: "system",
@@ -933,6 +749,7 @@ export async function reviewWithContext(args: {
   }) => {
     const { instruction, candidates, files, sources, billingLabel } = request;
     const critique = await chat(
+      session,
       [
         { role: "system", content: `${REVIEW_PROMPT}\n${instruction}` },
         reviewContextMessage(
@@ -946,7 +763,7 @@ export async function reviewWithContext(args: {
       {
         maxTokens: REVIEW_OUTPUT_TOKENS,
         billingLabel,
-        ...(request.timing ?? lateRequest()),
+        ...(request.timing ?? lateRequest(session)),
         responseFormat: {
           name: "pull_request_verification",
           schema: {
@@ -1055,7 +872,7 @@ export async function reviewWithContext(args: {
   ): Promise<Finding[]> => {
     if (findings.length === 0) return findings;
     // Timed from when verification was asked for, not after the guard.
-    const timing = lateRequest();
+    const timing = lateRequest(session);
     await args.guard();
     const candidates = findings.map((finding, index) => ({
       id: `F${index + 1}`,
@@ -1087,7 +904,7 @@ export async function reviewWithContext(args: {
     // misread of the source cannot drop a real defect. It is dropped only when
     // that check refutes it again; if the check cannot run, the first
     // decision stands.
-    if (dropped.length > 0 && beforeOptionalCutoff()) {
+    if (dropped.length > 0 && beforeOptionalCutoff(session)) {
       const refuted = dropped;
       try {
         await args.guard();
@@ -1122,7 +939,7 @@ export async function reviewWithContext(args: {
   // when the answer has no findings list. Uncertain candidates are dropped
   // before the cap, so they never displace a confident one.
   const confidentItems = (step: string, content: string): unknown[] | null => {
-    const decoded = proposed(step, decode(content));
+    const decoded = proposed(session, step, decode(content));
     if (
       decoded === null ||
       typeof decoded !== "object" ||
@@ -1137,8 +954,6 @@ export async function reviewWithContext(args: {
       )
       .slice(0, MAX_REVIEW_FINDINGS);
   };
-  // Set once the account cannot afford another request in this review.
-  let accountLimited = false;
   const unread = (skipped: Set<string>) =>
     args.files
       .filter(
@@ -1161,8 +976,8 @@ export async function reviewWithContext(args: {
       {
         repository: args.repository,
         title: args.title.slice(0, TITLE_CHARS),
-        description,
-        descriptionTruncated: description.length < args.body.length,
+        description: session.description,
+        descriptionTruncated: session.description.length < args.body.length,
         changedFiles: files.map((file) => ({
           ...file,
           addedLineAnchors: lineAnchors(
@@ -1187,12 +1002,16 @@ export async function reviewWithContext(args: {
   // reviewed, and the account limit or the time budget ends the passes.
   const coverUnread = async (): Promise<Finding[]> => {
     const found: Finding[] = [];
-    if (accountLimited) return found;
+    if (session.accountLimited) return found;
     const passes = args.batchGroup
       ? MAX_BATCH_COVERAGE_PASSES
       : MAX_COVERAGE_PASSES;
     const skipped = new Set<string>();
-    for (let pass = 1; pass <= passes && beforeOptionalCutoff(); pass++) {
+    for (
+      let pass = 1;
+      pass <= passes && beforeOptionalCutoff(session);
+      pass++
+    ) {
       const pending = unread(skipped);
       if (pending.length === 0) break;
       await args.guard();
@@ -1237,12 +1056,12 @@ export async function reviewWithContext(args: {
       // reviewed, so a defect the model saw can never read as a clean file.
       const doubtful = new Set<string>();
       // Reading the files takes time too: check again right before the request.
-      if (!beforeOptionalCutoff()) break;
+      if (!beforeOptionalCutoff(session)) break;
       try {
-        const response = await chat(coverageMessages(files, sources), {
+        const response = await chat(session, coverageMessages(files, sources), {
           maxTokens: REVIEW_OUTPUT_TOKENS,
           billingLabel: `pr-review/coverage/${pass}`,
-          ...lateRequest(),
+          ...lateRequest(session),
           responseFormat: REVIEW_RESPONSE_FORMAT,
         });
         if (response.finishReason !== "stop")
@@ -1268,7 +1087,7 @@ export async function reviewWithContext(args: {
         if (candidates.length > 0) {
           // Verification needs room for the candidates as well as the source.
           if (
-            !beforeOptionalCutoff() ||
+            !beforeOptionalCutoff(session) ||
             JSON.stringify(sources).length + JSON.stringify(candidates).length >
               COVERAGE_PASS_REQUEST
           )
@@ -1286,7 +1105,7 @@ export async function reviewWithContext(args: {
         if (isLifecycleChange(error)) throw error;
         const cause = reviewFailureCause(error);
         if (cause instanceof ChatBillingError) {
-          accountLimited ||= cause.reason === "limit_reached";
+          session.accountLimited ||= cause.reason === "limit_reached";
           break;
         }
         // A timeout or provider outage ends the optional passes; the review
@@ -1316,11 +1135,11 @@ export async function reviewWithContext(args: {
     sources: ReadEvidence[],
   ): Promise<Finding[]> => {
     const found: Finding[] = [];
-    const last = messages[1]?.content;
+    const last = session.messages[1]?.content;
     const state = Array.isArray(last) ? last.at(-1) : undefined;
     if (
       !args.secondLooks ||
-      accountLimited ||
+      session.accountLimited ||
       args.batchGroup ||
       !Array.isArray(last) ||
       state?.type !== "text" ||
@@ -1338,7 +1157,7 @@ export async function reviewWithContext(args: {
     }
     const prefix = last.slice(0, -1);
     for (const look of SECOND_LOOKS) {
-      if (!beforeOptionalCutoff()) break;
+      if (!beforeOptionalCutoff(session)) break;
       await args.guard();
       const reported = [...known, ...found].map((f) => ({
         path: f.path,
@@ -1347,8 +1166,9 @@ export async function reviewWithContext(args: {
       }));
       try {
         const response = await chat(
+          session,
           [
-            messages[0],
+            session.messages[0],
             {
               role: "user",
               content: [
@@ -1372,7 +1192,7 @@ export async function reviewWithContext(args: {
             maxTokens: REVIEW_OUTPUT_TOKENS,
             tools: reviewTools,
             billingLabel: `pr-review/look/${look.name}`,
-            ...lateRequest(),
+            ...lateRequest(session),
             responseFormat: REVIEW_RESPONSE_FORMAT,
           },
         );
@@ -1399,7 +1219,7 @@ export async function reviewWithContext(args: {
                 r.path === c.path && (r.line === c.line || r.title === c.title),
             ),
         );
-        if (candidates.length === 0 || !beforeOptionalCutoff()) continue;
+        if (candidates.length === 0 || !beforeOptionalCutoff(session)) continue;
         found.push(
           ...(await verify(
             candidates,
@@ -1412,7 +1232,7 @@ export async function reviewWithContext(args: {
         if (isLifecycleChange(error)) throw error;
         const cause = reviewFailureCause(error);
         if (cause instanceof ChatBillingError)
-          accountLimited ||= cause.reason === "limit_reached";
+          session.accountLimited ||= cause.reason === "limit_reached";
         // A second look is optional: an answer that cannot be used skips it,
         // and any other failure ends the looks with what the review has.
         if (isReviewGroupModelFailure(error)) continue;
@@ -1454,7 +1274,7 @@ export async function reviewWithContext(args: {
       ]),
     ];
     return {
-      openRequests,
+      openRequests: session.openRequests,
       // The most severe and certain findings come first, so a cap on what is
       // published keeps them.
       findings: [...verified, ...covered, ...looked].sort(
@@ -1467,8 +1287,6 @@ export async function reviewWithContext(args: {
       excludedPaths: coverage,
     };
   };
-  let calls = 0;
-  let sourceRetried = false;
   // A review may finish before reading a changed file. Show that source once
   // so the answer rests on it, not on the diff: every unread file of a batched
   // group, and a bounded number when a single review read none. Candidates
@@ -1483,9 +1301,9 @@ export async function reviewWithContext(args: {
         !reads.some((r) => r.ref === "head" && r.path === f.filename),
     );
   const showUninspected = async (candidates?: unknown) => {
-    const previousFeedback = validationFeedback;
+    const previousFeedback = session.validationFeedback;
     if (candidates !== undefined)
-      validationFeedback = {
+      session.validationFeedback = {
         reason: "Changed files were not inspected before answering.",
         previousCandidates: candidates,
         instruction:
@@ -1495,7 +1313,7 @@ export async function reviewWithContext(args: {
     for (const file of args.files) {
       const { filename } = file;
       // Stop fetching once the source budget cannot take another file.
-      if (readBudget >= SOURCE_PASS_STOP_CHARS) break;
+      if (session.readBudget >= SOURCE_PASS_STOP_CHARS) break;
       if (
         excludedPaths.includes(filename) ||
         unavailablePaths.has(filename) ||
@@ -1515,7 +1333,7 @@ export async function reviewWithContext(args: {
       });
     }
     if (shown === 0) {
-      validationFeedback = previousFeedback;
+      session.validationFeedback = previousFeedback;
       return false;
     }
     rebuildWithinBudget();
@@ -1524,17 +1342,19 @@ export async function reviewWithContext(args: {
   // The answer given before the one-time source pass, kept in case the
   // account cannot afford the larger request that pass makes.
   let beforeSourcePass: { readCount: number; findings: Finding[] } | undefined;
+  let calls = 0;
+  let evidenceCorrections = 0;
   for (let turn = 0; turn < REVIEW_TURNS; turn++) {
     await args.guard();
     if (turn > 0) {
-      turnsLeft = REVIEW_TURNS - turn;
+      session.turnsLeft = REVIEW_TURNS - turn;
       rebuildWithinBudget();
     }
-    if (JSON.stringify(messages).length > CONVERSATION_BYTES)
+    if (JSON.stringify(session.messages).length > CONVERSATION_BYTES)
       throw new Error("Review conversation exceeds the context budget");
     let response: Awaited<ReturnType<typeof chat>>;
     try {
-      response = await chat(messages, {
+      response = await chat(session, session.messages, {
         maxTokens: REVIEW_OUTPUT_TOKENS,
         tools: reviewTools,
         billingLabel: `pr-review/${turn}`,
@@ -1550,7 +1370,7 @@ export async function reviewWithContext(args: {
         throw error;
       // Finish on the earlier answer; the files the pass would have shown
       // are reported as not reviewed.
-      accountLimited = true;
+      session.accountLimited = true;
       reads.splice(beforeSourcePass.readCount);
       return await finalize(beforeSourcePass.findings);
     }
@@ -1676,7 +1496,7 @@ export async function reviewWithContext(args: {
           descriptionTruncated &&
           Object.keys(tool.input).length === 0
         ) {
-          description = args.body.slice(0, DESCRIPTION_CHARS);
+          session.description = args.body.slice(0, DESCRIPTION_CHARS);
           addObservation({
             tool: tool.name,
             truncated: args.body.length > DESCRIPTION_CHARS,
@@ -1721,8 +1541,12 @@ export async function reviewWithContext(args: {
     }
     if (response.finishReason !== "stop")
       throw new Error("Review did not finish completely");
-    const answer = proposed(`main/${turn}`, await parse(response.content));
-    openRequests = validOpenRequests(answer, discussion);
+    const answer = proposed(
+      session,
+      `main/${turn}`,
+      await parse(response.content),
+    );
+    session.openRequests = validOpenRequests(answer, args.discussion ?? []);
     const value = confidentCandidates(
       answer,
       args.allowSuggestions,
@@ -1741,7 +1565,7 @@ export async function reviewWithContext(args: {
       )
         throw error;
       evidenceCorrections++;
-      validationFeedback = {
+      session.validationFeedback = {
         reason: error.message,
         requiredRead: error.source,
         previousCandidates: value,
@@ -1752,8 +1576,8 @@ export async function reviewWithContext(args: {
       if (requestBytes() > CONVERSATION_BYTES) throw error;
       continue;
     }
-    if (needsSource() && !sourceRetried && turn < REVIEW_TURNS - 1) {
-      sourceRetried = true;
+    if (needsSource() && !session.sourceRetried && turn < REVIEW_TURNS - 1) {
+      session.sourceRetried = true;
       const carried =
         findings.length === 0 ||
         JSON.stringify(value).length > CARRIED_CANDIDATES_CHARS
@@ -1773,12 +1597,13 @@ export async function reviewWithContext(args: {
   await args.guard();
   const readsBeforePass = reads.length;
   const passShown =
-    needsSource() && !sourceRetried ? await showUninspected() : false;
+    needsSource() && !session.sourceRetried ? await showUninspected() : false;
   // Exploration is over, so the turn countdown no longer applies.
-  turnsLeft = undefined;
+  session.turnsLeft = undefined;
   rebuildMessages();
   const synthesize = () =>
     chat(
+      session,
       [
         {
           role: "system",
@@ -1786,13 +1611,13 @@ export async function reviewWithContext(args: {
             findingsPrompt +
             "\nExploration is complete. Tools are unavailable. Return JSON using only the inspected source blocks below. Omit findings that still need context. Do not claim full coverage.",
         },
-        messages[1],
+        session.messages[1],
       ],
       {
         maxTokens: REVIEW_OUTPUT_TOKENS,
         billingLabel: "pr-review/final",
         responseFormat: REVIEW_RESPONSE_FORMAT,
-        ...slowRequest(FINAL_REQUEST_END_MS, FINAL_TIMEOUT_MS),
+        ...slowRequest(session, FINAL_REQUEST_END_MS, FINAL_TIMEOUT_MS),
       },
     );
   let final: Awaited<ReturnType<typeof chat>>;
@@ -1808,7 +1633,7 @@ export async function reviewWithContext(args: {
       throw error;
     // Synthesize from the source read before the pass; the files it added
     // are reported as not reviewed.
-    accountLimited = true;
+    session.accountLimited = true;
     reads.splice(readsBeforePass);
     rebuildMessages();
     final = await synthesize();
@@ -1816,7 +1641,10 @@ export async function reviewWithContext(args: {
   if (final.finishReason !== "stop")
     throw new Error("Review final synthesis did not complete");
   const synthesized = confidentCandidates(
-    recordOpenRequests(proposed("final", await parse(final.content))),
+    recordOpenRequests(
+      session,
+      proposed(session, "final", await parse(final.content)),
+    ),
     args.allowSuggestions,
     groupPaths,
   ) as { findings?: unknown };

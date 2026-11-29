@@ -103,6 +103,8 @@ import type * as pullRequests_internalQuery from "../pullRequests/internalQuery.
 import type * as pullRequests_limits from "../pullRequests/limits.js";
 import type * as pullRequests_records from "../pullRequests/records.js";
 import type * as pullRequests_review from "../pullRequests/review.js";
+import type * as pullRequests_session from "../pullRequests/session.js";
+import type * as pullRequests_tools from "../pullRequests/tools.js";
 import type * as pullRequests_webhook from "../pullRequests/webhook.js";
 import type * as pullRequests_workflow from "../pullRequests/workflow.js";
 import type * as ragV2_action from "../ragV2/action.js";
@@ -276,6 +278,8 @@ declare const fullApi: ApiFromModules<{
   "pullRequests/limits": typeof pullRequests_limits;
   "pullRequests/records": typeof pullRequests_records;
   "pullRequests/review": typeof pullRequests_review;
+  "pullRequests/session": typeof pullRequests_session;
+  "pullRequests/tools": typeof pullRequests_tools;
   "pullRequests/webhook": typeof pullRequests_webhook;
   "pullRequests/workflow": typeof pullRequests_workflow;
   "ragV2/action": typeof ragV2_action;
