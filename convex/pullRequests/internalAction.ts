@@ -24,20 +24,25 @@ import {
   minimumReviewBatches,
   root,
   readReviewJson,
-  snapshot,
   splitReviewDiff,
-  readReviewFile,
   treePaths,
   type PullRequest,
 } from "./github";
 import { reviewWithContext } from "./workflow";
 import { reviewGroup, type RunRecord } from "./group";
 import { parseReviewProposal } from "./proposal";
+import {
+  isNoChangeFollowUp,
+  postReview,
+  revalidateEvidence,
+  type Review,
+} from "./publication";
 import { summarizeReviewTrace } from "./records";
 import {
   hasReviewableDiff,
   presentFiles,
   readReviewDiff,
+  readReviewSource,
   scopeFollowUp,
 } from "./scope";
 import { addGroup, addUnreviewable, batchProgress, createTally } from "./tally";
@@ -54,24 +59,15 @@ import {
 import {
   byPriority,
   canApproveReview,
-  combinedReviewBody,
   hasReviewablePatch,
   MAX_REVIEW_FINDINGS,
-  openRequestNotes,
   REVIEW_COVERAGE_PREVIEW,
-  refusalNotes,
   type OpenRequest,
-  reviewBody,
-  reviewComments,
-  validateFindings,
-  type ChangedFile,
-  type Finding,
 } from "./review";
 import {
   addIssueComment,
   updateIssueComment,
   deleteIssueComment,
-  GITHUB_API_VERSION,
   fetchGitHubAppJsonWithRetry,
 } from "../github/helpers";
 import {
@@ -84,19 +80,6 @@ import {
 import { getConfiguredGitHubAppSlug } from "../github/botIdentity";
 
 type Source = { headSha: string; baseSha: string; title: string; body: string };
-function readReviewSource(
-  access: VerifiedRepositoryAccess,
-  path: string,
-  commit: string,
-  changed?: ChangedFile,
-  onWindowed?: () => void,
-  windowFrom?: number,
-) {
-  return runReviewRequest(
-    { operation: "Read GitHub source file", file: { path, commit } },
-    () => readReviewFile(access, path, commit, changed, onWindowed, windowFrom),
-  );
-}
 
 /**
  * Whether a review may still run or be posted on its pinned commit. A newer
@@ -755,14 +738,6 @@ export const generate = internalAction({
   },
 });
 
-type Review = {
-  id: number;
-  html_url: string;
-  body: string;
-  commit_id: string;
-  state?: string;
-  user: { type: string; login: string };
-};
 function botLogin() {
   return `${getConfiguredGitHubAppSlug() ?? ""}[bot]`;
 }
@@ -862,9 +837,7 @@ export const publish = internalAction({
     args,
   ): Promise<{ success: boolean; reason?: string }> => {
     let claimed: number | false = false;
-    // Set once a review POST may have reached GitHub. Before that, or when
-    // GitHub answered with an error, nothing was posted for certain.
-    let mayHavePosted = false;
+    const delivery = { mayHavePosted: false };
     try {
       const initial = await ctx.runQuery(
         internal.pullRequests.internalQuery.get,
@@ -911,89 +884,7 @@ export const publish = internalAction({
       }
       const proposal = parseReviewProposal(initial.action.proposedChanges);
       const { findings, findingCount, openRequests } = proposal;
-      // Re-read diff and evidence at publication, including after human approval.
-      const data =
-        findings.length === 0
-          ? undefined
-          : // Re-read only the files the findings need, on the reviewed
-            // commit. Evidence in a changed file is re-read around its diff
-            // when the review saw it that way, so its diff is needed too.
-            await snapshot(access, pinned(live, source), false, {
-              findingPaths: new Set(
-                findings.flatMap((finding) => [
-                  finding.path,
-                  ...finding.evidence
-                    .filter((e) => e.ref === "head")
-                    .map((e) => e.path),
-                ]),
-              ),
-            });
-      if (data) {
-        // Re-read each quoted file the way the review group that quoted it
-        // saw it. Two groups can have seen one file differently, so reads are
-        // keyed by that view, and findings are checked one by one when views
-        // differ.
-        const view = (e: Finding["evidence"][number]) =>
-          e.ref === "base"
-            ? "base"
-            : e.windowed === true
-              ? "window"
-              : e.windowed === false
-                ? "whole"
-                : "legacy";
-        const cache = new Map<string, Promise<string>>();
-        const readEvidence = (e: Finding["evidence"][number]) => {
-          const key = `${view(e)}:${e.path}`;
-          let content = cache.get(key);
-          if (!content) {
-            const changed = data.files.find((f) => f.filename === e.path);
-            content =
-              e.ref === "base"
-                ? readReviewSource(access, e.path, data.baseSha)
-                : e.windowed === false
-                  ? readReviewSource(access, e.path, data.headSha)
-                  : readReviewSource(
-                      access,
-                      e.path,
-                      data.headSha,
-                      changed,
-                      undefined,
-                      e.windowed === true ? undefined : 40_000,
-                    );
-            cache.set(key, content);
-          }
-          return content;
-        };
-        const evidenceOf = async (finding: Finding) =>
-          await Promise.all(
-            finding.evidence.map(async (e) => ({
-              path: e.path,
-              ref: e.ref,
-              content: await readEvidence(e),
-            })),
-          );
-        const views = new Map<string, string>();
-        let mixed = false;
-        for (const finding of findings)
-          for (const e of finding.evidence) {
-            const seen = views.get(`${e.ref}:${e.path}`);
-            if (seen !== undefined && seen !== view(e)) mixed = true;
-            views.set(`${e.ref}:${e.path}`, view(e));
-          }
-        if (mixed)
-          for (const finding of findings)
-            validateFindings(
-              { findings: [finding] },
-              data.files,
-              await evidenceOf(finding),
-            );
-        else {
-          const evidence = [];
-          for (const finding of findings)
-            evidence.push(...(await evidenceOf(finding)));
-          validateFindings({ findings }, data.files, evidence);
-        }
-      }
+      await revalidateEvidence(access, pinned(live, source), findings);
       const marker = `<!-- gitdog-pr-review:${args.actionId} -->`;
       const { prior, approvals, changesRequested } = await ownReviews(
         access,
@@ -1014,10 +905,8 @@ export const publish = internalAction({
           ? changesRequested ||
             (await hasUnresolvedThreads(access, live.number).catch(() => true))
           : true;
-      // A follow-up with no new PR changes posts only to approve again.
       if (
-        proposal.coverage?.changedFiles === 0 &&
-        findings.length === 0 &&
+        isNoChangeFollowUp(proposal, findings.length) &&
         (threadsOpen ||
           live.head.sha !== source.headSha ||
           initial.ticket.pullRequestDroppedAt !== undefined)
@@ -1043,32 +932,42 @@ export const publish = internalAction({
           reason: "Review approval or repository settings changed",
         };
       }
-      if (prior) {
-        if (prior.state === "APPROVED")
-          await ctx.runMutation(
-            internal.pullRequests.internalMutation.markApproval,
-            { actionId: args.actionId },
-          );
+      // An approval no longer holds once a review finds issues. The review
+      // is already on GitHub, so a dismissal that fails is recorded, never
+      // turned into a failed review.
+      const finishPublished = async (
+        review: Pick<Review, "id" | "html_url">,
+        reviewAccess: VerifiedRepositoryAccess,
+        inlineFindings: boolean | undefined,
+      ) => {
         const kept =
           findingCount > 0 || openRequests.length > 0
             ? await dismissApprovals(
-                access,
+                reviewAccess,
                 live.number,
                 approvals,
-                `A newer Gitdog review found issues: ${prior.html_url}`,
-                prior.id,
+                `A newer Gitdog review found issues: ${review.html_url}`,
+                review.id,
               )
             : [];
         await ctx.runMutation(internal.pullRequests.internalMutation.finish, {
           actionId: args.actionId,
           stage: "publication",
           claimedAt: claimed || undefined,
-          reviewId: prior.id,
-          reviewUrl: prior.html_url,
-          inlineFindings: undefined,
+          reviewId: review.id,
+          reviewUrl: review.html_url,
+          inlineFindings,
           ...(kept.length ? { keptApprovals: kept } : {}),
         });
         return { success: true };
+      };
+      if (prior) {
+        if (prior.state === "APPROVED")
+          await ctx.runMutation(
+            internal.pullRequests.internalMutation.markApproval,
+            { actionId: args.actionId },
+          );
+        return await finishPublished(prior, access, undefined);
       }
       const current = await guard(
         ctx,
@@ -1082,19 +981,13 @@ export const publish = internalAction({
         throw new Error(
           "Pull request changed before publication" satisfies LifecycleChange,
         );
-      // POST has no automatic retries: an ambiguous external write must never be
-      // repeated and spam the PR. Commit ID binds even a last-millisecond push.
       const posted = await runReviewRequest(
         { operation: "Publish GitHub review" },
         async () => {
-          const suggestions =
-            current.state.repository.settings.pullRequestSuggestionsEnabled !==
-            false;
-          const { coverage } = proposal;
           // Approve only a trusted author's fully covered changes with no
           // finding left open, including one an earlier Gitdog review
           // raised, and only while the reviewed commit is still the PR head.
-          let approve =
+          const approve =
             hasTrustedAuthor(latest) &&
             canApproveReview(findingCount, proposal.coverageComplete) &&
             !threadsOpen &&
@@ -1109,98 +1002,23 @@ export const publish = internalAction({
               internal.pullRequests.internalMutation.markApproval,
               { actionId: args.actionId },
             );
-          // A follow-up with no new PR changes posts only to approve again.
-          const noChange =
-            proposal.coverage?.changedFiles === 0 && findingCount === 0;
+          const noChange = isNoChangeFollowUp(proposal, findingCount);
           if (noChange && !approve) return null;
-          const declined = refusalNotes(
-            proposal.refusedPaths,
-            proposal.refusalCategories,
-            proposal.fallbackFiles,
+          return await postReview(
+            current.access,
+            {
+              number: live.number,
+              headSha: source.headSha,
+              marker,
+              proposal,
+              suggestions:
+                current.state.repository.settings
+                  .pullRequestSuggestionsEnabled !== false,
+              approve,
+              noChange,
+            },
+            delivery,
           );
-          const body = (approved: boolean) =>
-            reviewBody(
-              findingCount,
-              source.headSha,
-              coverage,
-              [
-                ...(findingCount > findings.length
-                  ? [
-                      `Showing the ${findings.length} highest-priority findings out of ${findingCount}.`,
-                    ]
-                  : []),
-                ...declined,
-                ...openRequestNotes(openRequests),
-              ],
-              approved,
-            );
-          // Every finding becomes its own thread unless some are left out
-          // or GitHub refuses the inline comments.
-          let inlineFindings = findingCount === findings.length;
-          const post = (payload: Record<string, unknown>) =>
-            fetch(`${root(current.access)}/pulls/${live.number}/reviews`, {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${current.access.token}`,
-                Accept: "application/vnd.github+json",
-                "Content-Type": "application/json",
-                "X-GitHub-Api-Version": GITHUB_API_VERSION,
-                "User-Agent": "Gitdog",
-              },
-              body: JSON.stringify({
-                commit_id: source.headSha,
-                event: approve ? "APPROVE" : "COMMENT",
-                ...payload,
-              }),
-              signal: AbortSignal.timeout(30_000),
-            });
-          mayHavePosted = true;
-          let response = await post({
-            body: `${body(approve)}\n\n${marker}`,
-            ...(findings.length
-              ? { comments: reviewComments(findings, suggestions) }
-              : {}),
-          });
-          // GitHub creates nothing when it refuses an approval, for example
-          // after a merge, so the same review is posted as a comment.
-          if (response.status === 422 && approve) {
-            await response.body?.cancel().catch(() => undefined);
-            if (noChange) return null;
-            approve = false;
-            response = await post({ body: `${body(false)}\n\n${marker}` });
-          }
-          // GitHub creates nothing when it rejects an inline comment, so a
-          // batched review that cost many batches falls back to one body.
-          if (response.status === 422 && proposal.batch && findings.length) {
-            await response.body?.cancel().catch(() => undefined);
-            inlineFindings = false;
-            response = await post({
-              body: `${combinedReviewBody(
-                findings,
-                source.headSha,
-                proposal.batch,
-                suggestions,
-                declined,
-              )}\n\n${marker}`,
-            });
-          }
-          if (!response.ok) {
-            await response.body?.cancel().catch(() => undefined);
-            // A client error means GitHub created no review; a server error
-            // may come after it did.
-            if (response.status < 500) mayHavePosted = false;
-            throw new Error(
-              `Publish GitHub review failed (HTTP ${response.status})`,
-            );
-          }
-          const result = (await response.json()) as Review;
-          if (
-            !Number.isSafeInteger(result.id) ||
-            result.commit_id !== source.headSha ||
-            !result.body?.includes(marker)
-          )
-            throw new Error("GitHub review result could not be verified");
-          return { ...result, approve, inlineFindings };
         },
       );
       if (!posted) {
@@ -1210,43 +1028,25 @@ export const publish = internalAction({
         );
         return { success: true };
       }
-      // An approval no longer holds once a review finds issues. The post is
-      // already made, so a dismissal that fails is recorded, never turned
-      // into a failed review.
-      const kept =
-        findingCount > 0 || openRequests.length > 0
-          ? await dismissApprovals(
-              current.access,
-              live.number,
-              approvals,
-              `A newer Gitdog review found issues: ${posted.html_url}`,
-              posted.id,
-            )
-          : [];
-      await ctx.runMutation(internal.pullRequests.internalMutation.finish, {
-        actionId: args.actionId,
-        stage: "publication",
-        claimedAt: claimed || undefined,
-        reviewId: posted.id,
-        reviewUrl: posted.html_url,
-        inlineFindings: posted.inlineFindings,
-        ...(kept.length ? { keptApprovals: kept } : {}),
-      });
-      return { success: true };
+      return await finishPublished(
+        posted,
+        current.access,
+        posted.inlineFindings,
+      );
     } catch (error) {
       await ctx.runMutation(internal.pullRequests.internalMutation.finish, {
         actionId: args.actionId,
         stage: claimed ? "publication" : "preflight",
         // A pull request that moved on before anything could be posted was
         // cancelled.
-        cancelled: !mayHavePosted && isLifecycleChange(error),
+        cancelled: !delivery.mayHavePosted && isLifecycleChange(error),
         claimedAt: claimed || undefined,
         error: !claimed
           ? "Review is stale or GitHub access is unavailable; no review was published"
-          : mayHavePosted
+          : delivery.mayHavePosted
             ? "GitHub publication outcome requires inspection; no automatic retry was performed"
             : "GitHub did not accept the review; no review was published",
-        ...(claimed && mayHavePosted
+        ...(claimed && delivery.mayHavePosted
           ? { reviewFailureKind: "publication_unconfirmed" as const }
           : {}),
         reviewFailureDetails: reviewFailureDetails(
