@@ -2,6 +2,8 @@ import { GitHubAppRateLimitError } from "../github/helpers";
 import { ChatProviderRequestError } from "../_ai/providerErrors";
 import { UserApiKeyError } from "../_ai/providerResolution";
 import { AiLegalAttestationRequiredError } from "../_ai/legalAttestation";
+import { ChatBillingError } from "../_ai/chatBilling";
+import { QUOTA_FAILURE_KINDS, type ReviewFailureKind } from "./commands";
 
 type ReviewRequest = {
   operation: string;
@@ -151,6 +153,10 @@ export class ReviewEvidenceError extends Error {
   }
 }
 
+// Thrown, as a plain error, by a review that read none of the changed files.
+const UNINSPECTED_REVIEW =
+  "Reviewer did not inspect the changed implementation";
+
 const fixedFailureReasons = new Map([
   [
     "Review source snapshot is missing",
@@ -278,7 +284,7 @@ const fixedFailureReasons = new Map([
     "The final AI review response did not finish normally.",
   ],
   [
-    "Reviewer did not inspect the changed implementation",
+    UNINSPECTED_REVIEW,
     "The review finished without inspecting a changed file at the reviewed commit. Binary files, files too large to show around their diff and diffs without reviewable lines cannot be inspected.",
   ],
   [
@@ -439,4 +445,59 @@ export function reviewFailureDetails(
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+function billingFailureKind(
+  reason: ChatBillingError["reason"],
+): ReviewFailureKind | undefined {
+  switch (reason) {
+    case "limit_reached":
+      return "token_limit";
+    case "attempt_in_progress":
+    case "provider_attempt_in_progress":
+      return "account_busy";
+    // The second is this review's own request; both block the account.
+    case "unresolved_provider_usage":
+    case "provider_attempt_ambiguous":
+      return "usage_pending";
+    case "invalid_subscription_balance":
+    case "terminal_settlement_pending":
+    case "usage_history_too_large":
+      return "balance_unverified";
+    case "user_key_required":
+    case "user_key_unavailable":
+      return "provider_settings";
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * What a failed review's status comment can say beyond that it failed, or
+ * undefined for a failure with nothing the owner can act on.
+ */
+export function reviewFailureKind(
+  error: unknown,
+): ReviewFailureKind | undefined {
+  const cause = reviewFailureCause(error);
+  switch (true) {
+    case cause instanceof ReviewQuotaError:
+      return QUOTA_FAILURE_KINDS[cause.reason];
+    case cause instanceof ChatBillingError:
+      return billingFailureKind(cause.reason);
+    // Gitdog's own trouble reading saved keys is not the owner's to fix.
+    case cause instanceof UserApiKeyError:
+      return cause.code === "service_unavailable"
+        ? undefined
+        : "provider_settings";
+    case isAmbiguousProviderOutcome(error):
+      return "usage_pending";
+    case cause instanceof GitHubAppRateLimitError:
+      return "github_rate_limit";
+    case cause instanceof ReviewContextLimitError ||
+      (cause instanceof Error && cause.message === UNINSPECTED_REVIEW):
+      return "unreadable";
+    default:
+      return undefined;
+  }
 }

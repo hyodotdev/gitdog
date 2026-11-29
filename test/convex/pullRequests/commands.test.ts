@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { AMBIGUOUS_USAGE_BLOCK_MS } from "../../../convex/_ai/chatBilling";
 import {
   canRunCommand,
   commandAccess,
   helpText,
   parseReviewCommand,
+  reviewStatusBody,
 } from "../../../convex/pullRequests/commands";
 
 describe("pull request commands", () => {
@@ -127,5 +129,112 @@ describe("pull request commands", () => {
       "`@gitdogbot`, `@gitdogdev` and `@gitdog` work too.",
     );
     expect(helpText("gitdogbot-dev")).not.toContain("work too");
+  });
+});
+
+describe("public failure reasons", () => {
+  const sha = "b".repeat(40);
+  const failed = (action: Partial<Parameters<typeof reviewStatusBody>[0]>) =>
+    reviewStatusBody(
+      {
+        status: "failed",
+        proposedChanges: { source: { headSha: sha } },
+        ...action,
+      },
+      "gitdogai",
+    );
+  const account = "the account that connected this repository";
+  const retry = (when = "") =>
+    ` Comment \`@gitdogai review\` to try again${when}.`;
+  it.each([
+    ["token_limit", `The token limit of ${account} has been reached.`, retry()],
+    [
+      "balance_unverified",
+      `Gitdog could not verify the token balance of ${account}.`,
+      retry(" later"),
+    ],
+    [
+      "too_many_reviews",
+      `Too many large reviews are in progress for ${account}.`,
+      retry(" later"),
+    ],
+    [
+      "account_busy",
+      `Another Gitdog task for ${account} was still running.`,
+      retry(" in a few minutes"),
+    ],
+    [
+      "usage_pending",
+      `Gitdog is still confirming the usage of an earlier request for ${account}. Reviews resume within 30 minutes.`,
+      "",
+    ],
+    [
+      "provider_settings",
+      `The AI provider settings of ${account} need attention.`,
+      retry(),
+    ],
+    [
+      "too_large",
+      "This pull request is too large to review completely. Split it into smaller pull requests.",
+      "",
+    ],
+    [
+      "unreadable",
+      "Gitdog could not read the changes in this pull request. Binary files and files too large to show around their diff cannot be reviewed.",
+      "",
+    ],
+    [
+      "github_rate_limit",
+      "GitHub rate limited Gitdog's requests for this repository. Limits usually reset within an hour.",
+      retry(" later"),
+    ],
+    [
+      "publication_unconfirmed",
+      "Gitdog could not confirm that the review was posted. Check the reviews above before asking again.",
+      "",
+    ],
+  ] as const)("words a %s failure", (reviewFailureKind, reason, hint) => {
+    // The owner's own message never reaches the pull request.
+    const body = failed({
+      reviewFailureKind,
+      errorMessage: "Your Anthropic API key was rejected.",
+    });
+    expect(body).toBe(
+      `**Review not completed** for ${sha}\n\n${reason}${hint}`,
+    );
+  });
+  it("promises reviews again after the time usage can stay unknown", () => {
+    expect(failed({ reviewFailureKind: "usage_pending" })).toContain(
+      `within ${AMBIGUOUS_USAGE_BLOCK_MS / 60_000} minutes`,
+    );
+  });
+  it.each([
+    [
+      "Not enough tokens remain for this pull request review. No review was published.",
+      "token limit",
+    ],
+    [
+      "Token limit reached before review could complete. No review was published.",
+      "token limit",
+    ],
+    ["Your OpenAI API key is out of credit.", "AI provider settings"],
+    [
+      "GitHub publication outcome requires inspection; no automatic retry was performed",
+      "could not confirm that the review was posted",
+    ],
+    [
+      "Pull request diff exceeds the review budget; split this PR",
+      "too large to review completely",
+    ],
+    [
+      "Review exceeded its processing deadline",
+      "could not complete the review. Comment `@gitdogai review` to try again.",
+    ],
+    [
+      undefined,
+      "could not complete the review. Comment `@gitdogai review` to try again.",
+    ],
+  ])("reads an older review's message %j", (errorMessage, expected) => {
+    expect(failed({ errorMessage })).toContain(expected);
   });
 });

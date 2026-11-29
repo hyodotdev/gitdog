@@ -2,6 +2,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { usersTable } from "./users/tables";
 import { chatRecoveryTargetValidator } from "./_ai/chatRecovery";
+import { reviewFailureKindValidator } from "./pullRequests/commands";
 import { reviewBatchResultValidator } from "./pullRequests/review";
 import { reviewTraceStepValidator } from "./pullRequests/records";
 
@@ -1058,6 +1059,8 @@ const applicationTables = {
     publicationRefreshCount: v.optional(v.number()),
     errorMessage: v.optional(v.string()),
     reviewFailureDetails: v.optional(v.string()),
+    // Why a pull request review failed, for its public status comment.
+    reviewFailureKind: v.optional(reviewFailureKindValidator),
     resultCheckpointKey: v.optional(v.string()),
     resultCheckpointExpiresAt: v.optional(v.number()),
     resultRecoveryLeaseUntil: v.optional(v.number()),

@@ -50,6 +50,7 @@ import {
   reviewGenerationError,
   reviewFailureCause,
   reviewFailureDetails,
+  reviewFailureKind,
   runReviewRequest,
 } from "./errors";
 import {
@@ -934,6 +935,11 @@ export const generate = internalAction({
             ? "The account token limit cannot cover this review."
             : `Usage accounting stopped the model request (${cause.reason}).`
           : undefined;
+      // A size limit asks for a smaller pull request, except the one for a
+      // pull request without any changed file.
+      const tooLarge =
+        cause instanceof PullRequestSizeLimitError &&
+        /split this PR/.test(cause.message);
       await ctx.runMutation(internal.pullRequests.internalMutation.finish, {
         actionId: args.actionId,
         stage: "generation",
@@ -953,6 +959,11 @@ export const generate = internalAction({
                   cause instanceof UserApiKeyError
                 ? cause.message
                 : reviewGenerationError(error, stage),
+        reviewFailureKind: tooLarge
+          ? "too_large"
+          : cause instanceof PullRequestSizeLimitError
+            ? "unreadable"
+            : reviewFailureKind(error),
         reviewFailureDetails: reviewFailureDetails(
           error,
           stage,
@@ -1480,6 +1491,9 @@ export const publish = internalAction({
           : mayHavePosted
             ? "GitHub publication outcome requires inspection; no automatic retry was performed"
             : "GitHub did not accept the review; no review was published",
+        ...(claimed && mayHavePosted
+          ? { reviewFailureKind: "publication_unconfirmed" as const }
+          : {}),
         reviewFailureDetails: reviewFailureDetails(
           error,
           claimed ? "Review publication" : "Publication preflight",

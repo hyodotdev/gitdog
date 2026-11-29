@@ -847,6 +847,46 @@ describe("review commands", () => {
       await settle(f, actionId);
       expect(f.statusComments.add).not.toHaveBeenCalled();
     });
+    it("does not offer a retry when nothing in the pull request could be read", async () => {
+      // A pull request that changed only a 564 KB lockfile.
+      const f = await ended({
+        reviewFailureKind: "unreadable",
+        errorMessage:
+          "AI generation and evidence validation: The review finished without inspecting a changed file at the reviewed commit. Files over 40 KB, binary files and diffs without reviewable lines cannot be inspected. No review was published.",
+      });
+      await settle(f, f.actionId);
+      expect(f.statusComments.update.mock.calls[0][3]).toBe(
+        `**Review not completed** for ${source.headSha}\n\nGitdog could not read the changes in this pull request. Binary files and files too large to show around their diff cannot be reviewed.`,
+      );
+    });
+    it("records why a post that timed out cannot be asked for again", async () => {
+      const f = await fixture();
+      const [posting, generating] = [
+        (await f.observe())!,
+        (await f.observe({ ...source, headSha: "c".repeat(40) }))!,
+      ];
+      await f.t.run((ctx) =>
+        ctx.db.patch(posting, { status: "approved", executionClaimedAt: 5 }),
+      );
+      for (const [actionId, claimedAt] of [
+        [posting, 5],
+        [generating, undefined],
+      ] as const)
+        await f.t.mutation(internal.pullRequests.internalMutation.expire, {
+          actionId,
+          claimedAt,
+        });
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(posting)))?.reviewFailureKind,
+      ).toBe("publication_unconfirmed");
+      expect(await f.t.run((ctx) => ctx.db.get(generating))).toMatchObject({
+        status: "failed",
+        errorMessage: "Review exceeded its processing deadline",
+      });
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(generating)))?.reviewFailureKind,
+      ).toBeUndefined();
+    });
   });
   it("pauses a commenter who sends too many commands", async () => {
     const f = await fixture();
@@ -1230,7 +1270,37 @@ describe("PR review durable lifecycle", () => {
         status: "failed",
         errorMessage:
           "Review covers at most 300 changed files; split this PR for complete coverage",
+        reviewFailureKind: "too_large",
       });
+    });
+    it.each([
+      [
+        "a pull request without a changed file as unreadable",
+        [{ merge_base_commit: { sha: source.baseSha }, files: [] }],
+        undefined,
+        "unreadable",
+      ],
+      [
+        "a GitHub rate limit",
+        [],
+        new helpers.GitHubAppRateLimitError("Read pull request diff", 100, 403),
+        "github_rate_limit",
+      ],
+      [
+        "no kind for a failure the owner cannot act on",
+        [
+          {
+            merge_base_commit: { sha: source.baseSha },
+            files: [{ ...changedFile, additions: 5 }],
+          },
+        ],
+        undefined,
+        undefined,
+      ],
+    ])("records %s", async (_case, responses, failure, kind) => {
+      const action = await generate([pullRequest, ...responses], failure);
+      expect(action?.status).toBe("failed");
+      expect(action?.reviewFailureKind).toBe(kind);
     });
     it("explains that a PR diff exceeds the review budget", async () => {
       const oversized = {
@@ -1249,6 +1319,7 @@ describe("PR review durable lifecycle", () => {
         status: "failed",
         errorMessage:
           "Pull request diff exceeds the review budget; split this PR",
+        reviewFailureKind: "too_large",
         reviewFailureDetails:
           "Stage · Source preflight\nReason · Pull request diff exceeds the review budget; split this PR",
       });
@@ -2630,9 +2701,9 @@ describe("approval", () => {
       actionId: f.actionId,
       manual: true,
     });
-    expect(
-      (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.errorMessage,
-    ).toContain("requires inspection");
+    const action = await f.t.run((ctx) => ctx.db.get(f.actionId));
+    expect(action?.errorMessage).toContain("requires inspection");
+    expect(action?.reviewFailureKind).toBe("publication_unconfirmed");
   });
   it("records a review GitHub refused as not published, so it can be retried", async () => {
     const f = await publicationFixture();
@@ -3760,6 +3831,7 @@ describe("batched PR reviews", () => {
       status: "failed",
       errorMessage:
         "Not enough tokens remain for this pull request review. No review was published.",
+      reviewFailureKind: "token_limit",
     });
     expect(action?.reviewFailureDetails).toContain("Stage · Token quota check");
     expect(action?.reviewFailureDetails).toContain(
@@ -3788,6 +3860,7 @@ describe("batched PR reviews", () => {
       status: "failed",
       errorMessage:
         "The token balance could not be verified for this pull request review. No review was published.",
+      reviewFailureKind: "balance_unverified",
       reviewFailureDetails:
         "Stage · Token quota check (review batch 1)\nReason · The token quota check did not complete, so the review did not start.",
     });
@@ -3908,6 +3981,7 @@ describe("batched PR reviews", () => {
       status: "failed",
       errorMessage:
         "Not enough tokens remain for this pull request review. No review was published.",
+      reviewFailureKind: "token_limit",
     });
     expect(action?.reviewFailureDetails).toContain(
       "Stage · Token quota check (review batch 3)",
@@ -3966,6 +4040,7 @@ describe("batched PR reviews", () => {
     for (const page of [undefined, 2, 3, 4]) await f.generate(page);
     const action = await f.getAction();
     expect(action?.status).toBe("failed");
+    expect(action?.reviewFailureKind).toBe("unreadable");
     expect(action?.reviewBatch).toBeUndefined();
     expect(action?.reviewFailureDetails).toContain("review batch 4");
     expect(f.fetch).not.toHaveBeenCalled();

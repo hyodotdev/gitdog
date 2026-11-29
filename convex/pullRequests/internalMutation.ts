@@ -6,6 +6,8 @@ import {
   COMMAND_PAUSE_MS,
   COMMANDS_PER_DAY,
   COMMANDS_PER_HOUR,
+  QUOTA_FAILURE_KINDS,
+  reviewFailureKindValidator,
 } from "./commands";
 import {
   getExactGitHubInstallation,
@@ -929,6 +931,7 @@ export const propose = internalMutation({
             ...ENDED_BATCH,
             status: "failed",
             errorMessage: REVIEW_QUOTA_FAILURES[quota.reason],
+            reviewFailureKind: QUOTA_FAILURE_KINDS[quota.reason],
             reviewFailureDetails: `Stage · Token quota check (review batch ${page})\nReason · ${quota.message}`,
             completedAt: Date.now(),
           });
@@ -1206,6 +1209,7 @@ export const finish = internalMutation({
     group: v.optional(v.number()),
     error: v.optional(v.string()),
     reviewFailureDetails: v.optional(v.string()),
+    reviewFailureKind: v.optional(reviewFailureKindValidator),
     reviewId: v.optional(v.number()),
     reviewUrl: v.optional(v.string()),
     // Whether every finding of the post became its own review thread.
@@ -1242,6 +1246,7 @@ export const finish = internalMutation({
       ...ENDED_BATCH,
       errorMessage: args.error,
       reviewFailureDetails: args.error ? args.reviewFailureDetails : undefined,
+      reviewFailureKind: args.error ? args.reviewFailureKind : undefined,
       completedAt: Date.now(),
       executionResult: args.reviewId
         ? {
@@ -1286,10 +1291,13 @@ export const expire = internalMutation({
               reviewFailureDetails: `Stage · Review batch ${args.page}${args.group ? `, part ${args.group + 1}` : ""}\nReason · Review exceeded its processing deadline.`,
             }
           : {}),
-        errorMessage:
-          action.executionClaimedAt === undefined
-            ? "Review exceeded its processing deadline"
-            : "GitHub publication outcome requires inspection; automatic retries are disabled",
+        ...(action.executionClaimedAt === undefined
+          ? { errorMessage: "Review exceeded its processing deadline" }
+          : {
+              errorMessage:
+                "GitHub publication outcome requires inspection; automatic retries are disabled",
+              reviewFailureKind: "publication_unconfirmed" as const,
+            }),
       });
     if (action) {
       // Only an expiry that ended the review changes what the comment says.
