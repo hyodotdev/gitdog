@@ -1,7 +1,8 @@
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
 
-import { api } from "../../../convex/_generated/api";
+import { api, internal } from "../../../convex/_generated/api";
+import { INVITATION_TTL_MS } from "../../../convex/invitations/availability";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { MutationCtx } from "../../../convex/_generated/server";
 import schema from "../../../convex/schema";
@@ -12,6 +13,12 @@ const modules = {
     import("../../../convex/_generated/api"),
   "../../../convex/invitations/mutation.ts": () =>
     import("../../../convex/invitations/mutation"),
+  "../../../convex/invitations/internalMutation.ts": () =>
+    import("../../../convex/invitations/internalMutation"),
+  "../../../convex/invitations/query.ts": () =>
+    import("../../../convex/invitations/query"),
+  "../../../convex/repositoryMembers/mutation.ts": () =>
+    import("../../../convex/repositoryMembers/mutation"),
   "../../../convex/repositories/query.ts": () =>
     import("../../../convex/repositories/query"),
   "../../../convex/repositoryMembers/query.ts": () =>
@@ -377,5 +384,97 @@ describe("repository owner team entitlement", () => {
     ).resolves.toEqual([
       expect.objectContaining({ _id: fixture.repositoryId }),
     ]);
+  });
+
+  it("lets a viewer leave after the owner's Pro lapses", async () => {
+    const t = convexTest(schema, modules);
+    const fixture = await insertFixture(t, "expired");
+    await t.run((ctx) =>
+      ctx.db.insert("repositoryMembers", {
+        repositoryId: fixture.repositoryId,
+        userId: fixture.memberUserId,
+        githubUsername: "member",
+        role: "viewer",
+        joinedVia: "invitation",
+        invitationId: fixture.invitationId,
+        joinedAt: Date.now(),
+      }),
+    );
+    const member = await asUser(t, fixture.memberUserId);
+    const owner = await asUser(t, fixture.ownerUserId);
+    const leave = (as: typeof member) =>
+      as.mutation(api.repositoryMembers.mutation.leave, {
+        repositoryId: fixture.repositoryId,
+      });
+
+    await expect(leave(owner)).rejects.toThrow("Owner cannot leave");
+    await expect(leave(member)).resolves.toBe(fixture.repositoryId);
+    await expect(
+      t.run((ctx) => ctx.db.query("repositoryMembers").collect()),
+    ).resolves.toEqual([]);
+    await expect(leave(member)).rejects.toThrow("not a member");
+  });
+
+  it("expires pending invitations after 14 days, including rows without expiresAt", async () => {
+    const t = convexTest(schema, modules);
+    const fixture = await insertFixture(t, "active");
+    const member = await asUser(t, fixture.memberUserId);
+    const owner = await asUser(t, fixture.ownerUserId);
+    const pending = async () => ({
+      invitee: await member.query(api.invitations.query.listPending, {}),
+      owner: await owner.query(api.invitations.query.getPendingForRepository, {
+        repositoryId: fixture.repositoryId,
+      }),
+    });
+
+    const fresh = await pending();
+    expect(fresh.invitee).toHaveLength(1);
+    expect(fresh.owner[0].expiresAt).toBe(
+      fresh.owner[0].createdAt + INVITATION_TTL_MS,
+    );
+
+    await t.run((ctx) =>
+      ctx.db.patch(fixture.invitationId, {
+        createdAt: Date.now() - INVITATION_TTL_MS,
+      }),
+    );
+    expect(await pending()).toEqual({ invitee: [], owner: [] });
+    await expect(
+      owner.query(api.invitations.query.listForRepository, {
+        repositoryId: fixture.repositoryId,
+      }),
+    ).resolves.toEqual([
+      expect.objectContaining({ _id: fixture.invitationId, status: "pending" }),
+    ]);
+    await expect(
+      member.mutation(api.invitations.mutation.accept, {
+        invitationId: fixture.invitationId,
+      }),
+    ).rejects.toThrow("Invitation has expired");
+
+    // A new invitation closes the expired one and expires on its own date.
+    await t.run((ctx) =>
+      ctx.db.patch(fixture.memberUserId, { githubAccountId: "705" }),
+    );
+    const invitationId = await t.mutation(
+      internal.invitations.internalMutation.create,
+      {
+        inviterUserId: fixture.ownerUserId,
+        repositoryId: fixture.repositoryId,
+        expectedInstallationId: 812,
+        githubAccountId: 705,
+        canonicalGithubLogin: "member",
+        role: "viewer",
+      },
+    );
+    const rows = await t.run((ctx) => ctx.db.query("invitations").collect());
+    expect(rows.map((row) => [row._id, row.status])).toEqual([
+      [fixture.invitationId, "cancelled"],
+      [invitationId, "pending"],
+    ]);
+    expect(rows[1].expiresAt).toBe(rows[1].createdAt + INVITATION_TTL_MS);
+    await expect(
+      member.mutation(api.invitations.mutation.accept, { invitationId }),
+    ).resolves.toBe(invitationId);
   });
 });

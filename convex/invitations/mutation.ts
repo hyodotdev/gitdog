@@ -6,7 +6,10 @@ import {
   getExactGitHubInstallation,
   isGitHubInstallationReady,
 } from "../github/installationAccess";
-import { isInvitationRepositoryAvailable } from "./availability";
+import {
+  isInvitationExpired,
+  isInvitationRepositoryAvailable,
+} from "./availability";
 
 export const accept = mutation({
   args: {
@@ -29,6 +32,11 @@ export const accept = mutation({
 
     if (invitation.status !== "pending") {
       throw new Error("Invitation is no longer pending");
+    }
+    if (isInvitationExpired(invitation, Date.now())) {
+      throw new Error(
+        "Invitation has expired. Ask the owner to invite you again.",
+      );
     }
 
     // Get repository for notification and fail closed once it is unavailable.

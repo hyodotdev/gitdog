@@ -6,7 +6,11 @@ import {
   getExactGitHubInstallation,
   isGitHubInstallationReady,
 } from "../github/installationAccess";
-import { isInvitationRepositoryAvailable } from "./availability";
+import {
+  INVITATION_TTL_MS,
+  isInvitationExpired,
+  isInvitationRepositoryAvailable,
+} from "./availability";
 
 const GITHUB_LOGIN_MAX_LENGTH = 39;
 const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
@@ -91,7 +95,15 @@ export const create = internalMutation({
       )
       .first();
     if (pendingInvitation) {
-      throw new Error("An invitation is already pending for this user");
+      if (!isInvitationExpired(pendingInvitation, Date.now())) {
+        throw new Error("An invitation is already pending for this user");
+      }
+      // An expired invitation can no longer be accepted; close it so the
+      // new one is the only pending row.
+      await ctx.db.patch(pendingInvitation._id, {
+        status: "cancelled",
+        respondedAt: Date.now(),
+      });
     }
 
     const inviter = await ctx.db.get(args.inviterUserId);
@@ -109,6 +121,7 @@ export const create = internalMutation({
       role: args.role,
       status: "pending",
       createdAt: now,
+      expiresAt: now + INVITATION_TTL_MS,
     });
     await ctx.db.insert("notifications", {
       userId: inviteeUserId,

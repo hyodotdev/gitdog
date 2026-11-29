@@ -1849,6 +1849,9 @@ const applicationTables = {
       v.literal("cancelled"),
     ),
     createdAt: v.number(),
+    // Rows from before expiry existed expire by createdAt (see
+    // invitations/availability.ts).
+    expiresAt: v.optional(v.number()),
     respondedAt: v.optional(v.number()),
   })
     .index("by_repository", ["repositoryId"])

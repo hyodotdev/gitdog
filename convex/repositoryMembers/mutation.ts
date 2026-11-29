@@ -44,28 +44,24 @@ export const leave = mutation({
       throw new Error("Not authenticated");
     }
 
-    // Check if user is a member
-    const access = await checkRepositoryAccess(ctx, args.repositoryId, userId);
-    if (!access.hasAccess) {
-      throw new Error("You are not a member of this repository");
-    }
-
     // Owner cannot leave (they must transfer ownership or delete the repository)
-    if (access.isOwner) {
+    const repository = await ctx.db.get(args.repositoryId);
+    if (repository?.userId === userId) {
       throw new Error("Owner cannot leave the repository");
     }
 
-    // Find and delete member record
+    // Leaving needs only the membership itself: it must work after the
+    // owner's plan or the repository's GitHub access has lapsed.
     const member = await ctx.db
       .query("repositoryMembers")
       .withIndex("by_repository_and_user", (q) =>
         q.eq("repositoryId", args.repositoryId).eq("userId", userId),
       )
       .first();
-
-    if (member) {
-      await ctx.db.delete(member._id);
+    if (!member) {
+      throw new Error("You are not a member of this repository");
     }
+    await ctx.db.delete(member._id);
 
     return args.repositoryId;
   },
