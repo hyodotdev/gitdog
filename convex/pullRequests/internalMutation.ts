@@ -752,6 +752,11 @@ async function checkBatchQuota(
       message:
         "Too many batched reviews are in progress for this account. Retry after some of them finish.",
     };
+  // Tokens held by in-flight reservations are not subtracted: most belong to
+  // batched reviews whose `reviewQuotaHold` is subtracted below, and counting
+  // both would refuse reviews the account can pay for. The allowance above
+  // still refuses an account whose reservations reach its limit, and each
+  // batch's own model call is reserved against the limit when it runs.
   const remaining =
     allowance.allowed && "tokenLimit" in allowance
       ? Math.max(0, allowance.tokenLimit - allowance.tokensUsed)

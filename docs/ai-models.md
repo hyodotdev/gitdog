@@ -28,7 +28,9 @@ and CLI never store provider keys.
 - Each logical call holds one durable usage reservation, and a billed result
   is checkpointed so it is never charged twice across retries or a provider
   switch. Held tokens count as used in every quota check and on the Usage
-  page. A Gitdog-key call whose outcome is still unknown after a week is
+  page; the up-front estimate for a batched review subtracts the other
+  batched reviews' holds instead, so their calls are not counted twice. A
+  Gitdog-key call whose outcome is still unknown after a week is
   released unbilled (`ambiguous_expired_unbilled`); an admin reconciling a
   billed call above its reservation charges it at the reservation ceiling.
 - `AI_GENERATION_ROUTE=claude-openai` is the only supported route.

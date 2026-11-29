@@ -2368,7 +2368,8 @@ export const cleanupChatReservations = internalMutation({
       await ctx.db.patch(reservation._id, {
         status: "released",
         releaseReason: "ambiguous_expired_unbilled",
-        // Kept for the normal retention period so the release stays visible.
+        // Deleted like any released row a day from now; the error above is
+        // what records the release after that.
         expiresAt: now,
         updatedAt: now,
       });
