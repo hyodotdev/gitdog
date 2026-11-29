@@ -52,6 +52,7 @@ import {
   reviewFailureDetails,
   reviewFailureKind,
   runReviewRequest,
+  UNINSPECTED_REVIEW,
 } from "./errors";
 import {
   canApproveReview,
@@ -837,7 +838,7 @@ export const generate = internalAction({
             : undefined;
       // Base guide reads do not count: some changed file must be inspected.
       if (batched && !next && inspectedFiles === 0)
-        throw new Error("Reviewer did not inspect the changed implementation");
+        throw new Error(UNINSPECTED_REVIEW);
       if (batched)
         findings.sort(
           (a, b) =>

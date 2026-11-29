@@ -154,7 +154,7 @@ export class ReviewEvidenceError extends Error {
 }
 
 // Thrown, as a plain error, by a review that read none of the changed files.
-const UNINSPECTED_REVIEW =
+export const UNINSPECTED_REVIEW =
   "Reviewer did not inspect the changed implementation";
 
 const fixedFailureReasons = new Map([

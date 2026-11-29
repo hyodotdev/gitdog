@@ -15,7 +15,7 @@ import {
   showUninspected,
 } from "./conversation";
 import { coverUnread } from "./coverage";
-import { ReviewEvidenceError } from "./errors";
+import { ReviewEvidenceError, UNINSPECTED_REVIEW } from "./errors";
 import {
   CARRIED_CANDIDATES_CHARS,
   CONVERSATION_BYTES,
@@ -307,7 +307,7 @@ async function finalize(
     (r) => r.ref === "head" && args.files.some((f) => f.filename === r.path),
   );
   if (!inspectedChange && !(args.batchGroup && findings.length === 0))
-    throw new Error("Reviewer did not inspect the changed implementation");
+    throw new Error(UNINSPECTED_REVIEW);
   if (
     args.allowSuggestions === false &&
     findings.some((f) => f.suggestion !== undefined)
