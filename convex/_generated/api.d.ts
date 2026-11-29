@@ -31,6 +31,7 @@ import type * as _ai_requestSize from "../_ai/requestSize.js";
 import type * as _ai_responseValidation from "../_ai/responseValidation.js";
 import type * as _ai_tools_definitions from "../_ai/tools/definitions.js";
 import type * as _ai_tools_executors from "../_ai/tools/executors.js";
+import type * as _ai_untrustedText from "../_ai/untrustedText.js";
 import type * as _ai_utils from "../_ai/utils.js";
 import type * as _ai_workflow from "../_ai/workflow.js";
 import type * as _utils_accessControl from "../_utils/accessControl.js";
@@ -218,6 +219,7 @@ declare const fullApi: ApiFromModules<{
   "_ai/responseValidation": typeof _ai_responseValidation;
   "_ai/tools/definitions": typeof _ai_tools_definitions;
   "_ai/tools/executors": typeof _ai_tools_executors;
+  "_ai/untrustedText": typeof _ai_untrustedText;
   "_ai/utils": typeof _ai_utils;
   "_ai/workflow": typeof _ai_workflow;
   "_utils/accessControl": typeof _utils_accessControl;

@@ -20,6 +20,7 @@ import { getGitdogFollowUpFooter } from "../github/botIdentity";
 import {
   attachExecutionMarker,
   buildMarkedResponseComment,
+  responseMentionAllowList,
   CLAIMED_EXECUTION_RECOVERY_GRACE_MS,
 } from "./executionRecovery";
 
@@ -269,6 +270,10 @@ export const approve = action({
           typeof authorToMention === "string" ? authorToMention : undefined,
           getGitdogFollowUpFooter(),
           executionClaim.idempotencyKey,
+          responseMentionAllowList(
+            ticket.githubAuthor,
+            ticketAction.proposedChanges,
+          ),
         );
 
         if (ticketAction.actionType !== "tag_maintainers") {

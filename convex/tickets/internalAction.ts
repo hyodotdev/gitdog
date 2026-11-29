@@ -57,6 +57,7 @@ import {
 import {
   attachExecutionMarker,
   buildMarkedResponseComment,
+  responseMentionAllowList,
   CLAIMED_EXECUTION_RECOVERY_GRACE_MS,
   stripExecutionMarkers,
 } from "../ticketActions/executionRecovery";
@@ -1374,6 +1375,7 @@ To continue using ${getConfiguredGitdogMention() ?? "the Gitdog bot"}, the repos
                 originalBody: rawIssueBody,
                 groundedIndexVersion: stableIndexVersion,
                 suggestedResponse,
+                mentionableMaintainers: maintainers,
                 issueType,
                 reasoning: analysisResult.output.reasoning,
                 isActionable,
@@ -1676,6 +1678,10 @@ export const executeAutoApprovedAction = internalAction({
           typeof authorToMention === "string" ? authorToMention : undefined,
           getGitdogFollowUpFooter(),
           executionClaim.idempotencyKey,
+          responseMentionAllowList(
+            ticket.githubAuthor,
+            ticketAction.proposedChanges,
+          ),
         );
 
         if (ticketAction.actionType !== "tag_maintainers") {

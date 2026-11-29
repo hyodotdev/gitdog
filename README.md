@@ -149,7 +149,10 @@ grounded in the repository. Mentions in quoted replies and code are ignored.
 Each new issue or discussion, content edit and mention counts toward the same
 per-person limit as pull request commands (10 an hour or 40 a day per
 repository, then a 24-hour pause). Edits are answered once they settle for 90
-seconds, and content written or edited by bots is ignored.
+seconds, and content written or edited by bots is ignored. A reply notifies
+only the issue author, the person it answers and the repository's maintainers;
+with approval off, a reply that mentions anyone else or contains an image or
+raw HTML still waits for your approval.
 
 ## Plans
 

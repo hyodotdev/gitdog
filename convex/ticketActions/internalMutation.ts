@@ -3,6 +3,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { v } from "convex/values";
 import { validateAiResponse } from "../_ai/responseValidation";
+import { githubTextBlock } from "../_ai/untrustedText";
 import { getRepositoryAiReadiness } from "../repositories/aiReadiness";
 import { normalizeGitdogMentionBody } from "../github/helpers";
 import {
@@ -24,6 +25,8 @@ import {
   CLAIMED_EXECUTION_RECOVERY_GRACE_MS,
   CLAIMED_EXECUTION_RECOVERY_LEASE_MS,
   CLAIMED_EXECUTION_RECOVERY_TTL_MS,
+  findUnsafeResponseMarkup,
+  responseMentionAllowList,
   stripExecutionMarkers,
 } from "./executionRecovery";
 import { hasAnswerForCurrentContent } from "./internalQuery";
@@ -102,6 +105,36 @@ export function buildFollowUpChatHistory(
   });
 
   return chatHistory;
+}
+
+const CHANGE_REQUEST_PREFIX = "Request changes: ";
+
+/**
+ * One chat message as the follow-up prompt shows it. A GitHub comment is
+ * stored as "[login]: body": the login is GitHub's, the body is the
+ * commenter's, so the body goes in a block it cannot end to pose as
+ * another speaker. A change request the owner wrote in Gitdog has no login.
+ */
+export function renderFollowUpPromptMessage(
+  message: { role: "user" | "assistant"; content: string },
+  maintainers: string[],
+): string {
+  const content = stripExecutionMarkers(message.content);
+  if (message.role === "assistant") return `[Gitdog (AI)]: ${content}`;
+  if (content.startsWith(CHANGE_REQUEST_PREFIX)) {
+    return `[Repository owner, in Gitdog]: ${content}`;
+  }
+  const comment = /^\[(.+?)\]: ([\s\S]*)$/.exec(content);
+  if (!comment) return githubTextBlock("comment", content);
+  // Older rows labelled maintainers in the login itself.
+  const login = comment[1].replace(/ \[Maintainer\]$/, "");
+  const isMaintainer = maintainers.some(
+    (maintainer) => maintainer.toLowerCase() === login.toLowerCase(),
+  );
+  return githubTextBlock("comment", comment[2], {
+    author: login,
+    ...(isMaintainer ? { maintainer: "true" } : {}),
+  });
 }
 
 type ActiveTicketWorkflow = {
@@ -1495,7 +1528,7 @@ export const requestChangesForAction = internalMutation({
 
     nextChatHistory.push({
       role: "user" as const,
-      content: `Request changes: ${args.feedback}`,
+      content: `${CHANGE_REQUEST_PREFIX}${args.feedback}`,
       timestamp: now,
     });
 
@@ -1635,6 +1668,7 @@ function containsNonAsciiLetter(value: string): boolean {
 export function evaluateAutoPublishEligibility(
   proposedChanges: unknown,
   actionType?: string,
+  ticketAuthor?: string,
 ): AutoPublishDecision {
   if (!isRecord(proposedChanges)) {
     return { eligible: false, reasons: ["missing proposed changes"] };
@@ -1724,6 +1758,16 @@ export function evaluateAutoPublishEligibility(
     if (containsNonAsciiLetter(suggestedResponse)) {
       reasons.push("non-English responses require manual review");
     }
+    const markup = findUnsafeResponseMarkup(
+      suggestedResponse,
+      responseMentionAllowList(ticketAuthor, proposedChanges),
+    );
+    if (markup.mentions.length > 0) {
+      reasons.push("response mentions someone other than the participants");
+    }
+    if (markup.imageOrHtml) {
+      reasons.push("response contains an image or raw HTML");
+    }
 
     const responseValidation = validateAiResponse(
       suggestedResponse,
@@ -1795,6 +1839,7 @@ async function completeActionWithResultsInTransaction(
   const autoPublishDecision = evaluateAutoPublishEligibility(
     args.proposedChanges,
     action.actionType,
+    access.workflow.ticket.githubAuthor,
   );
   if (!autoPublishDecision.eligible && !args.requireApproval) {
     console.warn(
