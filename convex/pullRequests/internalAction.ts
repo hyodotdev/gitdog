@@ -838,6 +838,23 @@ function hasTrustedAuthor(pr: PullRequest): boolean {
   // GitHub sends the association with the pull request itself.
   return isTrustedAssociation(pr.author_association);
 }
+/**
+ * Whether a trusted author may also push to this repository: an
+ * organization member or collaborator association alone does not say so.
+ * Asked right before approving; a failed check means no.
+ */
+async function authorCanPush(
+  access: VerifiedRepositoryAccess,
+  pr: PullRequest,
+): Promise<boolean> {
+  if (pr.author_association === "OWNER") return true;
+  const { permission } = await readReviewJson<{ permission?: string }>(
+    access,
+    `/collaborators/${encodeURIComponent(pr.user.login)}/permission`,
+    "Read pull request author permission",
+  ).catch(() => ({ permission: undefined }));
+  return permission === "admin" || permission === "write";
+}
 export const publish = internalAction({
   args: { actionId: v.id("ticketActions"), manual: v.boolean() },
   handler: async (
@@ -1002,7 +1019,8 @@ export const publish = internalAction({
             // A reviewer's request the change does not make yet is open too.
             openRequests.length === 0 &&
             latest.head.sha === source.headSha &&
-            current.state.ticket.pullRequestDroppedAt === undefined;
+            current.state.ticket.pullRequestDroppedAt === undefined &&
+            (await authorCanPush(current.access, latest));
           // Recorded before posting, so an approval whose outcome is unclear
           // is still withdrawn after a later push.
           if (approve)

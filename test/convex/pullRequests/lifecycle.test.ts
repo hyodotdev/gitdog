@@ -2043,12 +2043,19 @@ describe("approval", () => {
       errors?: boolean;
       author?: string;
       reviews?: unknown[];
+      // The author's permission, or null when GitHub cannot be asked.
+      permission?: string | null;
     } = {},
   ) {
     const helpers = await import("../../../convex/github/helpers");
     return vi
       .mocked(helpers.fetchGitHubAppJsonWithRetry)
       .mockImplementation(async (url) => {
+        if (url.endsWith("/permission")) {
+          if (graphql.permission === null)
+            throw new Error("Permission unavailable");
+          return { permission: graphql.permission ?? "write" } as never;
+        }
         if (url.endsWith("/graphql") && graphql.failed)
           throw new Error("GraphQL unavailable");
         if (url.includes("/dismissals") && graphql.dismissFails)
@@ -2211,6 +2218,30 @@ describe("approval", () => {
       expect(JSON.parse(f.fetch.mock.calls[0][1]!.body as string).event).toBe(
         "APPROVE",
       );
+    },
+  );
+  it.each([
+    ["MEMBER", "read"],
+    ["COLLABORATOR", "none"],
+    ["MEMBER", null],
+  ])(
+    "only comments for a %s author whose push access reads %j",
+    async (author_association, permission) => {
+      const f = await publicationFixture(true, 0);
+      const calls = await github([], { permission });
+      f.live.mockResolvedValue({ ...f.pullRequest, author_association });
+      await f.t.action(internal.pullRequests.internalAction.publish, {
+        actionId: f.actionId,
+        manual: false,
+      });
+      expect(JSON.parse(f.fetch.mock.calls[0][1]!.body as string).event).toBe(
+        "COMMENT",
+      );
+      expect(
+        calls.mock.calls.some(([url]) =>
+          url.endsWith("/collaborators/author/permission"),
+        ),
+      ).toBe(true);
     },
   );
   it.each(["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE", ""])(

@@ -102,8 +102,8 @@ still keep it from approving.
 
 A pull request review with no findings and nothing left open needs no approval.
 It posts at once and
-approves the reviewed commit when the pull request's author is the repository
-owner, an organization member or a collaborator, every changed file was
+approves the reviewed commit when the pull request's author has write access
+to the repository, every changed file was
 reviewed, no review thread from anyone is open, no reviewer has requested
 changes, and nothing from the discussion is left unaddressed. Anyone else's
 pull request, such as one from a fork, gets the same review as a comment,
