@@ -14,7 +14,7 @@ import { createProgram } from "../dist/commands.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { CaptureUi, fixture, repository } from "./helpers.mjs";
+import { CaptureUi, fixture, repository, unusedUrl } from "./helpers.mjs";
 
 const secret = "gdk_" + "a".repeat(64);
 const keyId = "a".repeat(32);
@@ -406,6 +406,22 @@ test("key path checks follow directory symlinks and fail closed on Git errors", 
   await assert.rejects(
     assertUntrackedKeyPath(join(directory, "secret.json")),
     /Could not verify/,
+  );
+});
+
+test("an unreachable project key endpoint is named with the reason", async () => {
+  const url = await unusedUrl();
+  await assert.rejects(
+    callWithProjectKey(
+      url,
+      undefined,
+      secret,
+      "query",
+      "repositories/query:list",
+      {},
+      5000,
+    ),
+    new RegExp(`^Error: Cannot reach Gitdog at ${url} \\(ECONNREFUSED\\)\\.`),
   );
 });
 

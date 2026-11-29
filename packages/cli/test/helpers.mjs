@@ -83,6 +83,15 @@ export async function mockServer(t, handler) {
   return { url: `http://127.0.0.1:${server.address().port}`, requests };
 }
 
+/** A loopback URL that nothing listens on. */
+export async function unusedUrl() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return `http://127.0.0.1:${port}`;
+}
+
 export function jwt(expires = Date.now() / 1000 + 3600) {
   return `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ exp: expires })).toString("base64url")}.fake-signature`;
 }

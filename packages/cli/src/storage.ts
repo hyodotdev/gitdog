@@ -112,7 +112,16 @@ export class SessionStore {
   readonly path = join(configDirectory(), "session.json");
 
   async read(): Promise<Session | undefined> {
-    const value = await readJson(this.path);
+    // Neither command named here reads the file first, so both still work.
+    const damaged = new Error(
+      "The saved session is damaged. Run npx gitdog@latest login to replace it, or npx gitdog@latest logout --local to remove it.",
+    );
+    let value: unknown;
+    try {
+      value = await readJson(this.path);
+    } catch (error) {
+      throw (error as Error).cause instanceof SyntaxError ? damaged : error;
+    }
     if (value === undefined) return undefined;
     const item = asRecord(value);
     if (
@@ -120,9 +129,7 @@ export class SessionStore {
       typeof item?.apiUrl !== "string" ||
       typeof item.siteUrl !== "string"
     )
-      throw new Error(
-        "Invalid saved session. Run npx gitdog@latest logout, then npx gitdog@latest login.",
-      );
+      throw damaged;
     return {
       ...value,
       apiUrl: validateUrl(item.apiUrl, "Saved API URL"),
@@ -216,20 +223,23 @@ async function removeAbandonedLock(path: string): Promise<boolean> {
   }
 }
 
-export function tokenExpiresSoon(token: string): boolean {
+/** When a JWT says it expires, in milliseconds; undefined for anything else. */
+export function tokenExpiry(token: string): number | undefined {
   try {
     const payload = asRecord(
       JSON.parse(
         Buffer.from(token.split(".")[1], "base64url").toString("utf8"),
       ),
     );
-    return (
-      typeof payload?.exp !== "number" ||
-      payload.exp * 1000 < Date.now() + 60_000
-    );
+    return typeof payload?.exp === "number" ? payload.exp * 1000 : undefined;
   } catch {
-    return true;
+    return undefined;
   }
+}
+
+export function tokenExpiresSoon(token: string): boolean {
+  const expiry = tokenExpiry(token);
+  return expiry === undefined || expiry < Date.now() + 60_000;
 }
 
 export async function exists(path: string): Promise<boolean> {

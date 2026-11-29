@@ -11,7 +11,7 @@ import {
   jsonArguments,
 } from "../dist/commands.js";
 import { API_CATALOG, publicOperation } from "../dist/catalog.js";
-import { VERSION, clean, errorMessage, safeJson } from "../dist/ui.js";
+import { Ui, VERSION, clean, errorMessage, safeJson } from "../dist/ui.js";
 import { CaptureUi, fixture, jwt, mockServer, repository } from "./helpers.mjs";
 
 const run = promisify(execFile);
@@ -835,4 +835,25 @@ test("account sync confirms instead of printing null", async () => {
   );
   assert.deepEqual(ui.values, [{ synced: true }]);
   assert.match(ui.messages.at(-1), /Your Gitdog profile is ready/);
+});
+
+test("a confirmation that cannot be asked names --yes", async (t) => {
+  await assert.rejects(
+    new Ui(true).confirm("Revoke project API key abc?"),
+    /^Error: Revoke project API key abc\? Pass --yes to confirm;/,
+  );
+  await new Ui(true).confirm("Revoke project API key abc?", true);
+  await assert.rejects(
+    new Ui(true).ask("Repository (owner/repo)"),
+    /cannot ask for "Repository \(owner\/repo\)".*Pass it as an argument/,
+  );
+  for (const args of [
+    ["keys", "revoke", "a".repeat(24)],
+    ["--json", "actions", "approve", "action-id"],
+    ["api", "call", "tickets/mutation:restore", "--data", '{"id":"x"}'],
+  ]) {
+    const error = await failure(t, args);
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /Pass --yes to confirm/);
+  }
 });

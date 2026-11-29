@@ -70,6 +70,22 @@ export function errorMessage(error: unknown): string {
   return `Gitdog could not complete this request${redacted[1] ? ` (request ID ${redacted[1]})` : ""}. Run npx gitdog@latest whoami to check your session, then try again.`;
 }
 
+/** A request that got no answer, named by where it was going and why. */
+export function unreachable(url: string, error: unknown): Error {
+  const failure = asRecord(error);
+  const cause = asRecord(failure?.cause);
+  const reason =
+    failure?.name === "TimeoutError"
+      ? "timed out"
+      : [cause?.code, cause?.message, failure?.message].find(
+          (value) => typeof value === "string" && value.length > 0,
+        );
+  return new Error(
+    `Cannot reach Gitdog at ${new URL(url).origin} (${String(reason ?? "network error")}). Check your network connection.`,
+    { cause: error },
+  );
+}
+
 /** Escape characters JSON.stringify leaves raw; the JSON value is unchanged. */
 export function safeJson(value: unknown): string {
   return redactSecrets(JSON.stringify(value ?? null, null, 2)).replace(
@@ -200,11 +216,10 @@ export class Ui {
   }
 
   async ask(question: string, fallback?: string): Promise<string> {
-    if (!this.interactive) {
+    if (!this.interactive)
       throw new Error(
-        "This command needs input. Supply explicit arguments for non-interactive use.",
+        `The CLI cannot ask for "${question}" with --json or without a terminal. Pass it as an argument instead.`,
       );
-    }
     const input = createInterface({
       input: process.stdin,
       output: process.stdout,
@@ -281,6 +296,10 @@ export class Ui {
 
   async confirm(message: string, yes = false): Promise<void> {
     if (yes) return;
+    if (!this.interactive)
+      throw new Error(
+        `${message} Pass --yes to confirm; the CLI cannot ask with --json or without a terminal.`,
+      );
     const answer = await this.ask(`${message} [y/N]`, "n");
     if (!/^y(es)?$/i.test(answer)) throw new Error("Cancelled.");
   }

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdir, open, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
-import { asRecord } from "./ui.js";
+import { asRecord, unreachable } from "./ui.js";
 import { exists, validateUrl } from "./storage.js";
 
 export type ProjectKey = {
@@ -162,16 +162,19 @@ export async function callWithProjectKey<T>(
     );
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new Error("Project API request timed out.");
-  const response = await fetch(
-    `${credential?.httpUrl ?? projectHttpUrl(apiUrl)}/v1/cli`,
-    {
+  const httpUrl = credential?.httpUrl ?? projectHttpUrl(apiUrl);
+  let response: Response;
+  try {
+    response = await fetch(`${httpUrl}/v1/cli`, {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(remaining),
       headers: { "Content-Type": "application/json", "X-Gitdog-Api-Key": key },
       body: JSON.stringify({ kind, path, args }),
-    },
-  );
+    });
+  } catch (error) {
+    throw unreachable(httpUrl, error);
+  }
   let result: Record<string, unknown> | undefined;
   try {
     result = asRecord(await response.json());
