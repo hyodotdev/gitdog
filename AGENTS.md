@@ -36,7 +36,7 @@ Gitdog is an AI-powered GitHub assistant for repository automation. It is built 
 ## Validation
 
 - For TypeScript or Convex changes, run `bun run typecheck` and `bun run lint`.
-- For broad shared behavior, also run `bun test` when available.
+- For broad shared behavior, also run `bun run test`.
 - For workflow-only changes, run Prettier on touched YAML and Markdown files.
 - Keep generated Convex files only when intentionally updated.
 

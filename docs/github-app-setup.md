@@ -86,7 +86,7 @@ immutable head/merge-base source and never execute pull-request code.
 Every changed file's head source is read. When a single review cannot hold
 them all, the rest are reviewed in coverage passes of their own, implementation
 files first; a batched review covers files through its groups instead. Passes
-stop at the account's token limit, at a provider error, or five minutes into
+stop at the account's token limit, at a provider error, or four minutes into
 the review, and the files left, or any whose candidate could not be
 validated, are reported as not fully reviewed. A candidate is
 dropped in verification only when the verifier quotes source that refutes it.
@@ -274,7 +274,8 @@ For production deployment:
 
 ### Repositories not showing
 
-- Verify installation ID is saved: check Debug Info on `/repositories/connect`
+- Verify the installation is saved: `gitdog github installations` lists the
+  installations bound to your account
 - Check user has installed the app: <https://github.com/settings/installations>
 - Verify app has permission to access repositories
 

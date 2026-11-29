@@ -147,8 +147,9 @@ grounded in the repository.
 
 Start with 100K one-time trial tokens, no credit card required. After that, use
 Pro (2.4M tokens a month), prepaid token packs, or your own Anthropic or OpenAI
-API key. Gitdog runs on Claude Opus 5.5, and each Opus token counts as 2 Gitdog
-tokens. Work on your own key never uses Gitdog tokens. See
+API key. Gitdog runs on Claude Opus 5.5, where each token counts as 2 Gitdog
+tokens, until 2027-01-17 15:00 UTC, and on GPT-6.2 Sol after that or when
+Claude credit runs out. Work on your own key never uses Gitdog tokens. See
 [AI models and pricing](docs/ai-models.md).
 
 ## Your Anthropic and OpenAI keys
@@ -162,8 +163,8 @@ If you bring your own provider key, this is exactly how Gitdog handles it:
   or browser storage, and the CLI never reads your local Claude Code or Codex
   credentials (`~/.claude`, `~/.codex`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`).
 - **Transport**: HTTPS, with redirects refused, to the Gitdog backend you use
-  (plain HTTP only to a localhost backend you chose yourself). The CLI names
-  any non-default backend before it reads the key.
+  (plain HTTP only to a localhost backend you chose yourself). The CLI asks
+  you to confirm any non-default backend before it reads the key.
 - **Validation**: one request to the provider's own model endpoint; the
   response body is discarded.
 - **Storage**: encrypted with AES-256-GCM, a fresh IV per save, and bound to

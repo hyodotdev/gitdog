@@ -6,12 +6,12 @@
 
 ## Project Overview
 
-**Gitdog** is an AI-powered GitHub issue and discussion assistant.
+**Gitdog** is an AI-powered GitHub pull request reviewer and issue and discussion assistant.
 
-- Repository-aware issue and discussion formatting, answers, and maintainer tagging
+- Repository-aware pull request reviews, issue and discussion formatting, answers, and maintainer tagging
 - Claude Opus 5.5 generation with GPT-6.2 Sol fallback (see [docs/ai-models.md](docs/ai-models.md))
 - Keyword repository index plus AI repository tools (search, read file) for code search
-- Private workspace per user
+- Team workspace: owners invite members to their repositories (`repositoryMembers`, `invitations`)
 - Free and Pro token quotas with optional prepaid token packs
 - GitHub App integration for repository access and webhook-driven synchronization
 - Lemon Squeezy subscription and token-pack settlement
@@ -116,12 +116,12 @@ function Counter() {
 - Screen-level components (페이지 단위 컴포넌트) should be placed directly in the page folder
 - Don't create separate `components` folders for screen-level components
 - Only use `components` folders for small, reusable UI components
-- Example: `/pages/code/CodeHero.tsx` NOT `/pages/code/components/CodeHero.tsx`
+- Example: `/pages/home/LandingPage.tsx` NOT `/pages/home/components/LandingPage.tsx`
 
 ## UI Design Guidelines
 
 - **No border-radius**: Keep all UI elements rectangular (네모낳게) - no rounded corners
-- **Color scheme**: Black and white monochrome style
+- **Color scheme**: Black and white monochrome style with accent color `#FF8C42` and status colors (success, warning, danger, info)
 - **Typography**:
   - Brand/Headers: 'Space Grotesk', sans-serif (font-weight: 700)
   - Body/Text: 'Inter', sans-serif (font-weight: 400)
@@ -136,13 +136,14 @@ function Counter() {
 
 ## Project-Specific Rules
 
-- This is an AI-powered GitHub issue and discussion assistant
-- Repository-based access control (only owner can see their repos)
+- This is an AI-powered GitHub pull request reviewer and issue and discussion assistant
+- Repository-based access control (only the owner and invited members can see a repository)
 - AI automation features:
+  - Pull request reviews
   - Issue and discussion formatting
   - Repository-grounded answers
   - Maintainer tagging for code-change requests
-- Monthly token limits tied to subscription tiers
+- Token limits tied to subscription tiers: a one-time trial on Free (free periods that start before 2026-12-01 keep the former monthly allowance), a monthly allowance on Pro
 - Main tech stack: React, TypeScript, Convex, Tailwind CSS, Lemon Squeezy
 - Navigation: Workspace (/), Tickets (/tickets), Usage (/usage)
 - All user-facing text should start with capital letters (e.g., "Connect repository" not "connect repository")
@@ -166,7 +167,7 @@ function Counter() {
     - `api.ticketActions.query.listByTicket` for `convex/ticketActions/query.ts`
 - Core database tables (see `convex/schema.ts` for the full list):
   - `repositories`: Repository settings and indexing lifecycle
-  - `tickets`: GitHub issue and discussion records
+  - `tickets`: GitHub issue, discussion and pull request records
   - `ticketActions`: Assistant work, approvals, and follow-up history
   - `subscriptions`: User subscription plans and token entitlements
   - `userProfiles`: User profile information from GitHub

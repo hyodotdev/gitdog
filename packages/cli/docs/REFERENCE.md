@@ -204,8 +204,8 @@ replacing local settings. No-op pushes do not write to the server.
 
 ## Feature inventory
 
-The implementation was compared with every public function in the companion
-Gitdog backend. Friendly commands cover normal workflows; `api list`,
+The implementation was compared with every public function in the Gitdog
+backend (`convex/`). Friendly commands cover normal workflows; `api list`,
 `api describe` and `api call` expose the public API catalog. Internal functions
 are excluded. All authorization is enforced by the backend.
 
@@ -213,6 +213,8 @@ are excluded. All authorization is enforced by the backend.
 | ------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | Authentication           | `login`, `logout`, `whoami`, `doctor`                                                                      |
 | Projects                 | `init`, `use`, `status`, `open`, `projects list/available/create/get/reconnect/sync/enable/disable/delete` |
+| Project API keys         | `keys create/list/check/revoke`                                                                            |
+| Your own AI keys         | `provider-keys list/set/check/models/model/priority/remove`                                                |
 | Automation settings      | `config keys/get/set/pull/push`                                                                            |
 | Indexing and cached code | `index status/logs/files/file/restart/learnings`                                                           |
 | Issues and discussions   | `tickets list/pending/get/delete/restore`                                                                  |
@@ -225,6 +227,7 @@ are excluded. All authorization is enforced by the backend.
 | Plans and token packs    | `billing status/pricing/checkout`                                                                          |
 | Account                  | `account profile/sync/consent`                                                                             |
 | GitHub App access        | `github install/installations/verify/recover/bind/retry`                                                   |
+| Administration           | `admin status/stats/logs/payments/subscriptions/call` (administrator accounts only)                        |
 | Complete public API      | `api list/describe/call`                                                                                   |
 
 `repos` is an alias for `projects`. Firebase-style colon commands work too:
@@ -297,6 +300,7 @@ text output.
 | `GITDOG_TOKEN`        | Supply an existing Gitdog/Convex bearer token for automation; it is never saved or automatically refreshed |
 | `GITDOG_CONFIG_DIR`   | Private credentials directory; defaults to `$XDG_CONFIG_HOME/gitdog` or `~/.config/gitdog`                 |
 | `GITDOG_API_URL`      | Explicit backend override; also available as `--api-url`                                                   |
+| `GITDOG_HTTP_URL`     | Project API key endpoint origin; defaults to the API URL with `.convex.cloud` replaced by `.convex.site`   |
 | `GITDOG_SITE_URL`     | Explicit website override; also available as `--site-url`                                                  |
 | `GITDOG_NO_BANNER=1`  | Hide the dog banner                                                                                        |
 | `NO_COLOR=1`          | Disable ANSI color                                                                                         |
@@ -342,7 +346,7 @@ creation, settings round trips, command contracts and JSON errors. They do not
 sign in to or modify a live Gitdog account. Set `GITDOG_TEST_DIR` to place
 disposable fixtures on an external QA volume.
 
-The separate live development test requires the companion `gitdog.dev` checkout,
+The separate live development test runs from this repository and requires
 Convex administrator access, GitHub CLI access, and a public repository with at
 most 100 files that the development GitHub App can already access:
 

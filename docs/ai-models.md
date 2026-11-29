@@ -44,10 +44,11 @@ those keys instead of Gitdog's:
   `high`; keys saved before 6.2 were checked against it) or GPT-6.2 Sol
   (`high`).
   Efforts are `low`, `medium` or `high`: requests are not streamed and stop
-  after two minutes, so Fable 5.1 and `xhigh`/`max` are not offered. Haiku
-  5.5 bills prompts over 100K tokens at 5x and has no server-side refusal
-  fallback. A new key without access to the chosen model is saved with the
-  default model, and a model no longer offered falls back to the default.
+  after two minutes (four or five in a pull request review), so Fable 5.1 and
+  `xhigh`/`max` are not offered. Haiku 5.5 bills prompts over 100K tokens at
+  5x and has no server-side refusal fallback. A new key without access to the
+  chosen model is saved with the default model, and a model no longer offered
+  falls back to the default.
 - With one working key, only that key runs: an Anthropic-only owner never
   falls back to OpenAI and an OpenAI-only owner never falls back to Claude.
   Claude on the user's key is not affected by Gitdog's Claude deadline.
