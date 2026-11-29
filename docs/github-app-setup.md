@@ -191,10 +191,13 @@ bunx convex env set GITHUB_APP_SLUG gitdogai --prod
 The backend fails closed for mentions and bot-authorship checks when this value
 is missing or invalid. Never configure both bot slugs in one deployment.
 
-GitHub Actions preview builds must use the repository secret
-`VITE_CONVEX_DEV_URL`. The preview workflow maps it to `VITE_CONVEX_URL` and
-pins `VITE_GITHUB_APP_SLUG=gitdogbot-dev`, so testing a pull request cannot
-authenticate against or mutate the production Convex deployment. Keep the
+GitHub Actions preview builds use the repository variable
+`VITE_CONVEX_DEV_URL` (a variable, not a secret: the URL ships in the preview
+bundle). The preview workflow maps it to `VITE_CONVEX_URL` and pins
+`VITE_GITHUB_APP_SLUG=gitdogbot-dev`, so testing a pull request cannot
+authenticate against or mutate the production Convex deployment. The job that
+builds the pull request receives no secrets; only the publish job, which never
+runs pull request code, receives the Firebase service account. Keep the
 production `VITE_CONVEX_URL` secret reserved for the main-branch deployment.
 
 When the frontend `VITE_GITHUB_APP_SLUG` variable is omitted, Gitdog defaults
