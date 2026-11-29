@@ -207,6 +207,9 @@ type ChatUsageWriteArgs = {
     reconciledBy: Id<"users">;
     reconciledAt: number;
     retainUntil: number;
+    // Provider-reported counts when the charge was capped at the ceiling.
+    actualInputTokens?: number;
+    actualOutputTokens?: number;
   };
 };
 
@@ -519,8 +522,10 @@ export async function recordChatUsageInTransaction(
               outcome: "known_billed" as const,
               evidenceSource: reconciliation.evidenceSource,
               evidenceReference: reconciliation.evidenceReference,
-              actualInputTokens: args.inputTokens,
-              actualOutputTokens: args.outputTokens,
+              actualInputTokens:
+                reconciliation.actualInputTokens ?? args.inputTokens,
+              actualOutputTokens:
+                reconciliation.actualOutputTokens ?? args.outputTokens,
               reconciledBy: reconciliation.reconciledBy,
               reconciledAt: reconciliation.reconciledAt,
             },
@@ -663,24 +668,24 @@ export async function reconcileChatUsageInTransaction(
   if (totalTokens <= 0) {
     throw new Error("Known billed AI usage must be positive");
   }
-  if (
-    !isWithinChatReservationCeiling(
-      reservation,
-      args.outcome.actualInputTokens,
-      args.outcome.actualOutputTokens,
-      totalTokens,
-    )
-  ) {
-    throw new Error(
-      "Known billed AI usage exceeds its reservation ceiling and requires manual reconciliation",
-    );
-  }
+  // Usage beyond what the reservation held was never authorized, so it is
+  // charged at the reservation ceiling and Gitdog absorbs the excess.
+  const inputTokens = Math.min(
+    args.outcome.actualInputTokens,
+    reservation.inputTokenLimit,
+    reservation.reservedTokens,
+  );
+  const outputTokens = Math.min(
+    args.outcome.actualOutputTokens,
+    reservation.outputTokenLimit,
+    reservation.reservedTokens - inputTokens,
+  );
   const usageId = await recordChatUsageInTransaction(ctx, {
     userId: reservation.userId,
     repositoryId: reservation.repositoryId,
     ticketActionId: reservation.ticketActionId,
-    inputTokens: args.outcome.actualInputTokens,
-    outputTokens: args.outcome.actualOutputTokens,
+    inputTokens,
+    outputTokens,
     model: reservation.model,
     provider: reservation.provider ?? "google",
     reservationKey: reservation.reservationKey,
@@ -692,6 +697,8 @@ export async function reconcileChatUsageInTransaction(
       reconciledBy: args.reconciledBy,
       reconciledAt,
       retainUntil,
+      actualInputTokens: args.outcome.actualInputTokens,
+      actualOutputTokens: args.outcome.actualOutputTokens,
     },
   });
   return { status: "finalized", usageId };

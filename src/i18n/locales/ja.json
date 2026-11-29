@@ -512,6 +512,7 @@
     },
     "tokenUsageThisMonth": "現在の請求期間のトークン使用量",
     "tokensCount": "{{used}} / {{limit}} トークン",
+    "heldTokens": "{{tokens}}トークンはまだ精算されていないリクエストに確保されており、上限に含まれます。",
     "approachingFreeLimit": "{{limit}}トークンの上限に近づいています。中断を避けるには、プロフィールで自分のAPIキーを追加するか、トークンパックを購入するか、Proにアップグレードしてください。",
     "freeLimitReached": "利用可能なトークンを使い切りました。続けるには、プロフィールで自分のAPIキーを追加するか、トークンパックを購入するか、Proにアップグレードしてください。",
     "usageByRepository": "リポジトリ別使用量",

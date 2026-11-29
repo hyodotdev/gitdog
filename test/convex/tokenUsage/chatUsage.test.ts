@@ -2957,12 +2957,12 @@ describe("AI chat usage reservations", () => {
     ).resolves.toEqual(result);
   });
 
-  it("keeps ceiling-exceeding billed evidence ambiguous and permits a corrected retry", async () => {
+  it("charges ceiling-exceeding billed evidence at the reservation ceiling", async () => {
     const t = convexTest(schema, modules);
     const fixture = await insertFixture(t);
     const adminUserId = await insertAdminUser(t);
     const admin = await asUser(t, adminUserId);
-    const subscriptionId = await insertTrustedProWallet(t, fixture.userId, 100);
+    await insertTrustedProWallet(t, fixture.userId, 100);
     const billed = reservationArgs(fixture, "reconcile-over-ceiling", 1, {
       inputTokenLimit: 10,
       outputTokenLimit: 10,
@@ -2989,55 +2989,32 @@ describe("AI chat usage reservations", () => {
         providerRequestId: "request-over-ceiling",
       }),
     ).resolves.toBe(true);
+    await expect(markStarted(t, waiting)).resolves.toBe(false);
 
-    for (const [actualInputTokens, actualOutputTokens] of [
-      [11, 5],
-      [5, 11],
-    ] as const) {
-      await expect(
-        admin.mutation(api.admin.paymentMutation.reconcileChatUsage, {
-          reservationKey: billed.reservationKey,
-          evidenceSource: "anthropic_usage_report",
-          evidenceReference: "usage-row-over-ceiling",
-          outcome: {
-            kind: "known_billed",
-            actualInputTokens,
-            actualOutputTokens,
-            providerRequestId: "request-over-ceiling",
-          },
-        }),
-      ).rejects.toThrow(
-        "Known billed AI usage exceeds its reservation ceiling and requires manual reconciliation",
-      );
-    }
-
-    await t.run(async (ctx) => {
-      const reservation = await ctx.db
-        .query("chatUsageReservations")
-        .withIndex("by_reservation_key", (q) =>
-          q.eq("reservationKey", billed.reservationKey),
-        )
-        .unique();
-      if (!reservation) throw new Error("chat reservation missing");
-      await ctx.db.patch(reservation._id, { reservedTokens: 14 });
-    });
-    await expect(
-      admin.mutation(api.admin.paymentMutation.reconcileChatUsage, {
-        reservationKey: billed.reservationKey,
-        evidenceSource: "anthropic_usage_report",
-        evidenceReference: "usage-row-over-ceiling",
-        outcome: {
-          kind: "known_billed",
-          actualInputTokens: 10,
-          actualOutputTokens: 5,
-          providerRequestId: "request-over-ceiling",
-        },
-      }),
-    ).rejects.toThrow(
-      "Known billed AI usage exceeds its reservation ceiling and requires manual reconciliation",
+    const reconcileArgs = {
+      reservationKey: billed.reservationKey,
+      evidenceSource: "anthropic_usage_report" as const,
+      evidenceReference: "usage-row-over-ceiling",
+      outcome: {
+        kind: "known_billed" as const,
+        actualInputTokens: 25,
+        actualOutputTokens: 5,
+        providerRequestId: "request-over-ceiling",
+      },
+    };
+    const result = await admin.mutation(
+      api.admin.paymentMutation.reconcileChatUsage,
+      reconcileArgs,
     );
+    expect(result).toMatchObject({ status: "finalized" });
+    await expect(
+      admin.mutation(
+        api.admin.paymentMutation.reconcileChatUsage,
+        reconcileArgs,
+      ),
+    ).resolves.toEqual(result);
 
-    const unresolved = await t.run(async (ctx) => ({
+    const settled = await t.run(async (ctx) => ({
       usage: await ctx.db
         .query("tokenUsage")
         .withIndex("by_chat_reservation", (q) =>
@@ -3050,53 +3027,16 @@ describe("AI chat usage reservations", () => {
           q.eq("reservationKey", billed.reservationKey),
         )
         .unique(),
-      waiting: await ctx.db
-        .query("chatUsageReservations")
-        .withIndex("by_reservation_key", (q) =>
-          q.eq("reservationKey", waiting.reservationKey),
-        )
-        .unique(),
-      subscription: await ctx.db.get(subscriptionId),
     }));
-    expect(unresolved.usage).toBeNull();
-    expect(unresolved.billed).toMatchObject({
-      status: "ambiguous",
-      releaseReason: "ambiguous_provider_attempt",
-      providerRequestId: "request-over-ceiling",
-      reservedTokens: 14,
-    });
-    expect(unresolved.billed?.reconciliation).toBeUndefined();
-    expect(unresolved.waiting).toMatchObject({ status: "pending" });
-    expect(unresolved.waiting?.providerStartedAt).toBeUndefined();
-    expect(unresolved.subscription?.purchasedTokens).toBe(100);
-    await expect(markStarted(t, waiting)).resolves.toBe(false);
-
-    await t.run(async (ctx) => {
-      const reservation = await ctx.db
-        .query("chatUsageReservations")
-        .withIndex("by_reservation_key", (q) =>
-          q.eq("reservationKey", billed.reservationKey),
-        )
-        .unique();
-      if (!reservation) throw new Error("chat reservation missing");
-      await ctx.db.patch(reservation._id, { reservedTokens: 20 });
-    });
-
-    const corrected = await admin.mutation(
-      api.admin.paymentMutation.reconcileChatUsage,
-      {
-        reservationKey: billed.reservationKey,
-        evidenceSource: "anthropic_usage_report",
-        evidenceReference: "usage-row-over-ceiling",
-        outcome: {
-          kind: "known_billed",
-          actualInputTokens: 10,
-          actualOutputTokens: 5,
-          providerRequestId: "request-over-ceiling",
-        },
+    expect(settled.usage).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+    expect(settled.billed).toMatchObject({
+      status: "finalized",
+      reconciliation: {
+        outcome: "known_billed",
+        actualInputTokens: 25,
+        actualOutputTokens: 5,
       },
-    );
-    expect(corrected).toMatchObject({ status: "finalized" });
+    });
     await expect(markStarted(t, waiting)).resolves.toBe(true);
   });
 

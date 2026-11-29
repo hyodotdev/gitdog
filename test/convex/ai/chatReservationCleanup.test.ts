@@ -17,6 +17,11 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 async function insertFinalizedReservations(
   t: ReturnType<typeof convexTest>,
   expiredAgoMs: number[],
+  fields: {
+    status: "finalized" | "ambiguous";
+    keySource?: "user";
+    keyPrefix?: string;
+  } = { status: "finalized" },
 ) {
   await t.run(async (ctx) => {
     const now = Date.now();
@@ -76,7 +81,7 @@ async function insertFinalizedReservations(
     });
     for (const [index, agoMs] of expiredAgoMs.entries()) {
       await ctx.db.insert("chatUsageReservations", {
-        reservationKey: `chat:v1:test:${index}`,
+        reservationKey: `chat:v1:${fields.keyPrefix ?? "test"}:${index}`,
         attemptToken: `attempt-${index}`,
         userId,
         repositoryId,
@@ -96,7 +101,14 @@ async function insertFinalizedReservations(
         serviceFeeRate: 0,
         quotaPeriodStart: 0,
         quotaPeriodEnd: now + DAY_MS,
-        status: "finalized",
+        status: fields.status,
+        ...(fields.keySource ? { keySource: fields.keySource } : {}),
+        ...(fields.status === "ambiguous"
+          ? {
+              providerStartedAt: now - agoMs,
+              releaseReason: "ambiguous_provider_attempt",
+            }
+          : {}),
         expiresAt: now - agoMs,
         createdAt: now - agoMs,
         updatedAt: now - agoMs,
@@ -167,5 +179,93 @@ describe("cleanupChatReservations", () => {
     });
     expect(await remainingReservations(t)).toBe(1);
     expect(await pendingCleanups(t)).toBe(0);
+  });
+});
+
+const reservationsByKey = (t: ReturnType<typeof convexTest>) =>
+  t.run(async (ctx) =>
+    Object.fromEntries(
+      (await ctx.db.query("chatUsageReservations").collect()).map((row) => [
+        row.reservationKey,
+        { status: row.status, releaseReason: row.releaseReason },
+      ]),
+    ),
+  );
+
+describe("cleanupChatReservations with unresolved Gitdog-key usage", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("releases attempts unresolved for a week and names each one", async () => {
+    const t = convexTest(schema, modules);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Six old attempts like the production backlog, and one recent one.
+    await insertFinalizedReservations(
+      t,
+      [52, 40, 31, 20, 12, 10].map((days) => days * DAY_MS),
+      { status: "ambiguous", keyPrefix: "old" },
+    );
+    await insertFinalizedReservations(t, [6 * DAY_MS], {
+      status: "ambiguous",
+      keyPrefix: "recent",
+    });
+
+    await t.mutation(internal._ai.chatBilling.cleanupChatReservations, {});
+
+    const rows = await reservationsByKey(t);
+    for (let index = 0; index < 6; index++) {
+      expect(rows[`chat:v1:old:${index}`]).toEqual({
+        status: "released",
+        releaseReason: "ambiguous_expired_unbilled",
+      });
+      expect(errors).toHaveBeenCalledWith(
+        expect.stringContaining(`chat:v1:old:${index}`),
+      );
+    }
+    expect(rows["chat:v1:recent:0"]).toEqual({
+      status: "ambiguous",
+      releaseReason: "ambiguous_provider_attempt",
+    });
+  });
+
+  it("keeps a released attempt for the retention period, then deletes it", async () => {
+    const t = convexTest(schema, modules);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await insertFinalizedReservations(t, [30 * DAY_MS], {
+      status: "ambiguous",
+    });
+
+    await t.mutation(internal._ai.chatBilling.cleanupChatReservations, {});
+    expect(await remainingReservations(t)).toBe(1);
+    vi.advanceTimersByTime(DAY_MS + 1);
+    await t.mutation(internal._ai.chatBilling.cleanupChatReservations, {});
+    expect(await remainingReservations(t)).toBe(0);
+  });
+
+  it("continues while a batch of releases is full", async () => {
+    const t = convexTest(schema, modules);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await insertFinalizedReservations(
+      t,
+      Array.from({ length: 150 }, () => 8 * DAY_MS),
+      { status: "ambiguous" },
+    );
+
+    await expect(
+      t.mutation(internal._ai.chatBilling.cleanupChatReservations, {}),
+    ).resolves.toMatchObject({ continuationScheduled: true });
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers());
+
+    const rows = Object.values(await reservationsByKey(t));
+    expect(rows).toHaveLength(150);
+    expect(
+      rows.every((row) => row.releaseReason === "ambiguous_expired_unbilled"),
+    ).toBe(true);
   });
 });

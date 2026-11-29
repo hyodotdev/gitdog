@@ -514,6 +514,7 @@
     },
     "tokenUsageThisMonth": "Token usage this billing period",
     "tokensCount": "{{used}} / {{limit}} tokens",
+    "heldTokens": "{{tokens}} tokens are held by requests that have not settled yet and count toward your limit.",
     "approachingFreeLimit": "You're approaching your {{limit}} token limit. Add your own API key in your profile, buy a token pack or upgrade to Pro to avoid interruptions.",
     "freeLimitReached": "You've used your available tokens. Add your own API key in your profile, buy a token pack or upgrade to Pro to continue.",
     "usageByRepository": "Usage by repository",

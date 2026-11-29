@@ -11,10 +11,10 @@ import type { ActionCtx, MutationCtx } from "../_generated/server";
 import { internalMutation, internalQuery } from "../_generated/server";
 import { v } from "convex/values";
 import { isDevelopmentSiteUrl } from "../_utils/environment";
-import { MAX_COLLECT_LIMIT } from "../_utils/pagination";
 import {
   getSafeQuotaTokenLimit,
   hasValidPurchasedTokenDebitCoverage,
+  readHeldReservationTokens,
   readQuotaTokenUsage,
 } from "../tokenUsage/quota";
 import {
@@ -403,8 +403,13 @@ function blocksActiveProvider(reservation: { provider?: string }): boolean {
 
 // A provider request cannot still be running 30 minutes after it started
 // (actions stop after 10), so an attempt whose outcome is still unknown by then
-// only awaits admin reconciliation and no longer blocks the account.
+// only awaits reconciliation or release and no longer blocks the account.
 export const AMBIGUOUS_USAGE_BLOCK_MS = 30 * 60_000;
+
+// A Gitdog-key attempt still unresolved after a week is released unbilled:
+// Gitdog absorbs that one request rather than hold the owner's quota, Pro
+// renewal and refunds until an admin reconciles it.
+export const AMBIGUOUS_USAGE_RELEASE_MS = 7 * 24 * 60 * 60_000;
 
 function blocksAsUnresolved(
   reservation: {
@@ -567,41 +572,10 @@ async function checkChatQuota(
     return { allowed: false, reason: "invalid_subscription_balance" };
   }
 
-  const [chatPending, chatAmbiguous] = await Promise.all([
-    ctx.db
-      .query("chatUsageReservations")
-      .withIndex("by_user_key_source_and_status", (q) =>
-        q
-          .eq("userId", args.userId)
-          .eq("keySource", undefined)
-          .eq("status", "pending"),
-      )
-      .take(MAX_COLLECT_LIMIT + 1),
-    ctx.db
-      .query("chatUsageReservations")
-      .withIndex("by_user_key_source_and_status", (q) =>
-        q
-          .eq("userId", args.userId)
-          .eq("keySource", undefined)
-          .eq("status", "ambiguous"),
-      )
-      .take(CHAT_RESERVATION_CLEANUP_LIMIT + 1),
-  ]);
+  const held = await readHeldReservationTokens(ctx, args.userId);
+  if (!held.verified) return { allowed: false, reason: held.reason };
   if (
-    chatAmbiguous.length > CHAT_RESERVATION_CLEANUP_LIMIT ||
-    chatPending.length > MAX_COLLECT_LIMIT
-  ) {
-    return { allowed: false, reason: "reservation_history_too_large" };
-  }
-  let reservedTokens = 0;
-  for (const reservation of [...chatPending, ...chatAmbiguous]) {
-    reservedTokens += reservation.reservedTokens;
-    if (!Number.isSafeInteger(reservedTokens)) {
-      return { allowed: false, reason: "invalid_subscription_balance" };
-    }
-  }
-  if (
-    usage.tokensUsed + reservedTokens + args.newReservationTokens >
+    usage.tokensUsed + held.heldTokens + args.newReservationTokens >
     tokenLimit
   ) {
     return { allowed: false, reason: "limit_reached" };
@@ -2378,6 +2352,27 @@ export const cleanupChatReservations = internalMutation({
         updatedAt: now,
       });
     }
+    const abandoned = await ctx.db
+      .query("chatUsageReservations")
+      .withIndex("by_key_source_status_and_expiration", (q) =>
+        q
+          .eq("keySource", undefined)
+          .eq("status", "ambiguous")
+          .lte("expiresAt", now - AMBIGUOUS_USAGE_RELEASE_MS),
+      )
+      .take(CHAT_RESERVATION_CLEANUP_LIMIT);
+    for (const reservation of abandoned) {
+      console.error(
+        `Released unresolved AI usage ${reservation.reservationKey} unbilled after 7 days`,
+      );
+      await ctx.db.patch(reservation._id, {
+        status: "released",
+        releaseReason: "ambiguous_expired_unbilled",
+        // Kept for the normal retention period so the release stays visible.
+        expiresAt: now,
+        updatedAt: now,
+      });
+    }
     const retentionCutoff = now - CHAT_RESERVATION_RETENTION_MS;
     let deleted = 0;
     for (const status of ["finalized", "released"] as const) {
@@ -2414,6 +2409,7 @@ export const cleanupChatReservations = internalMutation({
     // of leaving them to the next hourly run.
     const continuationScheduled =
       expired.length === CHAT_RESERVATION_CLEANUP_LIMIT ||
+      abandoned.length === CHAT_RESERVATION_CLEANUP_LIMIT ||
       deleted === CHAT_RESERVATION_CLEANUP_LIMIT;
     if (continuationScheduled) {
       await ctx.scheduler.runAfter(
@@ -2949,7 +2945,7 @@ export async function hasOpenUsageReservation(
  * Daily report of Gitdog-key AI attempts whose outcome is still unknown after
  * the blocking window. They no longer stop new requests, but they keep their
  * reserved tokens held and defer Pro renewal and refunds until an admin
- * reconciles them, so they must not go unnoticed.
+ * reconciles them or the hourly cleanup releases them after a week.
  */
 export const reportUnresolvedChatUsage = internalMutation({
   args: {},

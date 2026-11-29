@@ -12,6 +12,7 @@ import {
   getSafeQuotaTokenLimit,
   hasValidPurchasedTokenDebitCoverage,
   readBillingPeriodUsage,
+  readHeldReservationTokens,
   readQuotaTokenUsage,
 } from "../tokenUsage/quota";
 import {
@@ -280,6 +281,10 @@ export const calculateOverage = query({
       debitedPurchasedCoverage,
     );
     if (totalCoveredTokens === null) throw new Error(INVALID_USAGE_MESSAGE);
+    // Quota checks count tokens held by unfinished requests as used.
+    const held = await readHeldReservationTokens(ctx, userId);
+    if (!held.verified) throw new Error(INVALID_USAGE_MESSAGE);
+    const heldTokens = held.heldTokens;
     const subscriptionCostCents =
       plan === "pro" ? Math.round(PRICING.PRO_MONTHLY_PRICE * 100) : 0;
 
@@ -290,6 +295,7 @@ export const calculateOverage = query({
         purchasedTokens,
         purchasedTokensDebited: debitedPurchasedCoverage,
         tokensUsed: 0,
+        heldTokens,
         usedFromPurchased: 0,
         overageTokens: 0,
         overageCostCents: 0,
@@ -325,6 +331,7 @@ export const calculateOverage = query({
       purchasedTokens,
       purchasedTokensDebited: debitedPurchasedCoverage,
       tokensUsed,
+      heldTokens,
       usedFromPurchased,
       overageTokens,
       overageCostCents,

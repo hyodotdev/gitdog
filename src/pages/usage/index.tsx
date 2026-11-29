@@ -97,13 +97,16 @@ export function UsagePage() {
   const remainingPurchased = availability.remainingPurchasedTokens;
   const totalAvailable = availability.totalAvailableTokens;
   const tokenLimit = totalAvailable;
+  // Requests that have not settled hold tokens that the limit already counts.
+  const heldTokens = billingEstimate?.heldTokens ?? 0;
+  const committedTokens = totalTokens + heldTokens;
 
   // With nothing available and nothing used there is nothing to measure,
   // so the bar stays empty and the next-step card explains what to do.
   const usagePercentage =
     totalAvailable > 0
-      ? Math.min((totalTokens / totalAvailable) * 100, 100)
-      : totalTokens > 0
+      ? Math.min((committedTokens / totalAvailable) * 100, 100)
+      : committedTokens > 0
         ? 100
         : 0;
 
@@ -296,7 +299,7 @@ export function UsagePage() {
           {!isPro && (
             <div className={cn("mb-8")}>
               <TrialNextStep
-                tokensLeft={Math.max(0, totalAvailable - totalTokens)}
+                tokensLeft={Math.max(0, totalAvailable - committedTokens)}
               />
             </div>
           )}
@@ -335,7 +338,7 @@ export function UsagePage() {
               <div
                 className={cn(
                   "h-full transition-[width]",
-                  totalTokens >= tokenLimit
+                  committedTokens >= tokenLimit
                     ? "bg-red-500 dark:bg-red-500"
                     : usagePercentage >= 80
                       ? "bg-yellow-500 dark:bg-yellow-500"
@@ -346,6 +349,16 @@ export function UsagePage() {
                 }}
               />
             </div>
+            {heldTokens > 0 && (
+              <p
+                className={cn(
+                  "mt-2 text-sm text-gray-500",
+                  "dark:text-gray-400",
+                )}
+              >
+                {t("usage.heldTokens", { tokens: formatTokens(heldTokens) })}
+              </p>
+            )}
             {usagePercentage >= 80 && usagePercentage < 100 && (
               <div
                 className={cn(

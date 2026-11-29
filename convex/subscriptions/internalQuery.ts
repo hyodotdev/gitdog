@@ -5,6 +5,7 @@ import { isDevelopmentSiteUrl } from "../_utils/environment";
 import {
   getSafeQuotaTokenLimit,
   hasValidPurchasedTokenDebitCoverage,
+  readHeldReservationTokens,
   readQuotaTokenUsage,
 } from "../tokenUsage/quota";
 import { getSubscriptionForEntitlement } from "./entitlement";
@@ -116,8 +117,21 @@ export async function checkAccountTokenAllowance(
     };
   }
 
+  // Tokens held by unfinished requests count as used, as they do when the
+  // next request reserves its tokens.
+  const held = await readHeldReservationTokens(ctx, userId);
+  if (!held.verified) {
+    return {
+      allowed: false as const,
+      reason: held.reason,
+      message:
+        "The subscription balance cannot be verified safely. Please contact support.",
+    };
+  }
+  const heldTokens = held.heldTokens;
+
   // Both plans stop at their included allowance plus prepaid token packs.
-  if (tokensUsed >= totalTokenLimit) {
+  if (tokensUsed + heldTokens >= totalTokenLimit) {
     const allowanceDescription = `${includedTokens.toLocaleString()} included + ${(purchasedTokens + usage.purchasedTokensDebited).toLocaleString()} purchased`;
     const nextStep =
       plan === "pro"
@@ -129,6 +143,7 @@ export async function checkAccountTokenAllowance(
       reason: "limit_reached" as const,
       message: `🚫 Token limit reached!\n\nYou've used ${tokensUsed.toLocaleString()} of ${totalTokenLimit.toLocaleString()} tokens (${allowanceDescription}).\n\n👉 ${nextStep}\n\nVisit gitdog.dev/pricing`,
       tokensUsed,
+      heldTokens,
       tokenLimit: totalTokenLimit,
     };
   }
@@ -136,6 +151,7 @@ export async function checkAccountTokenAllowance(
   return {
     allowed: true as const,
     tokensUsed,
+    heldTokens,
     tokenLimit: totalTokenLimit,
   };
 }
