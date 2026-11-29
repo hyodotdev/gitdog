@@ -13,6 +13,19 @@ export function getServerErrorCode(error: unknown): string | null {
 }
 
 /**
+ * The `reason` a `ConvexError` carries next to its code. Callers that offer
+ * their own text per reason (checkout refusals, provider key checks) read it
+ * first and fall back to `getErrorMessage`.
+ */
+export function getServerErrorReason(error: unknown): string | null {
+  if (!(error instanceof ConvexError)) return null;
+  const data: unknown = error.data;
+  if (typeof data !== "object" || data === null) return null;
+  const reason = (data as { reason?: unknown }).reason;
+  return typeof reason === "string" ? reason : null;
+}
+
+/**
  * The text to show for a failed Convex call. Production Convex redacts plain
  * `Error` messages to "Server Error", so only `ConvexError` data is trusted:
  * a known code is translated, an unknown one shows its server message, and
@@ -143,4 +156,27 @@ export function getProviderKeyFailure(
     if (match) return { kind, provider: match[1] };
   }
   return null;
+}
+
+/** The text to show when inviting a team member fails. */
+export function getInviteErrorMessage(error: unknown, t: TFunction): string {
+  switch (getServerErrorCode(error)) {
+    case "PRO_REQUIRED":
+      return t("team.proRequired");
+    case "BAD_REQUEST":
+      return t("team.inviteModal.invalidUsername");
+    case "USER_NOT_FOUND":
+      return t("team.inviteModal.userNotFound");
+    case "ALREADY_MEMBER":
+      return t("team.inviteModal.alreadyMember");
+    case "INVITATION_ALREADY_PENDING":
+      return t("team.inviteModal.alreadyInvited");
+    case "FORBIDDEN":
+      return t("team.ownerOnly");
+    case "REPOSITORY_UNAVAILABLE":
+    case "INSTALLATION_NOT_READY":
+      return t("team.inviteModal.repositoryUnavailable");
+    default:
+      return getErrorMessage(error, t, "team.inviteModal.inviteFailed");
+  }
 }

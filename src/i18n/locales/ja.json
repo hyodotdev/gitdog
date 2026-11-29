@@ -14,6 +14,12 @@
     "loadMore": "さらに{{count}}件を読み込む",
     "you": "あなた",
     "sending": "送信中...",
+    "pagination": {
+      "showing": "{{total}}件中 {{start}}-{{end}}件を表示",
+      "showingAtLeast": "{{total}}件以上中 {{start}}-{{end}}件を表示",
+      "previous": "前へ",
+      "next": "次へ"
+    },
     "plans": {
       "free": "Free",
       "pro": "Pro"
@@ -515,7 +521,6 @@
       "includedAllowance": "{{included}}を含む",
       "allowanceWithPurchased": "{{included}}を含む + 体験・プリペイド残り{{remaining}}",
       "currentPlan": "現在のプラン",
-      "active": "アクティブ",
       "billingPeriod": "請求期間",
       "to": "〜 {{date}}"
     },
@@ -808,7 +813,8 @@
       "alreadyMember": "このユーザーは既にこのリポジトリのメンバーです。",
       "alreadyInvited": "このユーザーには既に保留中の招待があります。",
       "repositoryUnavailable": "GitHubリポジトリへのアクセスが復元されるまでメンバーを招待できません。",
-      "inviteFailed": "招待の送信に失敗しました。再度お試しください。"
+      "inviteFailed": "招待の送信に失敗しました。再度お試しください。",
+      "invalidUsername": "有効なGitHubユーザー名を入力してください（例: octocat）。"
     },
     "ownerOnly": "オーナーのみがチームを管理できます",
     "remove": "削除",

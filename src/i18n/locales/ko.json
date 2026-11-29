@@ -14,6 +14,12 @@
     "loadMore": "{{count}}개 더 보기",
     "you": "나",
     "sending": "전송 중...",
+    "pagination": {
+      "showing": "전체 {{total}}개 중 {{start}}-{{end}}",
+      "showingAtLeast": "{{total}}개 이상 중 {{start}}-{{end}}",
+      "previous": "이전",
+      "next": "다음"
+    },
     "plans": {
       "free": "Free",
       "pro": "Pro"
@@ -515,7 +521,6 @@
       "includedAllowance": "포함 {{included}}",
       "allowanceWithPurchased": "포함 {{included}} + 체험·선불 잔여 {{remaining}}",
       "currentPlan": "현재 플랜",
-      "active": "활성",
       "billingPeriod": "결제 기간",
       "to": "~ {{date}}"
     },
@@ -808,7 +813,8 @@
       "alreadyMember": "이 사용자는 이미 이 저장소의 멤버입니다.",
       "alreadyInvited": "이 사용자에게 이미 대기 중인 초대가 있습니다.",
       "repositoryUnavailable": "GitHub 저장소 접근 권한이 복구될 때까지 멤버를 초대할 수 없습니다.",
-      "inviteFailed": "초대 전송에 실패했습니다. 다시 시도해주세요."
+      "inviteFailed": "초대 전송에 실패했습니다. 다시 시도해주세요.",
+      "invalidUsername": "올바른 GitHub 사용자명을 입력하세요. 예: octocat"
     },
     "ownerOnly": "저장소 소유자만 팀 멤버를 관리할 수 있습니다.",
     "remove": "삭제",

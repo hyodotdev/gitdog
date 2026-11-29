@@ -1,5 +1,4 @@
 import { useQuery, useAction } from "convex/react";
-import { ConvexError } from "convex/values";
 import { useState } from "react";
 import { api } from "../../../convex/_generated/api";
 import { SEO } from "../../components/SEO";
@@ -9,6 +8,7 @@ import { Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { cn } from "../../utils/cn";
+import { getServerErrorReason } from "../../utils/errorMessages";
 import { showToast } from "../../utils/signals/toast";
 import { PricingPageJsonLd, BreadcrumbJsonLd } from "../../components/JsonLd";
 
@@ -58,11 +58,7 @@ export function PricingPage() {
   const currentPlan = subscription?.plan || "free";
 
   const checkoutErrorMessage = (error: unknown) => {
-    const reason =
-      error instanceof ConvexError
-        ? (error.data as { reason?: unknown }).reason
-        : undefined;
-    switch (reason) {
+    switch (getServerErrorReason(error)) {
       case "already_pro":
         return t("pricing.checkoutRefused.alreadyPro");
       case "past_due":

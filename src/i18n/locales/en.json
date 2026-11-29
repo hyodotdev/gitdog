@@ -14,6 +14,12 @@
     "loadMore": "Load {{count}} more",
     "you": "You",
     "sending": "Sending...",
+    "pagination": {
+      "showing": "Showing {{start}}-{{end}} of {{total}} results",
+      "showingAtLeast": "Showing {{start}}-{{end}} of {{total}}+ results",
+      "previous": "Previous",
+      "next": "Next"
+    },
     "plans": {
       "free": "Free",
       "pro": "Pro"
@@ -518,7 +524,6 @@
       "includedAllowance": "{{included}} included",
       "allowanceWithPurchased": "{{included}} included + {{remaining}} trial and prepaid remaining",
       "currentPlan": "Current plan",
-      "active": "active",
       "billingPeriod": "Billing period",
       "to": "To {{date}}"
     },
@@ -812,7 +817,8 @@
       "alreadyMember": "This user is already a member of this repository.",
       "alreadyInvited": "An invitation is already pending for this user.",
       "repositoryUnavailable": "Member invitations are unavailable until GitHub repository access is restored.",
-      "inviteFailed": "Failed to send invitation. Please try again."
+      "inviteFailed": "Failed to send invitation. Please try again.",
+      "invalidUsername": "Enter a valid GitHub username, such as octocat."
     },
     "ownerOnly": "Only the repository owner can manage team members.",
     "remove": "Remove",

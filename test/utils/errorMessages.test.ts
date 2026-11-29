@@ -4,7 +4,9 @@ import { ConvexError } from "convex/values";
 import en from "../../src/i18n/locales/en.json";
 import {
   getErrorMessage,
+  getInviteErrorMessage,
   getServerErrorCode,
+  getServerErrorReason,
   translateErrorMessage,
 } from "../../src/utils/errorMessages";
 import { isLegalPolicyVersionMismatch } from "../../src/utils/legalConsent";
@@ -83,6 +85,43 @@ describe("server error messages", () => {
     );
     expect(translateErrorMessage("Stored failure text.", t)).toBe(
       "Stored failure text.",
+    );
+  });
+
+  it("reads the reason of a lowercase or uppercase coded error", () => {
+    expect(
+      getServerErrorReason(
+        new ConvexError({ code: "checkout_refused", reason: "past_due" }),
+      ),
+    ).toBe("past_due");
+    expect(
+      getServerErrorReason(
+        new ConvexError({
+          code: "BAD_REQUEST",
+          reason: "malformed",
+          message: "Not a key",
+        }),
+      ),
+    ).toBe("malformed");
+    expect(
+      getServerErrorReason(new ConvexError({ code: "ALREADY_MEMBER" })),
+    ).toBeNull();
+    expect(getServerErrorReason(new Error("reason"))).toBeNull();
+  });
+
+  it("names an invalid username when an invitation is a bad request", () => {
+    const error = new ConvexError({
+      code: "BAD_REQUEST",
+      message: "Invalid GitHub username",
+    });
+    expect(getInviteErrorMessage(error, t)).toBe(
+      en.team.inviteModal.invalidUsername,
+    );
+    expect(
+      getInviteErrorMessage(new ConvexError({ code: "USER_NOT_FOUND" }), t),
+    ).toBe(en.team.inviteModal.userNotFound);
+    expect(getInviteErrorMessage(new Error("Server Error"), t)).toBe(
+      en.team.inviteModal.inviteFailed,
     );
   });
 

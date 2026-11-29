@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "../../convex/_generated/api";
 import { Id } from "../../convex/_generated/dataModel";
 import { cn } from "../utils/cn";
-import { getErrorMessage, getServerErrorCode } from "../utils/errorMessages";
+import { getInviteErrorMessage } from "../utils/errorMessages";
 import { showToast } from "../utils/signals/toast";
 import { Modal } from "./uis/Modal";
 
@@ -26,26 +26,6 @@ export function InviteMemberModal({
 
   const createInvitation = useAction(api.invitations.action.create);
 
-  const getInviteErrorMessage = (error: unknown): string => {
-    switch (getServerErrorCode(error)) {
-      case "PRO_REQUIRED":
-        return t("team.proRequired");
-      case "USER_NOT_FOUND":
-        return t("team.inviteModal.userNotFound");
-      case "ALREADY_MEMBER":
-        return t("team.inviteModal.alreadyMember");
-      case "INVITATION_ALREADY_PENDING":
-        return t("team.inviteModal.alreadyInvited");
-      case "FORBIDDEN":
-        return t("team.ownerOnly");
-      case "REPOSITORY_UNAVAILABLE":
-      case "INSTALLATION_NOT_READY":
-        return t("team.inviteModal.repositoryUnavailable");
-      default:
-        return getErrorMessage(error, t, "team.inviteModal.inviteFailed");
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -66,7 +46,7 @@ export function InviteMemberModal({
       setGithubUsername("");
       onClose();
     } catch (err) {
-      setError(getInviteErrorMessage(err));
+      setError(getInviteErrorMessage(err, t));
     } finally {
       setIsSubmitting(false);
     }
