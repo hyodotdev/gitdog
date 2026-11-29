@@ -10,10 +10,11 @@ crons.interval(
   internal.repoIndexing.internalAction.cleanupOldFileCache,
 );
 
-// Recover active generations whose indexing heartbeat became stale.
+// Recover active generations whose indexing heartbeat became stale. Each
+// generation also arms its own watchdog, so this scan is only a backstop.
 crons.interval(
   "recover-stale-repository-indexes",
-  { minutes: 5 },
+  { minutes: 15 },
   internal.repoIndexing.internalAction.recoverStaleRepositoryIndexes,
   {},
 );
@@ -54,9 +55,11 @@ crons.interval(
   {},
 );
 
+// Disconnect cleanup continues itself through scheduled mutations; this scan
+// only restarts a chain that stopped.
 crons.interval(
   "recover-stalled-disconnect-cleanups",
-  { minutes: 5 },
+  { minutes: 15 },
   internal.repositories.mutation.recoverStalledDisconnectCleanups,
   {},
 );

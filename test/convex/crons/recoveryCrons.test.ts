@@ -18,4 +18,17 @@ describe("recovery crons", () => {
       );
     }
   });
+
+  // Both only restart work that normally continues on its own schedule.
+  it("runs the backstop scans every 15 minutes", () => {
+    for (const name of [
+      "recover-stale-repository-indexes",
+      "recover-stalled-disconnect-cleanups",
+    ]) {
+      expect(crons.crons[name]?.schedule, name).toEqual({
+        type: "interval",
+        minutes: 15,
+      });
+    }
+  });
 });
