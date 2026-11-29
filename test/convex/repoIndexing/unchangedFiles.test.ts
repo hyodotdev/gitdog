@@ -7,6 +7,7 @@ import schema from "../../../convex/schema";
 import { RAG_CHUNKER_VERSION } from "../../../convex/ragV2/chunkPaths";
 import {
   FILE_MAP_RANGE_SCAN_LIMIT,
+  OLD_INDEXING_LOG_CLEANUP_BATCH_SIZE,
   REFERENCED_BLOB_RECHECK_MS,
   REMOVED_FILE_MAP_VERSION,
 } from "../../../convex/repoIndexing/mutation";
@@ -597,6 +598,68 @@ describe("unchanged file reuse", () => {
         if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
       }
     });
+  });
+
+  it("deletes the logs of earlier generations when a generation completes", async () => {
+    const t = convexTest(schema, modules);
+    const { repositoryId } = await insertIndexingRepository(t);
+    const earlierLogs = OLD_INDEXING_LOG_CLEANUP_BATCH_SIZE + 5;
+    await t.run(async (ctx) => {
+      const insertLog = (indexVersion: number, message: string) =>
+        ctx.db.insert("repoIndexingLogs", {
+          repositoryId,
+          indexVersion,
+          level: "info",
+          message,
+          createdAt: Date.now(),
+        });
+      for (let index = 0; index < earlierLogs; index++) {
+        await insertLog(index % 4, `earlier ${index}`);
+      }
+      await insertLog(4, "current");
+    });
+    const readLogs = () =>
+      t.run((ctx) =>
+        ctx.db
+          .query("repoIndexingLogs")
+          .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
+          .collect(),
+      );
+
+    await t.mutation(internal.repoIndexing.mutation.continueFileMapCleanup, {
+      repositoryId,
+      expectedIndexVersion: 4,
+      totalFiles: 0,
+    });
+    const afterCompletion = await readLogs();
+    expect(afterCompletion.filter((log) => log.indexVersion < 4)).toHaveLength(
+      5,
+    );
+    expect(
+      afterCompletion
+        .filter((log) => log.indexVersion === 4)
+        .map((log) => log.message),
+    ).toEqual([
+      "current",
+      "Cleanup completed; repository indexing finished with 0 files",
+    ]);
+    const continuation = await t.run(async (ctx) =>
+      (await ctx.db.system.query("_scheduled_functions").collect()).find(
+        (job) => job.name === "repoIndexing/mutation:cleanupOldIndexingLogs",
+      ),
+    );
+    expect(continuation?.args).toEqual([
+      { repositoryId, beforeIndexVersion: 4 },
+    ]);
+
+    expect(
+      await t.mutation(internal.repoIndexing.mutation.cleanupOldIndexingLogs, {
+        repositoryId,
+        beforeIndexVersion: 4,
+      }),
+    ).toBe(5);
+    expect((await readLogs()).map((log) => log.indexVersion)).toEqual([4, 4]);
+    await cancelScheduledFunctions(t);
   });
 
   it("marks an owner-requested sync as a full chunk rebuild", async () => {

@@ -2195,6 +2195,10 @@ export const continueFileMapCleanup = internalMutation({
     }
 
     await scheduleRepositoryTreeSnapshotCleanup(ctx, repo.indexTreeSnapshotId);
+    await deleteOldIndexingLogs(ctx, {
+      repositoryId: args.repositoryId,
+      beforeIndexVersion: args.expectedIndexVersion,
+    });
     await ctx.db.patch(args.repositoryId, {
       ...liveChunks,
       indexStatus: "completed",
@@ -2668,6 +2672,47 @@ export const startQueuedIncrementalIndex = internalMutation({
 
     return { scheduled: true as const, newVersion };
   },
+});
+
+export const OLD_INDEXING_LOG_CLEANUP_BATCH_SIZE = 200;
+
+/**
+ * Delete one bounded batch of the logs of earlier generations, which no
+ * screen shows, and schedule the next batch while more remain.
+ */
+async function deleteOldIndexingLogs(
+  ctx: MutationCtx,
+  args: { repositoryId: Id<"repositories">; beforeIndexVersion: number },
+): Promise<number> {
+  const logs = await ctx.db
+    .query("repoIndexingLogs")
+    .withIndex("by_repository_and_version", (q) =>
+      q
+        .eq("repositoryId", args.repositoryId)
+        .lt("indexVersion", args.beforeIndexVersion),
+    )
+    .take(OLD_INDEXING_LOG_CLEANUP_BATCH_SIZE);
+  for (const log of logs) {
+    await ctx.db.delete(log._id);
+  }
+  if (logs.length === OLD_INDEXING_LOG_CLEANUP_BATCH_SIZE) {
+    await ctx.scheduler.runAfter(
+      0,
+      internal.repoIndexing.mutation.cleanupOldIndexingLogs,
+      args,
+    );
+  }
+  return logs.length;
+}
+
+/** Continue deleting the logs of earlier generations after one completes. */
+export const cleanupOldIndexingLogs = internalMutation({
+  args: {
+    repositoryId: v.id("repositories"),
+    beforeIndexVersion: v.number(),
+  },
+  returns: v.number(),
+  handler: deleteOldIndexingLogs,
 });
 
 /**
