@@ -5,6 +5,7 @@ import { readRepositoryAiAccessSnapshot } from "../repositories/aiReadiness";
 import {
   getIncrementalIndexEligibility,
   hasIncrementalIndexWorkInProgress,
+  usesRepositoryIndex,
 } from "./readiness";
 
 interface RepositoryFilePageItem {
@@ -512,7 +513,12 @@ export const getPeriodicSyncPage = internalQuery({
       .paginate({ cursor: args.cursor ?? null, numItems: 10 });
     return {
       repositories: result.page
-        .filter((repo) => getIncrementalIndexEligibility(repo).allowed)
+        .filter(
+          (repo) =>
+            // Checked here so an unused index costs no GitHub request either.
+            usesRepositoryIndex(repo.settings) &&
+            getIncrementalIndexEligibility(repo).allowed,
+        )
         .map((repo) => ({
           _id: repo._id,
           githubRepo: repo.githubRepo,

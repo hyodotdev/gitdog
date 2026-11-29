@@ -762,6 +762,9 @@ const applicationTables = {
     // rewrite only changed paths.
     ragLiveChunks: v.optional(v.number()),
     indexSyncPending: v.boolean(), // Coalesce pushes received during file/RAG indexing
+    // A push was not indexed because no assistant used the index. Turning an
+    // assistant on brings the index up to date; the next generation clears it.
+    indexSyncDeferred: v.optional(v.boolean()),
 
     // Repository disconnect is a durable bounded cleanup workflow. The row is
     // retained until every phase has completed so a lost scheduled mutation can

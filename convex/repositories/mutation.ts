@@ -12,6 +12,7 @@ import {
   armIndexWatchdog,
   cancelIndexWatchdog,
 } from "../repoIndexing/watchdog";
+import { indexDeferredPushes } from "../repoIndexing/readiness";
 import { scheduleRepositoryTreeSnapshotCleanup } from "../repoIndexing/treeSnapshot";
 import {
   getExactGitHubInstallation,
@@ -405,6 +406,7 @@ export const updateSettings = mutation({
     });
     if (repo.isActive && turnsReviewsOn(repo.settings, settings))
       await reviewOpenPullRequests(ctx, repo);
+    await indexDeferredPushes(ctx, repo, settings);
 
     return args.repositoryId;
   },

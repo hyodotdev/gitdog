@@ -301,6 +301,7 @@ export const triggerIncrementalIndex = internalAction({
         githubRepositoryId: args.githubRepositoryId,
         queueIfBusy: true,
         source: args.source,
+        onlyIfIndexUsed: true,
       },
     );
 

@@ -13,6 +13,7 @@ import {
   getIncrementalIndexEligibility,
   hasIncrementalIndexWorkInProgress,
   INDEXING_STALE_THRESHOLD_MS,
+  usesRepositoryIndex,
 } from "./readiness";
 import { armIndexWatchdog, cancelIndexWatchdog } from "./watchdog";
 import {
@@ -219,6 +220,8 @@ export const updateIndexingStatus = internalMutation({
     };
 
     if (args.status === "indexing") {
+      // The tree is read after this point, so it covers every deferred push.
+      updates.indexSyncDeferred = undefined;
       updates.indexRateLimitRetryToken = undefined;
       updates.indexRateLimitRetryAt = undefined;
       updates.indexIdentityVerifiedVersion = undefined;
@@ -2254,6 +2257,8 @@ export const prepareIncrementalIndex = internalMutation({
     ),
     // Owner-requested sync: rebuild every path's chunks.
     fullRebuild: v.optional(v.boolean()),
+    // Push and periodic syncs: wait until an assistant uses the index.
+    onlyIfIndexUsed: v.optional(v.boolean()),
   },
   handler: async (
     ctx,
@@ -2349,6 +2354,25 @@ export const prepareIncrementalIndex = internalMutation({
       return {
         success: false,
         error: "repository already indexes this commit",
+        queued: false,
+      };
+    }
+
+    if (args.onlyIfIndexUsed === true && !usesRepositoryIndex(repo.settings)) {
+      if (repo.indexSyncDeferred !== true) {
+        await ctx.db.patch(repo._id, { indexSyncDeferred: true });
+        await ctx.db.insert("repoIndexingLogs", {
+          repositoryId: repo._id,
+          indexVersion: repo.indexVersion,
+          level: "info",
+          message:
+            "New commits are not indexed while the issue and discussion assistants are off",
+          createdAt: Date.now(),
+        });
+      }
+      return {
+        success: false,
+        error: "no assistant uses the repository index",
         queued: false,
       };
     }
