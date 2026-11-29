@@ -8,8 +8,10 @@ import schema from "../../../convex/schema";
 import { asUser } from "../../helpers/auth";
 import {
   DAY_MS,
+  insertChatReservation,
   insertLemonProSubscription,
   insertSubscription,
+  insertTicketScope,
   postWebhook,
   PRO_VARIANT_ID,
   stubBillingEnvironment,
@@ -56,6 +58,19 @@ async function subscriptionRows(
   );
 }
 
+async function refusal(t: ReturnType<typeof convexTest>, userId: Id<"users">) {
+  const as = await asUser(t, userId);
+  try {
+    await as.action(api.subscriptions.action.createCheckoutUrl, {
+      plan: "pro",
+    });
+  } catch (error) {
+    if (error instanceof ConvexError) return error.data;
+    throw error;
+  }
+  return null;
+}
+
 describe("a new Pro subscription next to an older Pro row", () => {
   it("is applied when an admin-reactivated row is past its period", async () => {
     const t = convexTest(schema, modules);
@@ -82,6 +97,46 @@ describe("a new Pro subscription next to an older Pro row", () => {
     expect(
       rows.find((row) => row.lemonSqueezySubscriptionId === "5501"),
     ).toMatchObject({ plan: "pro", status: "active" });
+  });
+
+  it("is retried while usage from the ended period is still finalizing", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+    const now = Date.now();
+    const periodStart = now - 31 * DAY_MS;
+    const periodEnd = now - DAY_MS;
+    const legacyId = await insertLemonProSubscription(t, userId, {
+      lemonSqueezySubscriptionId: "5500",
+      status: "expired",
+      periodStart,
+      periodEnd,
+    });
+    // A review call from the end of the old period is still in flight.
+    await insertChatReservation(
+      t,
+      await insertTicketScope(t, userId),
+      "late-review",
+      {
+        status: "ambiguous",
+        createdAt: periodEnd - DAY_MS,
+        subscriptionId: legacyId,
+        entitlementPlan: "pro",
+        quotaPeriodStart: periodStart,
+        quotaPeriodEnd: periodEnd,
+      },
+    );
+
+    const response = await postWebhook(t, subscriptionCreated(userId));
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    await expect(
+      t.run(async (ctx) =>
+        ctx.db.query("paymentSettlementManualReviews").collect(),
+      ),
+    ).resolves.toEqual([]);
+    await expect(refusal(t, userId)).resolves.toMatchObject({
+      code: "checkout_refused",
+      reason: "settlement_pending",
+    });
   });
 
   it("is acknowledged and kept for review while the older one is still paid", async () => {
@@ -129,22 +184,6 @@ describe("a new Pro subscription next to an older Pro row", () => {
 });
 
 describe("Pro checkout guard", () => {
-  async function refusal(
-    t: ReturnType<typeof convexTest>,
-    userId: Id<"users">,
-  ) {
-    const as = await asUser(t, userId);
-    try {
-      await as.action(api.subscriptions.action.createCheckoutUrl, {
-        plan: "pro",
-      });
-    } catch (error) {
-      if (error instanceof ConvexError) return error.data;
-      throw error;
-    }
-    return null;
-  }
-
   it("refuses a caller whose cancelled subscription is still in its period", async () => {
     const t = convexTest(schema, modules);
     const userId = await t.run(async (ctx) => ctx.db.insert("users", {}));

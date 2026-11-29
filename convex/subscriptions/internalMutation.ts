@@ -360,11 +360,10 @@ async function enforceTrustedSubscriptionReplacementPolicy(
     if (settlement.status === "manual_review") {
       return { subscriptionId: row._id, outcome: "manual_review" };
     }
+    // Usage from the ended period is still finalizing. Throwing fails the
+    // webhook, so Lemon Squeezy retries once it has settled.
     if (settlement.status !== "settled") {
-      return {
-        outcome: "rejected",
-        reason: "Ended Pro subscription quota is not settled",
-      };
+      throw new Error("Ended Pro subscription quota is not settled");
     }
     await ctx.db.patch(row._id, {
       status: "expired",

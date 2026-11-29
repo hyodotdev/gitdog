@@ -1,5 +1,5 @@
 import { internalQuery, type QueryCtx } from "../_generated/server";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { v } from "convex/values";
 import { isDevelopmentSiteUrl } from "../_utils/environment";
 import {
@@ -197,9 +197,45 @@ export const getProCheckoutRefusal = internalQuery({
           "Your Pro subscription has a failed payment. Update your payment method in Lemon Squeezy instead of subscribing again.",
       };
     }
+    if (await hasOpenEndedProUsage(ctx, rows, now)) {
+      return {
+        reason: "settlement_pending" as const,
+        message:
+          "Usage from your ended Pro subscription is still being settled. Try subscribing again later.",
+      };
+    }
     return null;
   },
 });
+
+/**
+ * Whether usage from an ended Pro period is still in flight. A new
+ * subscription cannot be applied until that period settles.
+ */
+async function hasOpenEndedProUsage(
+  ctx: QueryCtx,
+  rows: Doc<"subscriptions">[],
+  now: number,
+): Promise<boolean> {
+  for (const row of rows) {
+    if (
+      row.plan !== "pro" ||
+      row.proEntitlementProvenance === undefined ||
+      row.periodEnd > now
+    )
+      continue;
+    for (const status of ["pending", "ambiguous"] as const) {
+      const open = await ctx.db
+        .query("chatUsageReservations")
+        .withIndex("by_subscription_status_and_period_start", (q) =>
+          q.eq("subscriptionId", row._id).eq("status", status),
+        )
+        .first();
+      if (open) return true;
+    }
+  }
+  return false;
+}
 
 /** Whether a webhook's bound user id names an existing account. */
 export const paymentUserExists = internalQuery({
