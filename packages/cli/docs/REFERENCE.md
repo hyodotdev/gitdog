@@ -408,7 +408,8 @@ pull requests from the last 30 days their first review. The `reviews` commands m
 `@gitdogai review` (commits since the last review), `@gitdogai full review`
 and `@gitdogai resolve` (resolves Gitdog's threads); the CLI prints the result
 instead of replying on GitHub. On GitHub, commands go in the pull request
-conversation, not in replies inside a review thread. `@gitdogbot` (the app's
+conversation, not in replies inside a review thread, and only collaborators can
+comment `full review` or `resolve`. `@gitdogbot` (the app's
 former name), `@gitdogdev` and the `@gitdog` shorthand also work. `reviews request` asks
 before spending tokens (skip with `--yes`) and prints the queued review's action
 id. `reviews recheck` reruns a failed review on the latest commit without
@@ -420,7 +421,8 @@ commit. GitHub commit suggestions can be applied individually or as a batch by a
 or reviewers with write access. Disable them with
 `config set pullRequestSuggestionsEnabled false`. A review with no findings in
 fully reviewed changes posts at once and approves the reviewed commit when
-no review thread from anyone is open, no reviewer has requested changes and
+the pull request's author is the repository owner, an organization member or a
+collaborator, no review thread from anyone is open, no reviewer has requested changes and
 nothing from the discussion is left unaddressed (large pull requests reviewed
 in batches do not read the discussion); a later
 push, including updating the branch, withdraws the approval while pull

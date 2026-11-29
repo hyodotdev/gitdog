@@ -334,6 +334,26 @@ describe("review commands", () => {
       await drainScheduledFunctions(f.t);
       expect(r.posted()).toContain("Only repository collaborators");
     });
+    it("resolves threads for a collaborator but refuses a fork author", async () => {
+      const f = await fixture();
+      const r = await replies(f);
+      const resolve = vi
+        .spyOn(pullRequestGitHub, "resolveOwnThreads")
+        .mockResolvedValue({ open: 2, resolved: 2 });
+      await deliver(
+        f,
+        { body: "@gitdogbot resolve", author_association: "CONTRIBUTOR" },
+        1,
+      );
+      await drainScheduledFunctions(f.t);
+      expect(resolve).not.toHaveBeenCalled();
+      expect(r.posted()).toContain("**Review threads not resolved**");
+      expect(r.posted()).toContain("Only repository collaborators");
+      await deliver(f, { id: 501, body: "@gitdogbot resolve" });
+      await drainScheduledFunctions(f.t);
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(r.posted()).toContain("**Resolved 2 Gitdog review threads.**");
+    });
     it("answers an unknown command with the list of commands", async () => {
       const f = await fixture();
       expect(await deliver(f, { body: "@gitdogbot summarize" })).toMatchObject([
@@ -1700,7 +1720,8 @@ async function publicationFixture(
     repo: "repo",
     token: "fixture-token",
   });
-  const live = vi.spyOn(github, "getPullRequest").mockResolvedValue({
+  // The owner's own pull request, which a clean review may approve.
+  const pullRequest = {
     id: 1,
     number: 12,
     state: "open",
@@ -1711,7 +1732,11 @@ async function publicationFixture(
     head: { sha: source.headSha },
     base: { sha: source.baseSha, repo: { id: 123 } },
     changed_files: 1,
-  });
+    author_association: "OWNER",
+  };
+  const live = vi
+    .spyOn(github, "getPullRequest")
+    .mockResolvedValue(pullRequest);
   vi.spyOn(github, "snapshot").mockResolvedValue({
     headSha: source.headSha,
     baseSha: source.baseSha,
@@ -1738,7 +1763,7 @@ async function publicationFixture(
       html_url: "https://github.com/owner/repo/pull/12#pullrequestreview-77",
     }),
   );
-  return { ...f, actionId, live, fetch };
+  return { ...f, actionId, live, fetch, pullRequest };
 }
 afterEach(() => vi.restoreAllMocks());
 it("publishes one COMMENT review with native suggestions against the exact head", async () => {
@@ -1952,16 +1977,8 @@ describe("approval", () => {
         : answer(url, ...rest),
     );
     f.live.mockResolvedValue({
-      id: 1,
-      number: 12,
-      state: "open",
-      draft: false,
-      title: source.title,
-      body: source.body,
-      user: { login: "author" },
+      ...f.pullRequest,
       head: { sha: "d".repeat(40) },
-      base: { sha: source.baseSha, repo: { id: 123 } },
-      changed_files: 1,
     });
     await f.t.action(internal.pullRequests.internalAction.publish, {
       actionId: f.actionId,
@@ -1972,6 +1989,121 @@ describe("approval", () => {
       commit_id: source.headSha,
     });
   });
+  it.each(["OWNER", "MEMBER", "COLLABORATOR"])(
+    "approves a clean review of a pull request by a repository %s",
+    async (author_association) => {
+      const f = await publicationFixture(true, 0);
+      await github([]);
+      f.live.mockResolvedValue({ ...f.pullRequest, author_association });
+      await f.t.action(internal.pullRequests.internalAction.publish, {
+        actionId: f.actionId,
+        manual: false,
+      });
+      expect(JSON.parse(f.fetch.mock.calls[0][1]!.body as string).event).toBe(
+        "APPROVE",
+      );
+    },
+  );
+  it.each(["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE", ""])(
+    "only comments on a clean review of a pull request by an author GitHub calls %j",
+    async (author_association) => {
+      const f = await publicationFixture(true, 0);
+      const calls = await github([]);
+      f.live.mockResolvedValue({ ...f.pullRequest, author_association });
+      expect(
+        await f.t.action(internal.pullRequests.internalAction.publish, {
+          actionId: f.actionId,
+          manual: false,
+        }),
+      ).toEqual({ success: true });
+      const request = JSON.parse(f.fetch.mock.calls[0][1]!.body as string);
+      expect(request.event).toBe("COMMENT");
+      expect(request.body).toContain("**No issues found**");
+      expect(request.body).toContain("Not a merge approval");
+      expect(request.body).not.toContain("Approved");
+      // No approval is tracked, and the thread read it would need is skipped.
+      expect(
+        (await f.t.run((ctx) => ctx.db.query("tickets").first()))
+          ?.pullRequestApprovedSha,
+      ).toBeUndefined();
+      expect(calls.mock.calls.some(([url]) => url.endsWith("/graphql"))).toBe(
+        false,
+      );
+    },
+  );
+  it("does not approve when the author stops being trusted before the post", async () => {
+    const f = await publicationFixture(true, 0);
+    await github([]);
+    f.live
+      .mockResolvedValueOnce(f.pullRequest)
+      .mockResolvedValue({ ...f.pullRequest, author_association: "NONE" });
+    await f.t.action(internal.pullRequests.internalAction.publish, {
+      actionId: f.actionId,
+      manual: false,
+    });
+    expect(JSON.parse(f.fetch.mock.calls[0][1]!.body as string).event).toBe(
+      "COMMENT",
+    );
+  });
+  // The first review posted findings as threads; they were resolved and an
+  // unrelated line was pushed. Only a trusted author's follow-up approves.
+  it.each([
+    ["CONTRIBUTOR", "COMMENT"],
+    ["COLLABORATOR", "APPROVE"],
+  ])(
+    "posts a clean follow-up after resolved findings for a %s author as %s",
+    async (author_association, event) => {
+      const f = await publicationFixture();
+      await f.t.run((ctx) =>
+        ctx.db.patch(f.actionId, {
+          status: "completed",
+          executionResult: { published: true, inlineFindings: true },
+          proposedChanges: {
+            source,
+            mergeBaseSha: source.baseSha,
+            findings,
+            changedFiles: 1,
+            uncoveredFiles: 0,
+            coverageComplete: true,
+            excludedPaths: [],
+          },
+        }),
+      );
+      const next = { ...source, headSha: "e".repeat(40) };
+      const actionId = (await f.request(next))!;
+      await f.t.mutation(internal.pullRequests.internalMutation.propose, {
+        actionId,
+        source: next,
+        findings: [],
+        excludedPaths: [],
+        filesRead: ["head:README.md"],
+        coverage: { changedFiles: 1, uncoveredFiles: 0, since: source.headSha },
+      });
+      await github([{ isResolved: true }]);
+      f.live.mockResolvedValue({
+        ...f.pullRequest,
+        head: { sha: next.headSha },
+        author_association,
+      });
+      f.fetch.mockClear();
+      f.fetch.mockResolvedValue(
+        Response.json({
+          id: 78,
+          commit_id: next.headSha,
+          body: `<!-- gitdog-pr-review:${actionId} -->`,
+          html_url:
+            "https://github.com/owner/repo/pull/12#pullrequestreview-78",
+        }),
+      );
+      await f.t.action(internal.pullRequests.internalAction.publish, {
+        actionId,
+        manual: false,
+      });
+      expect(JSON.parse(f.fetch.mock.calls[0][1]!.body as string).event).toBe(
+        event,
+      );
+    },
+  );
   it("posts a comment when GitHub refuses the approval", async () => {
     const f = await publicationFixture(true, 0);
     await github([]);
@@ -2319,6 +2451,21 @@ describe("approval", () => {
   it("posts nothing for a no-change follow-up that cannot approve", async () => {
     const f = await noChangeFollowUp();
     await github([{ isResolved: false }]);
+    f.fetch.mockClear();
+    expect(await f.publish()).toEqual({ success: true });
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect(
+      (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.executionResult,
+    ).toEqual({ published: false, reason: "no_new_changes" });
+  });
+  it("posts nothing for a no-change follow-up of an untrusted author", async () => {
+    const f = await noChangeFollowUp();
+    await github([]);
+    f.live.mockResolvedValue({
+      ...f.pullRequest,
+      head: { sha: f.next.headSha },
+      author_association: "CONTRIBUTOR",
+    });
     f.fetch.mockClear();
     expect(await f.publish()).toEqual({ success: true });
     expect(f.fetch).not.toHaveBeenCalled();

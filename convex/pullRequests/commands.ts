@@ -27,21 +27,43 @@ export const COMMANDS_PER_DAY = 40;
 export const COMMAND_PAUSE_MS = 24 * 60 * 60_000;
 
 // GitHub's association for repository owners, organization members and
-// collaborators; others cannot spend the owner's tokens on full reviews.
+// collaborators. Anyone else may be a stranger working from a fork.
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+export function isTrustedAssociation(association: unknown): boolean {
+  return (
+    typeof association === "string" && TRUSTED_ASSOCIATIONS.has(association)
+  );
+}
+
+export type CommandAccess = "collaborator" | "author";
 
 /**
  * Who may run commands: collaborators run all of them; the pull request
- * author, who may be a fork contributor, cannot ask for a full review.
+ * author, who may be a fork contributor, only those `canRunCommand` allows.
  */
 export function commandAccess(
   association: unknown,
   commenterId: number,
   authorId: number | undefined,
-): "collaborator" | "author" | null {
-  if (typeof association === "string" && TRUSTED_ASSOCIATIONS.has(association))
-    return "collaborator";
+): CommandAccess | null {
+  if (isTrustedAssociation(association)) return "collaborator";
   return commenterId === authorId ? "author" : null;
+}
+
+/**
+ * A full review spends the owner's tokens, and resolving Gitdog's threads
+ * clears the way for an approval, so neither is left to an author the
+ * repository does not trust.
+ */
+export function canRunCommand(
+  command: ReviewCommand,
+  access: CommandAccess,
+): boolean {
+  return (
+    access === "collaborator" ||
+    (command !== "full_review" && command !== "resolve")
+  );
 }
 
 /**
@@ -111,7 +133,7 @@ export function helpText(slug: string): string {
     `- \`${mention} full review\`: review the whole pull request again`,
     `- \`${mention} resolve\`: resolve every Gitdog review thread`,
     `- \`${mention} help\`: show this list`,
-    "Collaborators can run every command; the pull request author can run all but a full review.",
+    "Collaborators can run every command; the pull request author can run `review` and `help`.",
     ...(others.length
       ? [
           `${others.slice(0, -1).join(", ")}${others.length > 1 ? " and " : ""}${others.at(-1)} work too.`,

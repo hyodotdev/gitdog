@@ -1411,13 +1411,15 @@ export const recordCommand = internalMutation({
       outcome: pause ? "paused" : "accepted",
       createdAt: now,
     });
+    const refused =
+      args.command === "resolve" ? "resolve_not_allowed" : "not_allowed";
     await ctx.scheduler.runAfter(
       0,
       internal.pullRequests.internalAction.runCommand,
       {
         repositoryId: args.repositoryId,
         number: args.githubNumber,
-        command: pause ? "pause_now" : allowed ? args.command : "not_allowed",
+        command: pause ? "pause_now" : allowed ? args.command : refused,
         login,
       },
     );

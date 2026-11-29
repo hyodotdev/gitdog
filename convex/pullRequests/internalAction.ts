@@ -78,6 +78,7 @@ import {
   COMMAND_PAUSE_MS,
   helpText,
   isCancelledReview,
+  isTrustedAssociation,
   reviewStatusBody,
 } from "./commands";
 import { getConfiguredGitHubAppSlug } from "../github/botIdentity";
@@ -1055,6 +1056,17 @@ async function dismissApprovals(
     });
   return kept;
 }
+/**
+ * Whether the repository trusts the pull request's author. A stranger writes
+ * the title, description, diff and comments a review reads, and can ask for
+ * reviews, so a clean review of their pull request never approves it.
+ */
+function hasTrustedAuthor(pr: PullRequest): boolean {
+  // GitHub sends the association with the pull request itself.
+  return isTrustedAssociation(
+    (pr as PullRequest & { author_association?: unknown }).author_association,
+  );
+}
 export const publish = internalAction({
   args: { actionId: v.id("ticketActions"), manual: v.boolean() },
   handler: async (
@@ -1208,8 +1220,10 @@ export const publish = internalAction({
       // Read before claiming, so a slow read never delays a claimed post.
       // A failed read is no reason to fail a review that is ready.
       // Another reviewer's open thread or standing request for changes also
-      // keeps a clean review from approving.
+      // keeps a clean review from approving. A review that cannot approve
+      // anyway skips the read.
       const threadsOpen =
+        hasTrustedAuthor(live) &&
         findings.length === 0 &&
         openRequests.length === 0 &&
         canApproveReview(0, proposal.coverageComplete)
@@ -1306,10 +1320,11 @@ export const publish = internalAction({
                       : undefined,
                 }
               : undefined;
-          // Approve only fully covered changes with no finding left open,
-          // including one an earlier Gitdog review raised, and only while
-          // the reviewed commit is still the PR head.
+          // Approve only a trusted author's fully covered changes with no
+          // finding left open, including one an earlier Gitdog review
+          // raised, and only while the reviewed commit is still the PR head.
           let approve =
+            hasTrustedAuthor(latest) &&
             canApproveReview(findingCount, proposal.coverageComplete) &&
             !threadsOpen &&
             // A reviewer's request the change does not make yet is open too.
@@ -1685,7 +1700,9 @@ export const runCommand = internalAction({
       v.literal("resolve"),
       v.literal("help"),
       v.literal("pause_now"),
+      // A refused full review, and a refused resolve.
       v.literal("not_allowed"),
+      v.literal("resolve_not_allowed"),
     ),
     login: v.string(),
   },
@@ -1710,6 +1727,12 @@ export const runCommand = internalAction({
           access,
           args.number,
           commandReply({ command: "full_review", status: "not_allowed" }, slug),
+        );
+      case "resolve_not_allowed":
+        return reply(
+          access,
+          args.number,
+          "**Review threads not resolved**\n\nOnly repository collaborators can ask Gitdog to resolve its review threads.",
         );
       default: {
         const result = await runPullRequestCommand(

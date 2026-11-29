@@ -102,9 +102,12 @@ still keep it from approving.
 
 A pull request review with no findings and nothing left open needs no approval.
 It posts at once and
-approves the reviewed commit when every changed file was reviewed, no review
-thread from anyone is open, no reviewer has requested changes, and nothing from
-the discussion is left unaddressed. A later push, including updating the
+approves the reviewed commit when the pull request's author is the repository
+owner, an organization member or a collaborator, every changed file was
+reviewed, no review thread from anyone is open, no reviewer has requested
+changes, and nothing from the discussion is left unaddressed. Anyone else's
+pull request, such as one from a fork, gets the same review as a comment,
+never an approval. A later push, including updating the
 branch, withdraws that approval until the new commits are reviewed.
 
 ## Pull request commands
@@ -126,7 +129,8 @@ After that, ask for more in a pull request comment or from the CLI:
   (`@coderabbitai review @gitdogai review`). Replies inside a review thread
   are not read.
 - **Who**: collaborators can run every command. The pull request author, who
-  may work from a fork, can run all but `full review`.
+  may work from a fork, can run `review` and `help`, but not `full review` or
+  `resolve`.
 - **Other names**: `@gitdogbot` (the app's former name), `@gitdogdev` and
   `@gitdog` work too, in commands and in issue or discussion mentions. `@gitdog`
   also notifies the GitHub user of that name, so `@gitdogai` is preferred.

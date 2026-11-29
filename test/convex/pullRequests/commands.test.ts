@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canRunCommand,
   commandAccess,
   helpText,
   parseReviewCommand,
@@ -73,9 +74,15 @@ describe("pull request commands", () => {
       expect(commandAccess(association, 1, 2)).toBe("collaborator");
     expect(commandAccess("CONTRIBUTOR", 1, 2)).toBeNull();
     expect(commandAccess("NONE", 1, 2)).toBeNull();
-    // A fork author runs commands, but not a full review.
+    // A fork author runs commands, but not a full review or a resolve.
     expect(commandAccess("NONE", 2, 2)).toBe("author");
     expect(commandAccess(undefined, 1, undefined)).toBeNull();
+    for (const command of ["review", "full_review", "resolve", "help"] as const)
+      expect(canRunCommand(command, "collaborator")).toBe(true);
+    expect(canRunCommand("review", "author")).toBe(true);
+    expect(canRunCommand("help", "author")).toBe(true);
+    expect(canRunCommand("full_review", "author")).toBe(false);
+    expect(canRunCommand("resolve", "author")).toBe(false);
   });
   it("lists every command with the app mention", () => {
     const help = helpText("gitdogai");
