@@ -18,7 +18,7 @@ Based on changed files, run these checks BEFORE committing:
 Always run the full CI-equivalent suite locally before pushing:
 
 ```sh
-bun run typecheck && bun run lint && bun run format:check && bun test && bun run build
+bun run typecheck && bun run lint && bun run format:check && bun run test && bun run build
 ```
 
 ## Project Conventions
@@ -26,7 +26,7 @@ bun run typecheck && bun run lint && bun run format:check && bun test && bun run
 When reviewing, check these project-specific rules:
 
 - **State management**: Use `@preact/signals-react` for global state, `useState` for local state
-- **UI**: No border-radius, black/white monochrome style
+- **UI**: No border-radius; black and white with the `#FF8C42` accent and status colors
 - **Icons**: Use `@icons-pack/react-simple-icons` for brand icons
 - **Loading states**: Always use `<LoadingIndicator />` component
 - **Convex queries**: Use `.withIndex()` instead of `.filter()`

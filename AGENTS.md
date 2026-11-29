@@ -31,7 +31,7 @@ Gitdog is an AI-powered GitHub assistant for repository automation. It is built 
 - Never add Claude, Codex, or other agent co-author trailers.
 - Preserve unrelated dirty worktree changes.
 - Inspect untracked files before deleting them; discard only files that are clearly unnecessary.
-- Use branch prefix `codex/` unless the user requests another prefix.
+- Name branches with a conventional prefix such as `feat/` or `fix/` unless the user requests another.
 
 ## Validation
 
@@ -53,7 +53,7 @@ Gitdog is an AI-powered GitHub assistant for repository automation. It is built 
 
 ## Frontend
 
-- Follow the existing sharp rectangular monochrome design system.
+- Follow the existing sharp rectangular design system: black and white with the `#FF8C42` accent and status colors.
 - Use `@preact/signals-react` for global state and React `useState` for local component state.
 - Put global signals in `src/utils/signals/`.
 - Call `useSignals()` in components that read signal values.

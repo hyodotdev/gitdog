@@ -1,6 +1,6 @@
 # Copilot Instructions for Gitdog Project
 
-**Objective**: Provide guidelines and best practices for building Gitdog, an AI-powered GitHub issue and discussion assistant, including Convex database patterns, React components, AI workflows, Lemon Squeezy payments, and internationalization.
+**Objective**: Provide guidelines and best practices for building Gitdog, an AI-powered GitHub pull request reviewer and issue and discussion assistant, including Convex database patterns, React components, AI workflows, Lemon Squeezy payments, and internationalization.
 
 **File Scope**: Applies to files matching the patterns: `**/*.ts`, `**/*.tsx`, `**/*.js`, `**/*.jsx`
 
@@ -166,7 +166,7 @@
 
 - Use Tailwind CSS classes for styling
 - Follow the existing design system:
-  - Use the existing black and white monochrome palette
+  - Use the existing black and white palette with the `#FF8C42` accent and status colors
   - Spacing: Use consistent spacing scale
   - Typography: Follow established font sizes
 - **No rounded corners**: All border-radius values are set to 0
