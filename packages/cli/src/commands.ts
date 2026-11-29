@@ -1829,6 +1829,8 @@ export function normalizeArgv(argv: string[]): string[] {
   const result = [...argv];
   const groups = new Set([
     "keys",
+    "provider-keys",
+    "ai-keys",
     "projects",
     "repos",
     "config",

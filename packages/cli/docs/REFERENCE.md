@@ -202,6 +202,15 @@ replacing local settings. No-op pushes do not write to the server.
 | `requireApproval`              | `requireApprovalForDiscussions`          | Boolean |
 | `issueResponseStyle`           | `discussionResponseStyle`                | String  |
 
+| Pull request settings            | Type    | Default when unset |
+| -------------------------------- | ------- | ------------------ |
+| `pullRequestReviewsEnabled`      | Boolean | `false`            |
+| `pullRequestSuggestionsEnabled`  | Boolean | `true`             |
+| `requireApprovalForPullRequests` | Boolean | `false`            |
+
+A setting added by a newer Gitdog server is left out of what an older CLI
+reads, so a pinned CLI keeps working; setting it needs a CLI that knows it.
+
 ## Feature inventory
 
 The implementation was compared with every public function in the Gitdog
@@ -231,7 +240,8 @@ are excluded. All authorization is enforced by the backend.
 | Complete public API      | `api list/describe/call`                                                                                   |
 
 `repos` is an alias for `projects`. Firebase-style colon commands work too:
-`projects:list`, `projects:create`, `config:push`, `tickets:pending`.
+`projects:list`, `projects:create`, `config:push`, `tickets:pending`,
+`provider-keys:list`.
 
 ```sh
 gitdog tickets pending --type issue
@@ -293,21 +303,22 @@ exit status. Commands requiring confirmation also need `--yes`. Browser login
 is interactive and rejects `--json`. `--help` and `--version` keep their standard
 text output.
 
-| Environment variable  | Purpose                                                                                                    |
-| --------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `GITDOG_API_KEY_FILE` | Project API key file; equivalent to `--key-file`                                                           |
-| `GITDOG_API_KEY`      | Raw project API key from a secret store; set `GITDOG_API_URL` too                                          |
-| `GITDOG_TOKEN`        | Supply an existing Gitdog/Convex bearer token for automation; it is never saved or automatically refreshed |
-| `GITDOG_CONFIG_DIR`   | Private credentials directory; defaults to `$XDG_CONFIG_HOME/gitdog` or `~/.config/gitdog`                 |
-| `GITDOG_API_URL`      | Explicit backend override; also available as `--api-url`                                                   |
-| `GITDOG_HTTP_URL`     | Project API key endpoint origin; defaults to the API URL with `.convex.cloud` replaced by `.convex.site`   |
-| `GITDOG_SITE_URL`     | Explicit website override; also available as `--site-url`                                                  |
-| `GITDOG_NO_BANNER=1`  | Hide the dog banner                                                                                        |
-| `NO_COLOR=1`          | Disable ANSI color                                                                                         |
+| Environment variable  | Purpose                                                                                                   |
+| --------------------- | --------------------------------------------------------------------------------------------------------- |
+| `GITDOG_API_KEY_FILE` | Project API key file; equivalent to `--key-file`                                                          |
+| `GITDOG_API_KEY`      | Raw project API key from a secret store; set `GITDOG_API_URL` too                                         |
+| `GITDOG_TOKEN`        | An existing Gitdog session token; it expires one hour after it was issued and is never saved or refreshed |
+| `GITDOG_CONFIG_DIR`   | Private credentials directory; defaults to `$XDG_CONFIG_HOME/gitdog` or `~/.config/gitdog`                |
+| `GITDOG_API_URL`      | Explicit backend override; also available as `--api-url`                                                  |
+| `GITDOG_HTTP_URL`     | Project API key endpoint origin; defaults to the API URL with `.convex.cloud` replaced by `.convex.site`  |
+| `GITDOG_SITE_URL`     | Explicit website override; also available as `--site-url`                                                 |
+| `GITDOG_NO_BANNER=1`  | Hide the dog banner                                                                                       |
+| `NO_COLOR=1`          | Disable ANSI color                                                                                        |
 
 `GITDOG_TOKEN` is a Gitdog session token, not a GitHub personal access token. Treat
-it as a secret and supply it through your CI secret store. This version does
-not issue long-lived service-account tokens. Browser sessions refresh
+it as a secret. It lasts one hour and the CLI never refreshes it, so an expired
+token is reported before any request; for CI and other long-running automation,
+use a project API key (`keys create`) instead. Browser sessions refresh
 automatically; rotation and logout are serialized with a credential lock.
 Sessions are bound to their API origin. Credential directories use mode `0700`
 and files use `0600` on POSIX systems; Windows uses the account's filesystem ACLs.
@@ -376,7 +387,9 @@ To prepare a package, run `npm pack`; the prepack hook builds `dist`.
 
 ## Release the CLI
 
-Update both versions in `package.json` and `src/ui.ts`, then merge to `main`.
+Update the version in `package.json` and `src/ui.ts`, and the pinned
+`gitdog@VERSION` and `terminal.svg?v=VERSION` in `README.md`, then merge to
+`main`.
 Publish a GitHub Release tagged `vVERSION`; the Release workflow validates and
 tests that commit, packs once, smoke-tests the archive on Node.js 22.14, then
 publishes the same archive through npm trusted publishing. Stable releases use

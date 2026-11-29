@@ -396,6 +396,15 @@ test("Firebase-style colon aliases only rewrite the command token", () => {
     normalizeArgv(["--config", "projects:list", "projects:list"]),
     ["--config", "projects:list", "projects", "list"],
   );
+  assert.deepEqual(normalizeArgv(["provider-keys:list"]), [
+    "provider-keys",
+    "list",
+  ]);
+  assert.deepEqual(normalizeArgv(["ai-keys:check", "openai"]), [
+    "ai-keys",
+    "check",
+    "openai",
+  ]);
   assert.deepEqual(
     normalizeArgv(["actions", "request-changes", "id", "api:call"]),
     ["actions", "request-changes", "id", "api:call"],
