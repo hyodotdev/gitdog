@@ -23,7 +23,7 @@ export function SoftwareApplicationJsonLd() {
     operatingSystem: "Web",
     url: SITE_URL,
     description:
-      "AI-powered assistant for GitHub repositories. Automates issue responses and discussion replies with intelligent codebase-aware answers.",
+      "AI GitHub App that reviews pull requests and answers issues and discussions from your codebase.",
     offers: [
       {
         "@type": "Offer",
@@ -49,6 +49,7 @@ export function SoftwareApplicationJsonLd() {
       },
     ],
     featureList: [
+      "Pull Request Reviews",
       "Issue Automation",
       "Discussion Assistant",
       "Repository-Grounded Answers",
@@ -56,32 +57,6 @@ export function SoftwareApplicationJsonLd() {
       "All Programming Languages",
     ],
     screenshot: `${SITE_URL}/og-image.png`,
-  };
-
-  return <JsonLd data={data} />;
-}
-
-interface FAQItem {
-  question: string;
-  answer: string;
-}
-
-interface FAQPageJsonLdProps {
-  faqs: FAQItem[];
-}
-
-export function FAQPageJsonLd({ faqs }: FAQPageJsonLdProps) {
-  const data = {
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    mainEntity: faqs.map((faq) => ({
-      "@type": "Question",
-      name: faq.question,
-      acceptedAnswer: {
-        "@type": "Answer",
-        text: faq.answer,
-      },
-    })),
   };
 
   return <JsonLd data={data} />;
@@ -117,7 +92,7 @@ export function PricingPageJsonLd() {
     "@type": "Product",
     name: "Gitdog",
     description:
-      "AI-powered assistant for GitHub repositories. Automates issue responses and discussion replies.",
+      "AI GitHub App that reviews pull requests and answers issues and discussions from your codebase.",
     brand: {
       "@type": "Brand",
       name: "Gitdog",

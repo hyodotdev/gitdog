@@ -631,6 +631,7 @@ export function RepositorySettingsPage() {
                   contentClassName="pb-2"
                 >
                   <p
+                    id="issue-response-style-description"
                     className={cn(
                       "text-sm text-gray-500 mb-3",
                       "dark:text-gray-400",
@@ -642,6 +643,10 @@ export function RepositorySettingsPage() {
                       "Customize how the AI responds to issues. This will be added to the system prompt."}
                   </p>
                   <textarea
+                    aria-label={t(
+                      "repositories.settings.issueAssistant.responseStyle.label",
+                    )}
+                    aria-describedby="issue-response-style-description"
                     value={currentSettings.issueResponseStyle ?? ""}
                     readOnly={!isOwner}
                     onChange={(e) =>
@@ -801,6 +806,7 @@ export function RepositorySettingsPage() {
                   contentClassName="pb-2"
                 >
                   <p
+                    id="discussion-response-style-description"
                     className={cn(
                       "text-sm text-gray-500 mb-3",
                       "dark:text-gray-400",
@@ -812,6 +818,10 @@ export function RepositorySettingsPage() {
                       "Customize how the AI responds to discussions. This will be added to the system prompt."}
                   </p>
                   <textarea
+                    aria-label={t(
+                      "repositories.settings.discussionAssistant.responseStyle.label",
+                    )}
+                    aria-describedby="discussion-response-style-description"
                     value={currentSettings.discussionResponseStyle ?? ""}
                     readOnly={!isOwner}
                     onChange={(e) =>
@@ -1020,7 +1030,9 @@ export function RepositorySettingsPage() {
                     {t("repositories.settings.logsModalTitle")}
                   </h2>
                   <button
+                    type="button"
                     onClick={() => setShowLogs(false)}
+                    aria-label={t("common.close")}
                     className={cn(
                       "text-gray-600 hover:text-black",
                       "dark:text-gray-400 dark:hover:text-white",

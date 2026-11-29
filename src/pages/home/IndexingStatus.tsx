@@ -35,7 +35,7 @@ export function IndexingStatus({
   repositoryId,
   repositoryName,
 }: IndexingStatusProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const logs = useQuery(api.repoIndexing.query.getIndexingLogs, {
     repositoryId,
@@ -254,7 +254,7 @@ export function IndexingStatus({
 
   const formatTimestamp = (timestamp: number) => {
     const date = new Date(timestamp);
-    return date.toLocaleTimeString("en-US", {
+    return date.toLocaleTimeString(i18n.resolvedLanguage ?? i18n.language, {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",

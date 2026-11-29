@@ -9,11 +9,8 @@ import { Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { cn } from "../../utils/cn";
-import {
-  PricingPageJsonLd,
-  FAQPageJsonLd,
-  BreadcrumbJsonLd,
-} from "../../components/JsonLd";
+import { showToast } from "../../utils/signals/toast";
+import { PricingPageJsonLd, BreadcrumbJsonLd } from "../../components/JsonLd";
 
 export function PricingPage() {
   const { t } = useTranslation();
@@ -71,7 +68,7 @@ export function PricingPage() {
       case "past_due":
         return t("pricing.checkoutRefused.pastDue");
       default:
-        return "Failed to start checkout. Please try again.";
+        return t("pricing.checkoutFailed");
     }
   };
 
@@ -86,7 +83,7 @@ export function PricingPage() {
       window.location.href = result.checkoutUrl;
     } catch (error) {
       console.error("Failed to create checkout URL:", error);
-      alert(checkoutErrorMessage(error));
+      showToast(checkoutErrorMessage(error), "error");
       setIsUpgrading(false);
     }
   };
@@ -104,7 +101,7 @@ export function PricingPage() {
       window.location.href = result.checkoutUrl;
     } catch (error) {
       console.error("Failed to create token pack checkout URL:", error);
-      alert("Failed to start checkout. Please try again.");
+      showToast(t("pricing.checkoutFailed"), "error");
       setIsPurchasing(false);
     }
   };
@@ -123,34 +120,6 @@ export function PricingPage() {
     return tokens.toString();
   };
 
-  const pricingFaqs = [
-    {
-      question: "What is Gitdog?",
-      answer:
-        "Gitdog is an AI-powered GitHub assistant that automatically responds to issues and discussions by understanding your codebase context.",
-    },
-    {
-      question: "How do I get started with Gitdog?",
-      answer:
-        "Sign in with your GitHub account at gitdog.dev, connect your repository, and start mentioning @gitdogai in your issues or discussions.",
-    },
-    {
-      question: "What is the difference between Free and Pro plans?",
-      answer:
-        "Free starts with 100,000 one-time trial tokens; after that, use your own Anthropic or OpenAI API key. Pro ($9.99/month) includes 2.4M tokens each month. Gitdog-paid usage stops at the token limit, and prepaid token packs are available without automatic overage charges.",
-    },
-    {
-      question: "Do token packs expire?",
-      answer:
-        "No, token packs never expire. You can use them anytime after purchase.",
-    },
-    {
-      question: "What programming languages does Gitdog support?",
-      answer:
-        "Gitdog supports all programming languages including JavaScript, TypeScript, Python, Go, Rust, Java, C++, and many more.",
-    },
-  ];
-
   return (
     <>
       <SEO
@@ -159,7 +128,6 @@ export function PricingPage() {
         path="/pricing"
       />
       <PricingPageJsonLd />
-      <FAQPageJsonLd faqs={pricingFaqs} />
       <BreadcrumbJsonLd
         items={[
           { name: "Home", url: "/" },

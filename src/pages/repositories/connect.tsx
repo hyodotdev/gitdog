@@ -794,6 +794,7 @@ export function RepositoryConnect() {
                 />
                 <input
                   type="text"
+                  aria-label={t("repositories.connect.searchPlaceholder")}
                   placeholder={t("repositories.connect.searchPlaceholder")}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}

@@ -13,7 +13,11 @@
     "daysAgo": "{{count}}일 전",
     "loadMore": "{{count}}개 더 보기",
     "you": "나",
-    "sending": "전송 중..."
+    "sending": "전송 중...",
+    "plans": {
+      "free": "Free",
+      "pro": "Pro"
+    }
   },
   "nav": {
     "workspace": "워크스페이스",
@@ -72,7 +76,7 @@
   },
   "home": {
     "title": "Gitdog - AI GitHub 어시스턴트",
-    "description": "GitHub 이슈와 디스커션을 위한 AI 어시스턴트. 코드베이스 기반의 지능적인 답변을 받으세요.",
+    "description": "GitHub PR을 AI로 리뷰하고, 코드베이스에 근거해 이슈와 디스커션에 답변합니다.",
     "indexing": {
       "connectingRepository": "저장소 연결 중",
       "connectionFailed": "연결 실패",
@@ -375,9 +379,9 @@
         "enabled": "새 PR 자동 리뷰, 이후에는 요청할 때 다시 리뷰",
         "description": "변경 코드와 관련 구현, 저장소 지침을 읽고 근거가 있는 결함만 제안합니다. 토큰 한도를 보호하기 위해 Draft PR과 Dependabot 등 봇이 작성한 PR은 건너뜁니다.",
         "approval": "게시 전 승인 받기",
-        "approvalDescription": "Gitdog가 GitHub에 인라인 리뷰를 게시하기 전에 티켓에서 검토합니다. 문제가 없는 리뷰는 바로 게시되고, 변경 파일을 모두 검토했고 열린 Gitdog 리뷰 스레드가 없으면 PR을 승인합니다. 이후 새 커밋이 푸시되면(브랜치 업데이트 포함) 승인은 철회되고, 다시 리뷰를 요청하면 다시 승인될 수 있습니다.",
-        "limitations": "전부 검토한 변경에서 문제를 찾지 못했을 때만 PR을 승인하며, 병합을 차단하거나 코드를 실행하지 않습니다. 변경 파일 300개까지 제한된 컨텍스트 범위에서 검토합니다. 60개를 넘는 PR은 나눠서 검토한 뒤 댓글 하나로 합쳐 게시하며, 확인하지 못한 범위는 티켓에 표시됩니다.",
-        "commands": "첫 리뷰 이후에는 PR에 댓글로 요청하세요: {{mention}} review (마지막 리뷰 이후 변경), {{mention}} full review (PR 전체), {{mention}} resolve (Gitdog 스레드 해결), {{mention}} help. CLI에서는 gitdog reviews request, request --full, resolve로 같은 작업을 합니다. 협업자는 모두 사용할 수 있고 PR 작성자는 full review를 제외하고 사용할 수 있으며, 한 시간에 10번 또는 하루에 40번을 넘기면 하루 동안 멈춥니다.",
+        "approvalDescription": "Gitdog가 GitHub에 인라인 리뷰를 게시하기 전에 티켓에서 검토합니다. 문제가 없는 리뷰는 바로 게시됩니다. PR 작성자가 저장소 소유자, 멤버 또는 협업자이고, 변경 파일을 모두 검토했고 열린 Gitdog 리뷰 스레드가 없으면 PR을 승인합니다. 다른 작성자의 PR에는 같은 리뷰가 댓글로만 게시됩니다. 이후 새 커밋이 푸시되면(브랜치 업데이트 포함) 승인은 철회되고, 다시 리뷰를 요청하면 다시 승인될 수 있습니다.",
+        "limitations": "PR 작성자가 저장소 소유자, 멤버 또는 협업자이고 전부 검토한 변경에서 문제를 찾지 못했을 때만 PR을 승인하며, 병합을 차단하거나 코드를 실행하지 않습니다. 변경 파일 300개까지 제한된 컨텍스트 범위에서 검토합니다. 60개를 넘는 PR은 나눠서 검토한 뒤 댓글 하나로 합쳐 게시하며, 확인하지 못한 범위는 티켓에 표시됩니다.",
+        "commands": "첫 리뷰 이후에는 PR에 댓글로 요청하세요: {{mention}} review (마지막 리뷰 이후 변경), {{mention}} full review (PR 전체), {{mention}} resolve (Gitdog 스레드 해결), {{mention}} help. CLI에서는 gitdog reviews request, request --full, resolve로 같은 작업을 합니다. 저장소 소유자, 멤버, 협업자는 모두 사용할 수 있고 PR 작성자는 review와 help만 사용할 수 있으며, 한 시간에 10번 또는 하루에 40번을 넘기면 하루 동안 멈춥니다.",
         "permissions": "GitHub App 권한 확인",
         "suggestions": "바로 적용할 수정안 포함",
         "suggestionsDescription": "원본 코드와 일치하는 작은 수정안을 제시합니다. 작성자나 쓰기 권한이 있는 리뷰어가 GitHub에서 직접 적용하며 Gitdog는 자동 커밋하지 않습니다."
@@ -386,9 +390,9 @@
   },
   "tickets": {
     "title": "티켓 - Gitdog",
-    "description": "GitHub 이슈 및 디스커션 티켓 조회 및 관리",
+    "description": "GitHub PR, 이슈, 디스커션 티켓 조회 및 관리",
     "heading": "티켓",
-    "subtitle": "GitHub 이슈 및 디스커션에 대한 AI 지원 관리",
+    "subtitle": "GitHub PR, 이슈, 디스커션에 대한 AI 지원 관리",
     "signInRequired": "티켓을 보려면 로그인하세요.",
     "searchPlaceholder": "제목, 저장소 또는 번호로 검색...",
     "filterType": "유형:",
@@ -496,7 +500,8 @@
         "gitdog": "Gitdog 토큰 {{tokens}}",
         "requests_other": "AI 요청 {{count}}건"
       }
-    }
+    },
+    "closePendingApprovals": "승인 대기 목록 닫기"
   },
   "usage": {
     "title": "사용량 - Gitdog",
@@ -578,7 +583,12 @@
       "active": "활성",
       "currentBillingPeriod": "현재 결제 기간",
       "billingPeriod": "결제 기간",
-      "to": "~ {{date}}"
+      "to": "~ {{date}}",
+      "statuses": {
+        "active": "활성",
+        "canceled": "취소됨",
+        "expired": "만료됨"
+      }
     },
     "repositories": {
       "title": "연결된 저장소",
@@ -747,7 +757,8 @@
       "purchase": "구매"
     },
     "needHelp": "질문이 있으신가요?",
-    "contactUs": "문의하기"
+    "contactUs": "문의하기",
+    "checkoutFailed": "결제를 시작하지 못했습니다. 다시 시도해 주세요."
   },
   "invitations": {
     "title": "초대",

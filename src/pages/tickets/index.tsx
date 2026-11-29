@@ -490,7 +490,7 @@ export function TicketsPage() {
                     "text-yellow-600 hover:bg-yellow-100",
                     "dark:text-yellow-500 dark:hover:bg-yellow-950/50",
                   )}
-                  aria-label="Close pending approvals"
+                  aria-label={t("tickets.closePendingApprovals")}
                 >
                   <X size={20} />
                 </button>
@@ -579,12 +579,7 @@ export function TicketsPage() {
                     )}
                   >
                     {isLoadingMore ? (
-                      <span
-                        className={cn("flex items-center justify-center gap-2")}
-                      >
-                        <LoadingIndicator />
-                        {t("common.loading")}
-                      </span>
+                      <LoadingIndicator />
                     ) : (
                       t("common.loadMore", {
                         count: Math.min(10, pendingTotal - pendingVisibleCount),

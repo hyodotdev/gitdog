@@ -1,8 +1,14 @@
+import { useTranslation } from "react-i18next";
 import { cn } from "../../utils/cn";
 
 export function LoadingIndicator() {
+  const { t } = useTranslation();
   return (
-    <div role="status" aria-label="Loading" className={cn("inline-flex gap-1")}>
+    <div
+      role="status"
+      aria-label={t("common.loading")}
+      className={cn("inline-flex gap-1")}
+    >
       <div
         className={cn(
           // Sizing

@@ -10,10 +10,7 @@ import { useTranslation } from "react-i18next";
 import { LandingPage } from "./LandingPage";
 import { summarizeProviderKeys } from "../../utils/providerKeyState";
 import { RepositoryIndexingProgress } from "./RepositoryIndexingProgress";
-import {
-  FAQPageJsonLd,
-  SoftwareApplicationJsonLd,
-} from "../../components/JsonLd";
+import { SoftwareApplicationJsonLd } from "../../components/JsonLd";
 
 export function HomePage() {
   const { t } = useTranslation();
@@ -50,29 +47,6 @@ export function HomePage() {
     );
   }
 
-  const homeFaqs = [
-    {
-      question: "What is Gitdog?",
-      answer:
-        "Gitdog is an AI-powered GitHub assistant that automatically responds to issues and discussions by understanding your codebase context.",
-    },
-    {
-      question: "How does Gitdog work?",
-      answer:
-        "Connect your GitHub repository, and when users mention @gitdogai in issues or discussions, the AI analyzes your codebase and provides intelligent, context-aware responses.",
-    },
-    {
-      question: "Is Gitdog free to use?",
-      answer:
-        "Yes. Free starts with 100,000 one-time trial tokens. After that, use your own Anthropic or OpenAI API key, or Pro at $9.99/month with 2.4M tokens. Prepaid token packs are available when you need more, with no automatic overage charges.",
-    },
-    {
-      question: "What languages does Gitdog support?",
-      answer:
-        "Gitdog supports all programming languages including JavaScript, TypeScript, Python, Go, Rust, Java, C++, and many more.",
-    },
-  ];
-
   // Show landing page if not authenticated
   if (currentUser === null) {
     return (
@@ -83,7 +57,6 @@ export function HomePage() {
           path="/"
         />
         <SoftwareApplicationJsonLd />
-        <FAQPageJsonLd faqs={homeFaqs} />
         <Layout>
           <LandingPage />
         </Layout>
@@ -112,7 +85,7 @@ export function HomePage() {
                   {t("home.workspace.plan")}
                 </span>
                 <span className="px-3 py-1 bg-black dark:bg-white text-white dark:text-black text-sm font-medium capitalize">
-                  {subscription?.plan || "free"}
+                  {t(`common.plans.${subscription?.plan ?? "free"}`)}
                 </span>
               </div>
               <div className="flex items-center gap-2">
