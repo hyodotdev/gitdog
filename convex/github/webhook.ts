@@ -183,6 +183,34 @@ export async function handleInstallationEvent(
 }
 
 /**
+ * Handle GitHub organization and member events. When the account that changed
+ * is the one an installation is bound to, its access is checked now instead
+ * of at the next daily run.
+ */
+export async function handleOwnerMembershipEvent(
+  ctx: ActionCtx,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const installationId = isRecord(payload.installation)
+    ? readPositiveSafeInteger(payload.installation.id)
+    : undefined;
+  // organization events carry membership.user, member events carry member.
+  const account = isRecord(payload.membership)
+    ? payload.membership.user
+    : payload.member;
+  const githubAccountId = isRecord(account)
+    ? readPositiveSafeInteger(account.id)
+    : undefined;
+  if (installationId === undefined || githubAccountId === undefined) {
+    return;
+  }
+  await ctx.runMutation(internal.github.ownerAccess.checkInstallationOwner, {
+    installationId,
+    githubAccountId: githubAccountId.toString(),
+  });
+}
+
+/**
  * Handle GitHub installation_repositories event
  */
 export async function handleInstallationRepositoriesEvent(

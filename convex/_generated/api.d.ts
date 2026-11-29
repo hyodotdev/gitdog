@@ -64,6 +64,7 @@ import type * as github_installationAccess from "../github/installationAccess.js
 import type * as github_internalMutation from "../github/internalMutation.js";
 import type * as github_internalQuery from "../github/internalQuery.js";
 import type * as github_oauthInstallationAttestation from "../github/oauthInstallationAttestation.js";
+import type * as github_ownerAccess from "../github/ownerAccess.js";
 import type * as github_query from "../github/query.js";
 import type * as github_repositoryAccessReconciliation from "../github/repositoryAccessReconciliation.js";
 import type * as github_repositoryIdentity from "../github/repositoryIdentity.js";
@@ -246,6 +247,7 @@ declare const fullApi: ApiFromModules<{
   "github/internalMutation": typeof github_internalMutation;
   "github/internalQuery": typeof github_internalQuery;
   "github/oauthInstallationAttestation": typeof github_oauthInstallationAttestation;
+  "github/ownerAccess": typeof github_ownerAccess;
   "github/query": typeof github_query;
   "github/repositoryAccessReconciliation": typeof github_repositoryAccessReconciliation;
   "github/repositoryIdentity": typeof github_repositoryIdentity;

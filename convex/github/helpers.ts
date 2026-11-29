@@ -425,6 +425,102 @@ export async function getGitHubInstallationAccessState(
   }
 }
 
+export type InstallationOwnerAccess = "granted" | "denied" | "unknown";
+
+/** The permission GitHub reports, or null when it cannot see the repository. */
+async function readCollaboratorPermission(
+  token: string,
+  githubRepo: string,
+  login: string,
+): Promise<unknown> {
+  const [owner, repo] = githubRepo.split("/");
+  try {
+    const data = await fetchGitHubAppJsonWithRetry<{ permission?: unknown }>(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo ?? "")}/collaborators/${encodeURIComponent(login)}/permission`,
+      token,
+      "GitHub installation owner permission lookup",
+    );
+    return data.permission;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("HTTP 404")) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function readFirstInstallationRepository(
+  token: string,
+): Promise<string | null> {
+  const data = await fetchGitHubAppJsonWithRetry<{ repositories?: unknown }>(
+    "https://api.github.com/installation/repositories?per_page=1",
+    token,
+    "GitHub installation repository lookup",
+  );
+  const first: unknown = Array.isArray(data.repositories)
+    ? data.repositories[0]
+    : undefined;
+  const fullName =
+    typeof first === "object" && first !== null
+      ? (first as { full_name?: unknown }).full_name
+      : undefined;
+  return typeof fullName === "string" && fullName.split("/").length === 2
+    ? fullName
+    : null;
+}
+
+/**
+ * Ask GitHub whether the account an organization installation is bound to can
+ * still write to one of its repositories, using the Metadata permission every
+ * installation has. Only a permission GitHub returns is an answer: any failed
+ * request is "unknown", so an outage or rate limit never pauses an
+ * installation.
+ */
+export async function getInstallationOwnerAccess(
+  token: string,
+  ownerGithubAccountId: string,
+  githubRepo: string | null,
+): Promise<InstallationOwnerAccess> {
+  try {
+    // Logins change; the numeric account ID the installation was bound to
+    // does not.
+    const owner = await fetchGitHubAppJsonWithRetry<{ login?: unknown }>(
+      `https://api.github.com/user/${encodeURIComponent(ownerGithubAccountId)}`,
+      token,
+      "GitHub installation owner lookup",
+    );
+    if (typeof owner.login !== "string" || owner.login === "") {
+      return "unknown";
+    }
+
+    let permission =
+      githubRepo === null
+        ? null
+        : await readCollaboratorPermission(token, githubRepo, owner.login);
+    if (permission === null) {
+      // Nothing is connected, or the connected repository left the
+      // installation: any repository it still reaches answers the question.
+      const fallbackRepo = await readFirstInstallationRepository(token);
+      permission =
+        fallbackRepo === null
+          ? null
+          : await readCollaboratorPermission(token, fallbackRepo, owner.login);
+    }
+    switch (permission) {
+      case "admin":
+      case "write":
+        return "granted";
+      case "read":
+      case "none":
+        return "denied";
+      default:
+        return "unknown";
+    }
+  } catch {
+    return "unknown";
+  }
+}
+
 export type GitHubTreeItem = {
   path: string;
   mode: string;

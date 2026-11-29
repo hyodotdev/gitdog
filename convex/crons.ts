@@ -48,6 +48,14 @@ crons.interval(
   {},
 );
 
+// The person who installed the app on an organization can leave it later.
+crons.daily(
+  "check-installation-owner-access",
+  { hourUTC: 4, minuteUTC: 0 },
+  internal.github.ownerAccess.checkDueInstallationOwners,
+  {},
+);
+
 crons.interval(
   "recover-repository-access-reconciliations",
   { minutes: 5 },

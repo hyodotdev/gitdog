@@ -1158,6 +1158,12 @@ const applicationTables = {
     // user-installation association attestation.
     ownerGithubAccountId: v.string(),
     ownershipVerifiedAt: v.number(),
+    // Organization installations re-check daily that the owner can still write
+    // to a repository: when GitHub last answered, when it first said no, and
+    // when a second no paused the installation (see github/ownerAccess.ts).
+    ownerAccessCheckedAt: v.optional(v.number()),
+    ownerAccessDeniedAt: v.optional(v.number()),
+    ownerAccessRevokedAt: v.optional(v.number()),
     accessSuspendedAt: v.optional(v.number()),
     webhookAccessStateAttestationGeneration: v.optional(v.number()),
     webhookAccessStateAttestationFailure: v.optional(
@@ -1203,6 +1209,10 @@ const applicationTables = {
     .index("by_user", ["userId"])
     .index("by_installation_id", ["installationId"])
     .index("by_user_and_installation", ["userId", "installationId"])
+    .index("by_target_type_and_owner_access_checked_at", [
+      "targetType",
+      "ownerAccessCheckedAt",
+    ])
     .index("by_reconciliation_phase_and_updated_at", [
       "repositoryAccessReconciliationPhase",
       "updatedAt",

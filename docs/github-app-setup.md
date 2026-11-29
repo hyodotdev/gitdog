@@ -223,6 +223,14 @@ Users can install the app on:
 
 Each installation is separate with its own installation ID. All installations can be managed at <https://github.com/settings/installations>
 
+An organization installation stays bound to the GitHub account that installed
+it. Once a day Gitdog asks GitHub whether that account can still write to a
+repository of the installation (its collaborator permission, read with the
+Metadata permission). When two checks at least an hour apart say it cannot,
+the installation is paused like a suspended one: nothing is deleted, and it
+resumes by itself once the account can write again. A failed or rate-limited
+request never pauses an installation.
+
 Do not connect the same repository to both `gitdogai` and `gitdogbot-dev`.
 The placeholder `gitdogbot` app only holds the production app's former name;
 it has no webhook or permissions and is never installed.

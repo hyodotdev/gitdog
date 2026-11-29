@@ -39,6 +39,9 @@ function toPublicInstallation(installation: Doc<"githubInstallations">) {
   const {
     ownerGithubAccountId: _ownerGithubAccountId,
     ownershipVerifiedAt: _ownershipVerifiedAt,
+    ownerAccessCheckedAt: _ownerAccessCheckedAt,
+    ownerAccessDeniedAt: _ownerAccessDeniedAt,
+    ownerAccessRevokedAt: _ownerAccessRevokedAt,
     accessSuspendedAt: _accessSuspendedAt,
     webhookAccessStateAttestationGeneration:
       _webhookAccessStateAttestationGeneration,
