@@ -495,8 +495,6 @@ async function checkChatQuota(
     now: number;
   },
 ): Promise<ChatQuotaDecision> {
-  // Retired embedding reservations never block or hold quota; the cleanup
-  // cron releases them and settles any known-billed outcome.
   const chatState = await expireChatReservations(ctx, args.userId, args.now);
   if (chatState) return chatState;
   try {
@@ -569,10 +567,7 @@ async function checkChatQuota(
     return { allowed: false, reason: "invalid_subscription_balance" };
   }
 
-  // A staged, known-billed embedding outcome from before embeddings were
-  // retired still has to be charged, so its hold keeps counting; other
-  // retired embedding holds do not.
-  const [chatPending, chatAmbiguous, ...stagedEmbedding] = await Promise.all([
+  const [chatPending, chatAmbiguous] = await Promise.all([
     ctx.db
       .query("chatUsageReservations")
       .withIndex("by_user_key_source_and_status", (q) =>
@@ -591,31 +586,15 @@ async function checkChatQuota(
           .eq("status", "ambiguous"),
       )
       .take(CHAT_RESERVATION_CLEANUP_LIMIT + 1),
-    ...(["pending", "ambiguous"] as const).map((status) =>
-      ctx.db
-        .query("embeddingUsageReservations")
-        .withIndex("by_user_status_settlement_and_expiration", (q) =>
-          q
-            .eq("userId", args.userId)
-            .eq("status", status)
-            .eq("settlementState", "staged"),
-        )
-        .take(CHAT_RESERVATION_CLEANUP_LIMIT + 1),
-    ),
   ]);
   if (
     chatAmbiguous.length > CHAT_RESERVATION_CLEANUP_LIMIT ||
-    chatPending.length > MAX_COLLECT_LIMIT ||
-    stagedEmbedding.some((rows) => rows.length > CHAT_RESERVATION_CLEANUP_LIMIT)
+    chatPending.length > MAX_COLLECT_LIMIT
   ) {
     return { allowed: false, reason: "reservation_history_too_large" };
   }
   let reservedTokens = 0;
-  for (const reservation of [
-    ...chatPending,
-    ...chatAmbiguous,
-    ...stagedEmbedding.flat(),
-  ]) {
+  for (const reservation of [...chatPending, ...chatAmbiguous]) {
     reservedTokens += reservation.reservedTokens;
     if (!Number.isSafeInteger(reservedTokens)) {
       return { allowed: false, reason: "invalid_subscription_balance" };
@@ -2943,10 +2922,7 @@ export async function hasOpenUsageReservation(
   ctx: MutationCtx,
   userId: Id<"users">,
 ): Promise<boolean> {
-  // Retired embedding reservations are released by their cleanup cron and
-  // no longer hold plan operations, except a staged, known-billed outcome
-  // that still has to be charged to the wallet.
-  const [chatPending, chatAmbiguous, ...stagedEmbedding] = await Promise.all([
+  const [chatPending, chatAmbiguous] = await Promise.all([
     ctx.db
       .query("chatUsageReservations")
       .withIndex("by_user_key_source_and_status", (q) =>
@@ -2965,19 +2941,8 @@ export async function hasOpenUsageReservation(
           .eq("status", "ambiguous"),
       )
       .first(),
-    ...(["pending", "ambiguous"] as const).map((status) =>
-      ctx.db
-        .query("embeddingUsageReservations")
-        .withIndex("by_user_status_settlement_and_expiration", (q) =>
-          q
-            .eq("userId", userId)
-            .eq("status", status)
-            .eq("settlementState", "staged"),
-        )
-        .first(),
-    ),
   ]);
-  return Boolean(chatPending || chatAmbiguous || stagedEmbedding.some(Boolean));
+  return Boolean(chatPending || chatAmbiguous);
 }
 
 /**
