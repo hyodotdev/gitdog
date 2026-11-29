@@ -254,6 +254,10 @@ export const MAX_REVIEW_FINDINGS = 8;
 // Below this a candidate is discarded. A higher bar made reviewers report only
 // what they were all but certain of, and they missed most real defects.
 export const MIN_FINDING_CONFIDENCE = 0.8;
+// The most severe and certain findings first, so a cap on what is published
+// keeps them.
+export const byPriority = (a: Finding, b: Finding) =>
+  a.priority.localeCompare(b.priority) || b.confidence - a.confidence;
 
 export type Finding = {
   path: string;

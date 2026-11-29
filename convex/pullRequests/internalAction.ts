@@ -10,12 +10,10 @@ import {
 import { requireCurrentAiLegalAttestation } from "../_ai/legalAttestation";
 import { createMeteredProvider } from "../_ai/chatBilling";
 import {
-  declineFallback,
   resolveGenerationProvider,
   UserApiKeyError,
   usesUserKey,
 } from "../_ai/providerResolution";
-import type { AiProvider } from "../_ai/model";
 import {
   getPullRequest,
   listOpenPullRequests,
@@ -32,7 +30,8 @@ import {
   treePaths,
   type PullRequest,
 } from "./github";
-import { reviewWithContext, type ReviewTraceEvent } from "./workflow";
+import { reviewWithContext } from "./workflow";
+import { reviewGroup, type RunRecord } from "./group";
 import { summarizeReviewTrace } from "./records";
 import {
   hasReviewableDiff,
@@ -40,13 +39,11 @@ import {
   readReviewDiff,
   scopeFollowUp,
 } from "./scope";
+import { addGroup, addUnreviewable, batchProgress, createTally } from "./tally";
 import {
   generationFailure,
-  isReviewGroupModelFailure,
   isLifecycleChange,
   type LifecycleChange,
-  isAmbiguousProviderOutcome,
-  isReviewRefusal,
   reviewRefusalCategory,
   ReviewQuotaError,
   reviewFailureDetails,
@@ -54,6 +51,7 @@ import {
   UNINSPECTED_REVIEW,
 } from "./errors";
 import {
+  byPriority,
   canApproveReview,
   combinedReviewBody,
   hasReviewablePatch,
@@ -309,11 +307,6 @@ export const reviewOpenPullRequests = internalAction({
   },
 });
 
-const MAX_FAILED_REVIEW_GROUPS = 2;
-// A batch group whose model answer could not be used, or a review Claude
-// declined, runs again once, only when it failed this early in the action.
-const RETRY_START_MS = 3 * 60_000;
-const MAX_REFUSED_REVIEW_GROUPS = 5;
 // Reviews of one account share a single provider slot. Wait this long per
 // attempt for other work to release it before failing the review.
 const REVIEW_ACTIVE_PROVIDER_WAIT_MS = 90_000;
@@ -344,13 +337,12 @@ export const generate = internalAction({
     let batched = args.page !== undefined;
     // What this run did, recorded once a model was chosen to measure review
     // quality. A record that cannot be written never fails the review.
-    const traceEvents: ReviewTraceEvent[] = [];
-    // Read when the record is written: a fallback provider reports the
-    // provider that answered last.
-    let runProvider: AiProvider | undefined;
-    let runOutcome: "proposed" | "refused" | "group_failed" = "proposed";
-    // The safety filter's category when this run was declined.
-    let runRefusal: string | undefined;
+    const record: RunRecord = {
+      provider: undefined,
+      outcome: "proposed",
+      refusal: undefined,
+      trace: [],
+    };
     let run:
       | {
           repositoryId: Id<"repositories">;
@@ -365,26 +357,27 @@ export const generate = internalAction({
         }
       | undefined;
     const recordRun = async (error?: unknown) => {
-      if (!run || !runProvider) return;
+      const { provider } = record;
+      if (!run || !provider) return;
       // A decline earlier in a run that then failed still names its category.
       const refusalCategory =
         (error !== undefined ? reviewRefusalCategory(error) : undefined) ??
-        runRefusal;
+        record.refusal;
       await ctx
         .runMutation(internal.pullRequests.internalMutation.recordReview, {
           actionId: args.actionId,
           ...(batched ? { page, group } : {}),
           ...(error === undefined
-            ? { outcome: runOutcome }
+            ? { outcome: record.outcome }
             : {
                 outcome: isLifecycleChange(error) ? "cancelled" : "failed",
                 failedStage: stage,
               }),
           ...(refusalCategory ? { refusalCategory } : {}),
           ...run,
-          providerId: runProvider.providerId,
-          modelId: runProvider.modelId,
-          ...summarizeReviewTrace(traceEvents),
+          providerId: provider.providerId,
+          modelId: provider.modelId,
+          ...summarizeReviewTrace(record.trace),
           durationMs: Date.now() - startedAt,
         })
         .catch(() => console.warn("Review record was not written"));
@@ -469,7 +462,8 @@ export const generate = internalAction({
             Date.now() - COMMAND_PAUSE_MS)
       )
         await postReviewingStatus(ctx, access, initial, data);
-      const fileKeys = new Set(previous?.fileKeys);
+      const tally = createTally(previous);
+      const { fileKeys } = tally;
       if (batched) {
         // Keep the complete file inventory bounded even when paths are long.
         const keys = await Promise.all(
@@ -482,23 +476,10 @@ export const generate = internalAction({
           fileKeys.add(key);
         }
       }
-      const findings = [...(previous?.findings ?? [])];
       // Reviewer requests the change does not make yet; a single review only.
       let openRequests: OpenRequest[] = [];
-      let findingCount = previous?.findingCount ?? 0;
-      let inspectedFiles = previous?.inspectedFiles ?? 0;
-      let uncoveredFiles = previous?.uncoveredFiles ?? 0;
-      let failedGroups = previous?.failedGroups ?? 0;
-      let refusedGroups = previous?.refusedGroups ?? 0;
-      // A record of the files a safety filter declined.
-      const refusedPaths = new Set(previous?.refusedPaths);
-      const refusalCategories = new Set(previous?.refusalCategories);
-      // Declined files the fallback model reviewed instead.
-      let fallbackFiles = previous?.fallbackFiles ?? 0;
-      const filesRead = new Set(previous?.filesRead);
       // Head files this group saw around their diff.
       const windowedPaths = new Set<string>();
-      const excludedPaths = new Set(previous?.excludedPaths);
       const groups = batched ? splitReviewDiff(data.files) : [data.files];
       // Later groups of a page must see the same ordered split as the first.
       const pageLayout = batched
@@ -521,7 +502,7 @@ export const generate = internalAction({
         userId: initial.repository.userId,
         ticketActionId: args.actionId,
       });
-      runProvider = rawAiProvider;
+      record.provider = rawAiProvider;
       run = {
         repositoryId: initial.repository._id,
         kind: verificationOnly
@@ -584,9 +565,7 @@ export const generate = internalAction({
       if (batched && !hasReviewableFiles) {
         // No model is called for this group, so there is no run to record.
         run = undefined;
-        for (const file of selected) excludedPaths.add(file.filename);
-        // A removed file has no added code to review.
-        uncoveredFiles += presentFiles(selected).length;
+        addUnreviewable(tally, selected);
       } else {
         const generationKey = `pr/${args.actionId}/${source.headSha}`;
         // A single review also reads what people asked for on the pull
@@ -614,7 +593,7 @@ export const generate = internalAction({
           route = rawAiProvider,
         ) => {
           // Each attempt records only its own trace.
-          traceEvents.length = 0;
+          record.trace.length = 0;
           const provider = createMeteredProvider(ctx, {
             userId: initial.repository.userId,
             repositoryId: initial.repository._id,
@@ -627,11 +606,11 @@ export const generate = internalAction({
             activeProviderWaitMs: REVIEW_ACTIVE_PROVIDER_WAIT_MS,
           });
           // The metered route is the one that switches to the fallback provider.
-          runProvider = provider;
+          record.provider = provider;
           return reviewWithContext({
             startedAt,
             discussion,
-            trace: (event) => traceEvents.push(event),
+            trace: (event) => record.trace.push(event),
             secondLooks: !verificationOnly,
             provider,
             batchGroup: batched,
@@ -658,126 +637,24 @@ export const generate = internalAction({
                 : readReviewSource(access, path, data.baseSha),
           });
         };
-        let result: Awaited<ReturnType<typeof reviewWithContext>>;
-        let recovered = false;
-        try {
-          if (discussion) run.discussionEntries = discussion.length;
-          result = await review().catch(async (error: unknown) => {
-            const early = Date.now() - startedAt <= RETRY_START_MS;
-            if (isReviewRefusal(error)) {
-              // Claude's safety filter also declines ordinary code, so a
-              // declined review runs once on the OpenAI model when the
-              // account has one. If that cannot finish it stays declined.
-              const fallback = declineFallback(rawAiProvider);
-              if (!fallback || !early) throw error;
-              runRefusal = reviewRefusalCategory(error);
-              // A fallback that fails is recorded as Claude's decline.
-              const declined = {
-                provider: runProvider,
-                trace: [...traceEvents],
-              };
-              const answer = await review("openai", fallback).catch(
-                (fallbackError: unknown) => {
-                  if (
-                    isLifecycleChange(fallbackError) ||
-                    isAmbiguousProviderOutcome(fallbackError)
-                  )
-                    throw fallbackError;
-                  runProvider = declined.provider;
-                  traceEvents.splice(0, traceEvents.length, ...declined.trace);
-                  throw error;
-                },
-              );
-              recovered = true;
-              return answer;
-            }
-            // A batch group's unusable model answer is asked again once, while
-            // there is time and no earlier group has failed, so its files are
-            // not left unreviewed. A recurring failure is not retried again.
-            if (
-              !batched ||
-              failedGroups > 0 ||
-              !isReviewGroupModelFailure(error) ||
-              !early
-            )
-              throw error;
-            return await review("retry").catch((retryError: unknown) => {
-              // A retry that cannot run (limit, busy account, provider
-              // outage) leaves the group failed as before; only a change to
-              // the review or an unclear outcome stops it.
-              if (
-                isLifecycleChange(retryError) ||
-                isReviewGroupModelFailure(retryError) ||
-                isAmbiguousProviderOutcome(retryError)
-              )
-                throw retryError;
-              throw error;
-            });
-          });
-        } catch (error) {
-          // A failure that keeps recurring is not one bad response; stop
-          // instead of paying for every remaining batch. Safety declines are
-          // about content, so they have their own, larger limit, and a single
-          // review reports declined files instead of failing.
-          const refused = isReviewRefusal(error);
-          if (
-            !isReviewGroupModelFailure(error) ||
-            (!batched && !refused) ||
-            (!refused && failedGroups >= MAX_FAILED_REVIEW_GROUPS) ||
-            (refused && refusedGroups >= MAX_REFUSED_REVIEW_GROUPS)
-          )
-            throw error;
-          runOutcome = refused ? "refused" : "group_failed";
-          if (refused) {
-            refusedGroups++;
-            for (const file of selected) refusedPaths.add(file.filename);
-            runRefusal = reviewRefusalCategory(error);
-            if (runRefusal) refusalCategories.add(runRefusal);
-          } else failedGroups++;
-          // Keep the batches already paid for and report this group as not
-          // reviewed, as when its files cannot be read.
-          await ensureCurrent();
-          result = {
-            findings: [],
-            reads: [],
-            excludedPaths: selected.map((file) => file.filename),
-            openRequests: [],
-          };
-        }
+        if (discussion) run.discussionEntries = discussion.length;
+        const { result, recovered } = await reviewGroup({
+          review,
+          provider: rawAiProvider,
+          startedAt,
+          batched,
+          files: selected,
+          tally,
+          record,
+          ensureCurrent,
+        });
         openRequests = result.openRequests;
         run.findings = result.findings.length;
         run.openRequests = result.openRequests.length;
-        // Each review group decides windowing for its own reads, so the way
-        // each quoted file was seen travels with the evidence itself.
-        findings.push(
-          ...result.findings.map((finding) => ({
-            ...finding,
-            evidence: finding.evidence.map((e) =>
-              e.ref === "head"
-                ? { ...e, windowed: windowedPaths.has(e.path) }
-                : e,
-            ),
-          })),
-        );
-        findingCount += result.findings.length;
-        const inspected = new Set(
-          result.reads.filter((r) => r.ref === "head").map((r) => r.path),
-        );
-        for (const file of selected) {
-          if (file.status === "removed") continue;
-          // A diff dropped for size was not reviewed even if its source was read.
-          if (hasReviewablePatch(file) && inspected.has(file.filename)) {
-            inspectedFiles++;
-            run.inspectedFiles++;
-          } else {
-            uncoveredFiles++;
-            run.uncoveredFiles++;
-          }
-        }
-        if (recovered) fallbackFiles += run.inspectedFiles;
-        for (const path of result.excludedPaths) excludedPaths.add(path);
-        for (const read of result.reads)
-          filesRead.add(`${read.ref}:${read.path}`);
+        const counts = addGroup(tally, selected, result, windowedPaths);
+        run.inspectedFiles = counts.inspected;
+        run.uncoveredFiles = counts.uncovered;
+        if (recovered) tally.fallbackFiles += run.inspectedFiles;
       }
       const next = !batched
         ? undefined
@@ -787,13 +664,9 @@ export const generate = internalAction({
             ? { page: page + 1, group: 0 }
             : undefined;
       // Base guide reads do not count: some changed file must be inspected.
-      if (batched && !next && inspectedFiles === 0)
+      if (batched && !next && tally.inspectedFiles === 0)
         throw new Error(UNINSPECTED_REVIEW);
-      if (batched)
-        findings.sort(
-          (a, b) =>
-            a.priority.localeCompare(b.priority) || b.confidence - a.confidence,
-        );
+      if (batched) tally.findings.sort(byPriority);
       stage = "Final source validation";
       await ensureCurrent();
       if (
@@ -802,6 +675,14 @@ export const generate = internalAction({
         throw new Error(
           "Pull request changed during review" satisfies LifecycleChange,
         );
+      const {
+        findings,
+        refusedPaths,
+        refusalCategories,
+        fallbackFiles,
+        excludedPaths,
+        filesRead,
+      } = tally;
       await ctx.runMutation(internal.pullRequests.internalMutation.propose, {
         actionId: args.actionId,
         source,
@@ -829,19 +710,9 @@ export const generate = internalAction({
           batched ? REVIEW_COVERAGE_PREVIEW : undefined,
         ),
         batchProgress: batched
-          ? {
+          ? batchProgress(tally, {
               changedFiles: data.changedFiles,
-              batchCount: (previous?.batchCount ?? 0) + 1,
               mergeBaseSha: data.baseSha,
-              fileKeys: [...fileKeys],
-              findingCount,
-              inspectedFiles,
-              uncoveredFiles,
-              failedGroups,
-              refusedGroups,
-              ...(refusalCategories.size
-                ? { refusalCategories: [...refusalCategories] }
-                : {}),
               remainingBatches: next
                 ? groups.length -
                   group -
@@ -849,18 +720,14 @@ export const generate = internalAction({
                   minimumReviewBatches(data.changedFiles - fileKeys.size)
                 : 0,
               pageLayout,
-              coverageLimited:
-                previous?.coverageLimited === true ||
-                filesRead.size > REVIEW_COVERAGE_PREVIEW ||
-                excludedPaths.size > REVIEW_COVERAGE_PREVIEW,
-              ...(batchScope ? { scope: batchScope } : {}),
-            }
+              scope: batchScope,
+            })
           : undefined,
         coverage: batched
           ? undefined
           : {
               changedFiles: presentFiles(data.files).length,
-              uncoveredFiles,
+              uncoveredFiles: tally.uncoveredFiles,
               ...(scoped
                 ? {
                     since: since?.headSha,

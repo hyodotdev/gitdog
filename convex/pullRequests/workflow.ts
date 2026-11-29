@@ -33,6 +33,7 @@ import {
 } from "./limits";
 import { preloadContext } from "./preload";
 import {
+  byPriority,
   REVIEW_RESPONSE_FORMAT,
   validateFindings,
   type Finding,
@@ -352,12 +353,7 @@ async function finalize(
   ];
   return {
     openRequests: session.openRequests,
-    // The most severe and certain findings come first, so a cap on what is
-    // published keeps them.
-    findings: [...verified, ...covered, ...looked].sort(
-      (a, b) =>
-        a.priority.localeCompare(b.priority) || b.confidence - a.confidence,
-    ),
+    findings: [...verified, ...covered, ...looked].sort(byPriority),
     reads: reads.filter(
       (r) => !(r.ref === "head" && doubtfulPaths.has(r.path)),
     ),

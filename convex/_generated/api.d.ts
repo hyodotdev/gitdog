@@ -105,6 +105,7 @@ import type * as pullRequests_conversation from "../pullRequests/conversation.js
 import type * as pullRequests_coverage from "../pullRequests/coverage.js";
 import type * as pullRequests_errors from "../pullRequests/errors.js";
 import type * as pullRequests_github from "../pullRequests/github.js";
+import type * as pullRequests_group from "../pullRequests/group.js";
 import type * as pullRequests_internalAction from "../pullRequests/internalAction.js";
 import type * as pullRequests_internalMutation from "../pullRequests/internalMutation.js";
 import type * as pullRequests_internalQuery from "../pullRequests/internalQuery.js";
@@ -116,6 +117,7 @@ import type * as pullRequests_scope from "../pullRequests/scope.js";
 import type * as pullRequests_secondLooks from "../pullRequests/secondLooks.js";
 import type * as pullRequests_session from "../pullRequests/session.js";
 import type * as pullRequests_sources from "../pullRequests/sources.js";
+import type * as pullRequests_tally from "../pullRequests/tally.js";
 import type * as pullRequests_tools from "../pullRequests/tools.js";
 import type * as pullRequests_verification from "../pullRequests/verification.js";
 import type * as pullRequests_webhook from "../pullRequests/webhook.js";
@@ -294,6 +296,7 @@ declare const fullApi: ApiFromModules<{
   "pullRequests/coverage": typeof pullRequests_coverage;
   "pullRequests/errors": typeof pullRequests_errors;
   "pullRequests/github": typeof pullRequests_github;
+  "pullRequests/group": typeof pullRequests_group;
   "pullRequests/internalAction": typeof pullRequests_internalAction;
   "pullRequests/internalMutation": typeof pullRequests_internalMutation;
   "pullRequests/internalQuery": typeof pullRequests_internalQuery;
@@ -305,6 +308,7 @@ declare const fullApi: ApiFromModules<{
   "pullRequests/secondLooks": typeof pullRequests_secondLooks;
   "pullRequests/session": typeof pullRequests_session;
   "pullRequests/sources": typeof pullRequests_sources;
+  "pullRequests/tally": typeof pullRequests_tally;
   "pullRequests/tools": typeof pullRequests_tools;
   "pullRequests/verification": typeof pullRequests_verification;
   "pullRequests/webhook": typeof pullRequests_webhook;
