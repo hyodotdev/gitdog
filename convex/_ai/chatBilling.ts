@@ -2429,7 +2429,19 @@ export const cleanupChatReservations = internalMutation({
         deleted++;
       }
     }
-    return { expired: expired.length, deleted };
+    // A full batch means more rows may be waiting, so continue now instead
+    // of leaving them to the next hourly run.
+    const continuationScheduled =
+      expired.length === CHAT_RESERVATION_CLEANUP_LIMIT ||
+      deleted === CHAT_RESERVATION_CLEANUP_LIMIT;
+    if (continuationScheduled) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal._ai.chatBilling.cleanupChatReservations,
+        {},
+      );
+    }
+    return { expired: expired.length, deleted, continuationScheduled };
   },
 });
 
