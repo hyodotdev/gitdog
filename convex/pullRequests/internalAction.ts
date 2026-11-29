@@ -17,8 +17,6 @@ import {
 } from "../_ai/providerResolution";
 import type { AiProvider } from "../_ai/model";
 import {
-  BATCH_REVIEW_THRESHOLD,
-  changedSince,
   getPullRequest,
   listOpenPullRequests,
   readDiscussion,
@@ -26,8 +24,6 @@ import {
   resolveOwnThreads,
   isBotPullRequestAuthor,
   minimumReviewBatches,
-  PullRequestDiffBudgetError,
-  REVIEW_DIFF_BUDGET,
   root,
   readReviewJson,
   snapshot,
@@ -38,6 +34,12 @@ import {
 } from "./github";
 import { reviewWithContext, type ReviewTraceEvent } from "./workflow";
 import { summarizeReviewTrace } from "./records";
+import {
+  hasReviewableDiff,
+  presentFiles,
+  readReviewDiff,
+  scopeFollowUp,
+} from "./scope";
 import {
   generationFailure,
   isReviewGroupModelFailure,
@@ -316,10 +318,6 @@ const MAX_REFUSED_REVIEW_GROUPS = 5;
 // attempt for other work to release it before failing the review.
 const REVIEW_ACTIVE_PROVIDER_WAIT_MS = 90_000;
 
-// Whether any file keeps a diff to review once oversized diffs are dropped.
-const hasReviewableDiff = (files: ChangedFile[]) =>
-  splitReviewDiff(files).flat().some(hasReviewablePatch);
-
 async function sha256Base64(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
@@ -409,76 +407,25 @@ export const generate = internalAction({
         );
       const pr = pinned(live, source);
       const previous = initial.action.reviewBatch?.result;
-      // A push after a finished review covers only the files it changed: in
-      // one review when they fit, otherwise in batches of just those files.
       const since = initial.action.reviewSince;
-      let scoped: Awaited<ReturnType<typeof snapshot>> | undefined;
-      // Files that left the PR diff since the earlier review: a file the PR
-      // added and then deleted, or one reverted to base.
-      let leftDiff = 0;
+      const followUp =
+        since && !batched && !verificationOnly
+          ? await scopeFollowUp(access, pr, since, verificationOnly)
+          : undefined;
+      const scoped = followUp?.scoped;
+      const leftDiff = followUp?.leftDiff ?? 0;
       // Later batches of a batched follow-up keep the scope the first chose.
-      let batchScope = previous?.scope;
-      if (since && !batched && !verificationOnly) {
-        const scope = await changedSince(access, since, pr);
-        const candidate =
-          scope &&
-          (await snapshot(access, pr, verificationOnly, {
-            findingPaths: scope.paths,
-          }));
-        // The scope is only valid against the merge base it was built on.
-        if (scope && candidate && candidate.baseSha === scope.mergeBaseSha) {
-          const now = new Set(candidate.files.map((f) => f.filename));
-          leftDiff = scope.previous
-            ? [...scope.paths].filter(
-                (path) => scope.previous!.has(path) && !now.has(path),
-              ).length
-            : // Unknown earlier diff: treat it as changed.
-              1;
-          // Nothing reviewable needs no batches: it is reported at once.
-          if (
-            (candidate.files.length <= BATCH_REVIEW_THRESHOLD &&
-              JSON.stringify(candidate.files).length <= REVIEW_DIFF_BUDGET) ||
-            !hasReviewableDiff(candidate.files)
-          )
-            scoped = candidate;
-          else {
-            batched = true;
-            batchScope = {
-              since: since.headSha,
-              // Only the PR files in scope, so each batch rewrites a short list.
-              paths: candidate.files.map((f) => f.filename),
-              removedFiles: leftDiff,
-            };
-          }
-        }
-      }
-      const data = scoped
-        ? scoped
-        : batched
-          ? await snapshot(access, pr, verificationOnly, {
-              page,
-              ...(batchScope
-                ? { findingPaths: new Set(batchScope.paths) }
-                : {}),
-            })
-          : await snapshot(access, pr, verificationOnly).catch(
-              async (error) => {
-                if (!(error instanceof PullRequestDiffBudgetError)) throw error;
-                // A diff over the single-review budget is reviewed in batches.
-                const paged = await snapshot(access, pr, verificationOnly, {
-                  page,
-                });
-                // Batches cannot help when no diff is left after the oversized
-                // ones are dropped.
-                if (
-                  paged.files.length === paged.changedFiles &&
-                  !hasReviewableDiff(paged.files)
-                )
-                  throw error;
-                batched = true;
-                return paged;
-              },
-            );
+      const batchScope = followUp?.batchScope ?? previous?.scope;
+      // Set before the diff is read, so a failed read names its batch.
+      if (followUp?.batchScope) batched = true;
+      const diff = await readReviewDiff(access, pr, verificationOnly, {
+        scoped,
+        batched,
+        page,
+        batchScope,
+      });
+      batched = diff.batched;
+      const { data } = diff;
       if (
         previous &&
         (previous.changedFiles !== data.changedFiles ||
@@ -491,7 +438,7 @@ export const generate = internalAction({
         // Nothing reviewable changed in this PR's diff, such as a merge of the
         // base branch or a deletion, so no model call is made. A binary or
         // oversized file this push changed is reported as not reviewed.
-        const unreviewable = data.files.filter((f) => f.status !== "removed");
+        const unreviewable = presentFiles(data.files);
         await ctx.runMutation(internal.pullRequests.internalMutation.propose, {
           actionId: args.actionId,
           source,
@@ -583,7 +530,7 @@ export const generate = internalAction({
             ? "scoped"
             : "full",
         keySource: usesUserKey(rawAiProvider) ? "user" : "gitdog",
-        changedFiles: selected.filter((f) => f.status !== "removed").length,
+        changedFiles: presentFiles(selected).length,
         inspectedFiles: 0,
         uncoveredFiles: 0,
         discussionEntries: 0,
@@ -639,7 +586,7 @@ export const generate = internalAction({
         run = undefined;
         for (const file of selected) excludedPaths.add(file.filename);
         // A removed file has no added code to review.
-        uncoveredFiles += selected.filter((f) => f.status !== "removed").length;
+        uncoveredFiles += presentFiles(selected).length;
       } else {
         const generationKey = `pr/${args.actionId}/${source.headSha}`;
         // A single review also reads what people asked for on the pull
@@ -911,22 +858,16 @@ export const generate = internalAction({
           : undefined,
         coverage: batched
           ? undefined
-          : scoped
-            ? {
-                // Removed files have nothing to review, as in uncoveredFiles.
-                changedFiles: data.files.filter((f) => f.status !== "removed")
-                  .length,
-                uncoveredFiles,
-                since: since?.headSha,
-                ...(leftDiff ? { removedFiles: leftDiff } : {}),
-              }
-            : {
-                // Counted like uncoveredFiles: removed files have nothing to
-                // review.
-                changedFiles: data.files.filter((f) => f.status !== "removed")
-                  .length,
-                uncoveredFiles,
-              },
+          : {
+              changedFiles: presentFiles(data.files).length,
+              uncoveredFiles,
+              ...(scoped
+                ? {
+                    since: since?.headSha,
+                    ...(leftDiff ? { removedFiles: leftDiff } : {}),
+                  }
+                : {}),
+            },
       });
       await recordRun();
     } catch (error) {
