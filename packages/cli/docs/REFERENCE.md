@@ -168,10 +168,11 @@ never reads your local Claude Code or Codex credentials (`~/.claude`,
 `~/.codex`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), and redacts anything shaped
 like a provider key from its output. The key goes over HTTPS (plain HTTP only
 to a localhost backend) to the backend chosen by `--api-url`, `GITDOG_API_URL`
-or your login; `set` names that backend
-first when it is not Gitdog's default. Gitdog stores the key encrypted and
-never returns it. Usage on your key is not capped by Gitdog, so set a spend
-limit with your provider.
+or your login. When that is not Gitdog's default backend, `set` names it and
+asks for confirmation before it reads the key; where it cannot prompt (with
+`--stdin`, `--json` or outside a terminal) it stops unless you pass `--yes`.
+Gitdog stores the key encrypted and never returns it. Usage on your key is not
+capped by Gitdog, so set a spend limit with your provider.
 
 ## Configure every automation setting
 

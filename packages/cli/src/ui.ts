@@ -28,18 +28,20 @@ export const DOG = String.raw`
                 ▀▀▀▀
 `;
 
+// Any sk- token long enough for the server to accept as a provider key.
+const PROVIDER_KEY_SHAPE = /\bsk-[A-Za-z0-9_-]{20,}/g;
+// Known key prefixes, long unbroken tokens, or a letter next to a digit, which
+// random keys contain and names such as sk-react-native-components do not.
+const PROVIDER_KEY_SIGNS =
+  /^sk-(?:(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20}|[A-Za-z0-9]{40})|[A-Za-z]\d|\d[A-Za-z]/;
+
 export function redactSecrets(value: string): string {
-  return (
-    value
-      .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, "[redacted token]")
-      .replace(/\bgdk_[a-f0-9]{64}\b/g, "[redacted API key]")
-      // Anthropic and OpenAI keys, should any error ever echo one. Only real
-      // key shapes, so names such as sk-react-native-components survive.
-      .replace(
-        /\bsk-(?:(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{40,})/g,
-        "[redacted provider key]",
-      )
-  );
+  return value
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, "[redacted token]")
+    .replace(/\bgdk_[a-f0-9]{64}\b/g, "[redacted API key]")
+    .replace(PROVIDER_KEY_SHAPE, (token) =>
+      PROVIDER_KEY_SIGNS.test(token) ? "[redacted provider key]" : token,
+    );
 }
 // C1 controls and bidirectional overrides can drive or spoof terminals.
 const UNSAFE_UNICODE = /[\u0080-\u009f\u202a-\u202e\u2066-\u2069]/g;
@@ -176,8 +178,13 @@ export class Ui {
     rows.forEach((row) => process.stdout.write(`${line(row)}\n`));
   }
 
+  /** Whether ask() and confirm() can prompt the user. */
+  get interactive(): boolean {
+    return !this.json && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  }
+
   async ask(question: string, fallback?: string): Promise<string> {
-    if (this.json || !process.stdin.isTTY || !process.stdout.isTTY) {
+    if (!this.interactive) {
       throw new Error(
         "This command needs input. Supply explicit arguments for non-interactive use.",
       );

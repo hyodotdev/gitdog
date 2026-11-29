@@ -680,11 +680,15 @@ export function createProgram(
           "Never pass an API key as an argument. Run provider-keys set without it to be prompted, or pipe it with --stdin.",
         );
       // A custom backend (--api-url, GITDOG_API_URL or an earlier login) is
-      // named before the key is read, so it is never sent somewhere unseen.
-      if (new URL(apiUrl).origin !== new URL(DEFAULT_API_URL).origin)
-        ui.warn(
-          `This key will be sent to ${new URL(apiUrl).host}, not Gitdog's default backend.`,
-        );
+      // named and confirmed before the key is read, so it is never sent
+      // somewhere unseen.
+      if (new URL(apiUrl).origin !== new URL(DEFAULT_API_URL).origin) {
+        const notice = `This key will be sent to ${new URL(apiUrl).host}, not Gitdog's default backend.`;
+        if (!flag(opts.yes) && !ui.interactive)
+          throw new Error(`${notice} Add --yes to confirm.`);
+        ui.warn(notice);
+        await ui.confirm("Send the key to this backend?", flag(opts.yes));
+      }
       // The key never comes from argv, so it stays out of shell history and
       // process listings.
       const apiKey = flag(opts.stdin)
