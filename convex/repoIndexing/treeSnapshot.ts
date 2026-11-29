@@ -1,3 +1,5 @@
+import { compareValues } from "convex/values";
+
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
@@ -88,6 +90,16 @@ export function getIndexableRepositoryFiles(
 
     return [{ path: item.path, sha: item.sha, size: item.size }];
   });
+}
+
+/**
+ * Sort files the way the file-map path index orders them, so consecutive
+ * snapshot pages cover consecutive ranges of that index.
+ */
+export function sortRepositoryFilesByPath(
+  files: ReadonlyArray<RepositoryTreeSnapshotFile>,
+): Array<RepositoryTreeSnapshotFile> {
+  return [...files].sort((a, b) => compareValues(a.path, b.path));
 }
 
 export function buildRepositoryTreeSnapshotPages(

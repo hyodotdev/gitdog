@@ -5,7 +5,11 @@ import { internal } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import schema from "../../../convex/schema";
 import { RAG_CHUNKER_VERSION } from "../../../convex/ragV2/chunkPaths";
-import { REFERENCED_BLOB_RECHECK_MS } from "../../../convex/repoIndexing/mutation";
+import {
+  FILE_MAP_RANGE_SCAN_LIMIT,
+  REFERENCED_BLOB_RECHECK_MS,
+  REMOVED_FILE_MAP_VERSION,
+} from "../../../convex/repoIndexing/mutation";
 
 const modules = import.meta.glob("../../../convex/**/*.ts");
 type Backend = ReturnType<typeof convexTest>;
@@ -137,6 +141,330 @@ function publication(userId: Id<"users">, repositoryId: Id<"repositories">) {
     expectedIndexVersion: 4,
   };
 }
+
+function treeFile(filePath: string, sha256: string) {
+  return { filePath, sha256, language: "typescript", size: 10, isText: true };
+}
+
+async function readFileMaps(t: Backend, repositoryId: Id<"repositories">) {
+  return await t.run((ctx) =>
+    ctx.db
+      .query("repoFileMap")
+      .withIndex("by_repository_and_path", (q) =>
+        q.eq("repositoryId", repositoryId),
+      )
+      .collect(),
+  );
+}
+
+async function cancelScheduledFunctions(t: Backend) {
+  await t.run(async (ctx) => {
+    for (const job of await ctx.db.system
+      .query("_scheduled_functions")
+      .take(100)) {
+      if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+    }
+  });
+}
+
+describe("path-ordered file map diff", () => {
+  it("writes nothing for unchanged maps and reports changed and new paths", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, repositoryId } = await insertIndexingRepository(t);
+    await insertFileMap(t, repositoryId, "a/same.ts", "sha-same");
+    await insertFileMap(t, repositoryId, "b/edited.ts", "sha-old");
+    const before = await readFileMaps(t, repositoryId);
+
+    const result = await t.mutation(
+      internal.repoIndexing.mutation.diffFileMapRange,
+      {
+        ...publication(userId, repositoryId),
+        files: [
+          treeFile("a/added.ts", "sha-added"),
+          treeFile("a/same.ts", "sha-same"),
+          treeFile("b/edited.ts", "sha-new"),
+        ],
+        toEnd: true,
+      },
+    );
+
+    expect(result).toEqual({ changedPaths: ["a/added.ts", "b/edited.ts"] });
+    expect(await readFileMaps(t, repositoryId)).toEqual(before);
+  });
+
+  it("marks only the stored paths of its range that left the tree", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, repositoryId } = await insertIndexingRepository(t);
+    for (const path of ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts"]) {
+      await insertFileMap(t, repositoryId, path, `sha-${path}`);
+    }
+
+    // The page covers (a.ts, e.ts]: c.ts and d.ts are gone, a.ts and f.ts
+    // belong to the pages around it.
+    const result = await t.mutation(
+      internal.repoIndexing.mutation.diffFileMapRange,
+      {
+        ...publication(userId, repositoryId),
+        afterPath: "a.ts",
+        files: [treeFile("b.ts", "sha-b.ts"), treeFile("e.ts", "sha-e.ts")],
+        toEnd: false,
+      },
+    );
+
+    expect(result).toEqual({ changedPaths: [] });
+    expect(
+      (await readFileMaps(t, repositoryId)).map((map) => [
+        map.filePath,
+        map.indexVersion,
+      ]),
+    ).toEqual([
+      ["a.ts", 3],
+      ["b.ts", 3],
+      ["c.ts", REMOVED_FILE_MAP_VERSION],
+      ["d.ts", REMOVED_FILE_MAP_VERSION],
+      ["e.ts", 3],
+      ["f.ts", 3],
+    ]);
+  });
+
+  it("marks every stored path after the last page of the tree", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, repositoryId } = await insertIndexingRepository(t);
+    await insertFileMap(t, repositoryId, "kept.ts", "sha-kept");
+    await insertFileMap(t, repositoryId, "z/removed.ts", "sha-removed");
+
+    await t.mutation(internal.repoIndexing.mutation.diffFileMapRange, {
+      ...publication(userId, repositoryId),
+      files: [treeFile("kept.ts", "sha-kept")],
+      toEnd: true,
+    });
+    expect(
+      (await readFileMaps(t, repositoryId)).map((map) => map.indexVersion),
+    ).toEqual([3, REMOVED_FILE_MAP_VERSION]);
+
+    // An empty tree removes everything that is stored.
+    await t.mutation(internal.repoIndexing.mutation.diffFileMapRange, {
+      ...publication(userId, repositoryId),
+      files: [],
+      toEnd: true,
+    });
+    expect(
+      (await readFileMaps(t, repositoryId)).map((map) => map.indexVersion),
+    ).toEqual([REMOVED_FILE_MAP_VERSION, REMOVED_FILE_MAP_VERSION]);
+  });
+
+  it("restores a path that an unfinished generation marked as removed", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, repositoryId } = await insertIndexingRepository(t);
+    const mapId = await insertFileMap(
+      t,
+      repositoryId,
+      "back.ts",
+      "sha-back",
+      REMOVED_FILE_MAP_VERSION,
+    );
+
+    const result = await t.mutation(
+      internal.repoIndexing.mutation.diffFileMapRange,
+      {
+        ...publication(userId, repositoryId),
+        files: [treeFile("back.ts", "sha-back")],
+        toEnd: true,
+      },
+    );
+
+    expect(result).toEqual({ changedPaths: [] });
+    expect(await t.run((ctx) => ctx.db.get(mapId))).toMatchObject({
+      indexVersion: 4,
+    });
+  });
+
+  it("rejects files that are not in path order", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, repositoryId } = await insertIndexingRepository(t);
+    const mapId = await insertFileMap(t, repositoryId, "a.ts", "sha-a");
+
+    await expect(
+      t.mutation(internal.repoIndexing.mutation.diffFileMapRange, {
+        ...publication(userId, repositoryId),
+        files: [treeFile("b.ts", "sha-b"), treeFile("a.ts", "sha-a")],
+        toEnd: true,
+      }),
+    ).rejects.toThrow("not in path order");
+    await expect(
+      t.mutation(internal.repoIndexing.mutation.diffFileMapRange, {
+        ...publication(userId, repositoryId),
+        afterPath: "b.ts",
+        files: [treeFile("a.ts", "sha-a")],
+        toEnd: true,
+      }),
+    ).rejects.toThrow("not in path order");
+    expect(await t.run((ctx) => ctx.db.get(mapId))).toMatchObject({
+      indexVersion: 3,
+    });
+  });
+
+  it("refuses path-ordered work for a generation it does not own", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, repositoryId } = await insertIndexingRepository(t);
+    const mapId = await insertFileMap(t, repositoryId, "gone.ts", "sha-gone");
+
+    expect(
+      await t.mutation(internal.repoIndexing.mutation.diffFileMapRange, {
+        ...publication(userId, repositoryId),
+        expectedIndexVersion: 3,
+        files: [],
+        toEnd: true,
+      }),
+    ).toBe("stale");
+    expect(await t.run((ctx) => ctx.db.get(mapId))).toMatchObject({
+      indexVersion: 3,
+    });
+  });
+
+  it("resumes a range that holds more maps than one transaction scans", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, repositoryId } = await insertIndexingRepository(t);
+    const removedCount = FILE_MAP_RANGE_SCAN_LIMIT + 3;
+    const removedPath = (index: number) =>
+      `removed/${String(index).padStart(4, "0")}.ts`;
+    await t.run(async (ctx) => {
+      const now = Date.now();
+      for (let index = 0; index < removedCount; index++) {
+        await ctx.db.insert("repoFileMap", {
+          repositoryId,
+          filePath: removedPath(index),
+          sha256: `sha-${index}`,
+          size: 10,
+          isText: true,
+          indexVersion: 3,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    });
+    await insertFileMap(t, repositoryId, "a/same.ts", "sha-same");
+    await insertFileMap(t, repositoryId, "z/same.ts", "sha-same");
+    const files = [
+      treeFile("a/same.ts", "sha-same"),
+      treeFile("z/added.ts", "sha-added"),
+      treeFile("z/same.ts", "sha-same"),
+    ];
+
+    const first = await t.mutation(
+      internal.repoIndexing.mutation.diffFileMapRange,
+      { ...publication(userId, repositoryId), files, toEnd: true },
+    );
+    // The scan ended inside the removed paths, one map after a/same.ts.
+    expect(first).toEqual({
+      changedPaths: [],
+      resumeAfter: removedPath(FILE_MAP_RANGE_SCAN_LIMIT - 2),
+    });
+
+    const second = await t.mutation(
+      internal.repoIndexing.mutation.diffFileMapRange,
+      {
+        ...publication(userId, repositoryId),
+        afterPath: removedPath(FILE_MAP_RANGE_SCAN_LIMIT - 2),
+        files: files.slice(1),
+        toEnd: true,
+      },
+    );
+    expect(second).toEqual({ changedPaths: ["z/added.ts"] });
+
+    const maps = await readFileMaps(t, repositoryId);
+    expect(
+      maps.filter((map) => map.indexVersion === REMOVED_FILE_MAP_VERSION),
+    ).toHaveLength(removedCount);
+    expect(
+      maps
+        .filter((map) => map.indexVersion !== REMOVED_FILE_MAP_VERSION)
+        .map((map) => map.filePath),
+    ).toEqual(["a/same.ts", "z/same.ts"]);
+  });
+
+  it("deletes only the marked maps at cleanup and publishes the path layout", async () => {
+    const t = convexTest(schema, modules);
+    const { repositoryId } = await insertIndexingRepository(t);
+    await insertFileMap(t, repositoryId, "kept.ts", "sha-kept", 2);
+    await insertFileMap(
+      t,
+      repositoryId,
+      "removed.ts",
+      "sha-removed",
+      REMOVED_FILE_MAP_VERSION,
+    );
+    await insertChunk(t, repositoryId, "kept.ts");
+    await insertChunk(t, repositoryId, "removed.ts");
+
+    const result = await t.mutation(
+      internal.repoIndexing.mutation.continueFileMapCleanup,
+      {
+        repositoryId,
+        expectedIndexVersion: 4,
+        totalFiles: 1,
+        pathOrdered: true,
+      },
+    );
+    expect(result).toMatchObject({ accepted: true, completed: true });
+
+    const state = await t.run(async (ctx) => ({
+      repository: await ctx.db.get(repositoryId),
+      chunks: await ctx.db
+        .query("repoChunks")
+        .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
+        .collect(),
+    }));
+    expect(state.repository).toMatchObject({
+      indexStatus: "completed",
+      fileMapLayout: "path_v1",
+    });
+    expect(
+      (await readFileMaps(t, repositoryId)).map((map) => [
+        map.filePath,
+        map.indexVersion,
+      ]),
+    ).toEqual([["kept.ts", 2]]);
+    expect(state.chunks.map((chunk) => chunk.path)).toEqual(["kept.ts"]);
+    await cancelScheduledFunctions(t);
+  });
+
+  it("reads maps of every generation only once the path layout is published", async () => {
+    const t = convexTest(schema, modules);
+    const { repositoryId } = await insertIndexingRepository(t);
+    await insertFileMap(t, repositoryId, "old.ts", "sha-old", 2);
+    await insertFileMap(t, repositoryId, "new.ts", "sha-new", 4);
+    await t.run(async (ctx) => {
+      for (const map of await ctx.db.query("repoFileMap").collect()) {
+        await ctx.db.patch(map._id, { ragPending: true });
+      }
+    });
+    const read = async () => ({
+      paths: (
+        await t.query(
+          internal.repoIndexing.internalQuery.getRepositoryFilePathsPage,
+          { repositoryId, indexVersion: 4 },
+        )
+      ).paths,
+      pending: (
+        await t.query(
+          internal.repoIndexing.internalQuery.getRepositoryFilesPage,
+          { repositoryId, indexVersion: 4, pendingOnly: true },
+        )
+      ).files.map((file) => file.path),
+    });
+
+    expect(await read()).toEqual({ paths: ["new.ts"], pending: ["new.ts"] });
+
+    await t.run((ctx) =>
+      ctx.db.patch(repositoryId, { fileMapLayout: "path_v1" }),
+    );
+    expect(await read()).toEqual({
+      paths: ["new.ts", "old.ts"],
+      pending: ["new.ts", "old.ts"],
+    });
+  });
+});
 
 describe("unchanged file reuse", () => {
   it("moves unchanged maps to the new generation and reports changed paths", async () => {

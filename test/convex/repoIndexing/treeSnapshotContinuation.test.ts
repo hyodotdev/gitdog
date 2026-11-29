@@ -967,6 +967,105 @@ describe("repository tree snapshot continuations", () => {
     );
   });
 
+  it("leaves unchanged file maps untouched when a later push changes other files", async () => {
+    const t = convexTest(schema, modules);
+    const repositoryId = await insertPendingRepository(t);
+    let tree: Array<[path: string, sha: string]> = [
+      ["z.png", "z-1"],
+      ["b.png", "b-1"],
+      ["a/removed.png", "removed-1"],
+    ];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = requestUrl(input);
+      if (url === AUTHORITATIVE_REPOSITORY_URL) {
+        return Response.json({
+          id: GITHUB_REPOSITORY_ID,
+          full_name: "owner/large-repo",
+          default_branch: "main",
+          visibility: "public",
+          private: false,
+          license: { key: "mit", spdx_id: "MIT" },
+        });
+      }
+      if (
+        url === "https://api.github.com/repos/owner/large-repo/commits/main"
+      ) {
+        return Response.json({
+          sha: "commit-sha",
+          commit: { tree: { sha: "tree-sha" } },
+        });
+      }
+      if (url.endsWith("/git/trees/tree-sha?recursive=1")) {
+        return Response.json({
+          truncated: false,
+          tree: tree.map(([path, sha]) => ({
+            path,
+            mode: "100644",
+            type: "blob",
+            sha,
+            size: 100,
+          })),
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+    const readFileMaps = () =>
+      t.run((ctx) =>
+        ctx.db
+          .query("repoFileMap")
+          .withIndex("by_repository_and_path", (q) =>
+            q.eq("repositoryId", repositoryId),
+          )
+          .collect(),
+      );
+
+    await expect(
+      t.action(internal.repoIndexing.action.indexRepository, {
+        repositoryId,
+        expectedIndexVersion: 1,
+      }),
+    ).resolves.toMatchObject({ success: true, filesIndexed: 3 });
+    const firstMaps = await readFileMaps();
+    expect(firstMaps.map((map) => map.filePath)).toEqual([
+      "a/removed.png",
+      "b.png",
+      "z.png",
+    ]);
+
+    tree = [
+      ["z.png", "z-1"],
+      ["c/added.png", "added-1"],
+      ["b.png", "b-2"],
+    ];
+    await t.run((ctx) =>
+      ctx.db.patch(repositoryId, {
+        indexVersion: 2,
+        indexStatus: "pending",
+        ragStatus: "pending",
+      }),
+    );
+    await expect(
+      t.action(internal.repoIndexing.action.indexRepository, {
+        repositoryId,
+        expectedIndexVersion: 2,
+      }),
+    ).resolves.toMatchObject({ success: true, filesIndexed: 3 });
+
+    const secondMaps = await readFileMaps();
+    expect(
+      secondMaps.map((map) => [map.filePath, map.sha256, map.indexVersion]),
+    ).toEqual([
+      ["b.png", "b-2", 2],
+      ["c/added.png", "added-1", 2],
+      ["z.png", "z-1", 1],
+    ]);
+    expect(secondMaps[2]).toEqual(firstMaps[2]);
+    expect(await t.run((ctx) => ctx.db.get(repositoryId))).toMatchObject({
+      indexStatus: "completed",
+      fileMapLayout: "path_v1",
+    });
+  });
+
   it("stores every recognized text file for RAG and read_file", async () => {
     const t = convexTest(schema, modules);
     const repositoryId = await insertPendingRepository(t);

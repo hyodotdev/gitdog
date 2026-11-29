@@ -718,6 +718,10 @@ const applicationTables = {
     indexRateLimitRetryToken: v.optional(v.string()),
     indexRateLimitRetryAt: v.optional(v.number()),
     indexTreeSnapshotId: v.optional(v.id("repoTreeSnapshots")),
+    // Set once a file generation finishes without restamping unchanged file
+    // maps. From then on every stored map is current, whatever its
+    // indexVersion; until then readers take the maps of the generation.
+    fileMapLayout: v.optional(v.literal("path_v1")),
     ragStatus: v.union(
       v.literal("pending"),
       v.literal("indexing"),
@@ -1334,6 +1338,8 @@ const applicationTables = {
     language: v.optional(v.string()),
     size: v.number(),
     isText: v.boolean(), // Whether file is text or binary
+    // Generation that last wrote the row, or -1 once the path left the tree
+    // and waits for cleanup.
     indexVersion: v.number(),
     // True while this path's chunks do not reflect sha256. Only these paths
     // are re-chunked; a successful RAG pass clears the flag.
@@ -1367,6 +1373,9 @@ const applicationTables = {
     treeSha: v.string(),
     totalFiles: v.number(),
     totalPages: v.number(),
+    // Files are sorted in file-map path order across pages, so each page can
+    // be compared with the stored maps of its path range.
+    pathOrdered: v.optional(v.boolean()),
     nextPageIndex: v.optional(v.number()),
     traversalState: v.optional(v.literal("traversing")),
     traversalRequestCount: v.optional(v.number()),

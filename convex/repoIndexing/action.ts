@@ -1,5 +1,5 @@
 import { internalAction } from "../_generated/server";
-import { v } from "convex/values";
+import { compareValues, v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { GenericActionCtx } from "convex/server";
@@ -23,6 +23,7 @@ import {
   getRepositoryTreeSnapshotAppendBatch,
   REPOSITORY_TREE_SNAPSHOT_PAGE_SIZE,
   REPOSITORY_TREE_TRAVERSAL_ITEMS_PER_ACTION,
+  sortRepositoryFilesByPath,
   type RepositoryTreeSnapshotFile,
 } from "./treeSnapshot";
 
@@ -447,6 +448,7 @@ export async function persistRepositoryTreeSnapshot(
     commitSha: string;
     treeSha: string;
     pages: Array<Array<RepositoryTreeSnapshotFile>>;
+    pathOrdered?: boolean;
   },
 ): Promise<Id<"repoTreeSnapshots"> | null> {
   const totalFiles = args.pages.reduce((total, page) => total + page.length, 0);
@@ -460,6 +462,7 @@ export async function persistRepositoryTreeSnapshot(
       treeSha: args.treeSha,
       totalFiles,
       totalPages: args.pages.length,
+      pathOrdered: args.pathOrdered,
     },
   );
   if (!begun) {
@@ -1075,14 +1078,11 @@ export const indexRepository = internalAction({
       }
 
       let treeSnapshotId: Id<"repoTreeSnapshots">;
-      let currentPage: {
+      let currentPage: RepositoryTreePage & {
         defaultBranch: string;
         commitSha: string;
         treeSha: string;
         totalFiles: number;
-        totalPages: number;
-        pageIndex: number;
-        files: Array<RepositoryTreeSnapshotFile>;
       };
       if (!isContinuation) {
         if (!authoritativeMetadata) {
@@ -1190,7 +1190,9 @@ export const indexRepository = internalAction({
           "This may take a moment for large repositories...",
         );
 
-        const files = getIndexableRepositoryFiles(tree);
+        const files = sortRepositoryFilesByPath(
+          getIndexableRepositoryFiles(tree),
+        );
         const pages = buildRepositoryTreeSnapshotPages(files);
         const attachedSnapshotId = await persistRepositoryTreeSnapshot(ctx, {
           repositoryId: args.repositoryId,
@@ -1199,6 +1201,7 @@ export const indexRepository = internalAction({
           commitSha,
           treeSha,
           pages,
+          pathOrdered: true,
         });
         if (!attachedSnapshotId) {
           return {
@@ -1275,7 +1278,7 @@ export const indexRepository = internalAction({
           expectedGithubRepositoryId: verifiedRepo.githubRepositoryId,
           expectedGithubRepo: indexingGithubRepo,
         },
-        currentPage.files,
+        currentPage,
         getGitHubToken,
         currentVersion,
         args.fileOffset ?? 0,
@@ -1394,6 +1397,7 @@ export const indexRepository = internalAction({
           repositoryId: args.repositoryId,
           expectedIndexVersion: currentVersion,
           totalFiles: currentPage.totalFiles,
+          pathOrdered: currentPage.pathOrdered,
         },
       );
       if (!cleanup.accepted) {
@@ -1889,6 +1893,74 @@ export async function fetchRepositoryTree(
   return result.tree;
 }
 
+type RepositoryTreePage = {
+  pageIndex: number;
+  totalPages: number;
+  files: Array<RepositoryTreeSnapshotFile>;
+  pathOrdered: boolean;
+  // Last path of the page before this one in a path-ordered tree.
+  previousPath?: string;
+};
+
+/**
+ * Find the files of one page batch whose stored maps are missing or differ.
+ * Unchanged files need no blob lookups, uploads, or re-chunking.
+ */
+async function findChangedPaths(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ctx: GenericActionCtx<any>,
+  publication: FileBlobPublicationIdentity & {
+    repositoryId: Id<"repositories">;
+    expectedIndexVersion: number;
+  },
+  page: RepositoryTreePage,
+  pageBatch: Array<RepositoryTreeSnapshotFile>,
+  batchOffset: number,
+): Promise<Set<string>> {
+  let files = pageBatch.map((file) => ({
+    filePath: file.path,
+    sha256: file.sha,
+    language: getLanguageFromPath(file.path),
+    size: file.size ?? 0,
+    isText: isTextFile(file.path),
+  }));
+  if (!page.pathOrdered) {
+    const reuse = await ctx.runMutation(
+      internal.repoIndexing.mutation.reuseUnchangedFileMaps,
+      { ...publication, files },
+    );
+    if (reuse === "stale") {
+      throw new Error("stale repository indexing generation");
+    }
+    return new Set(reuse.changedPaths);
+  }
+
+  const changedPaths = new Set<string>();
+  let afterPath =
+    batchOffset > 0 ? page.files[batchOffset - 1].path : page.previousPath;
+  for (;;) {
+    const diff = await ctx.runMutation(
+      internal.repoIndexing.mutation.diffFileMapRange,
+      {
+        ...publication,
+        files,
+        afterPath,
+        toEnd: page.pageIndex + 1 >= page.totalPages,
+      },
+    );
+    if (diff === "stale") {
+      throw new Error("stale repository indexing generation");
+    }
+    for (const path of diff.changedPaths) changedPaths.add(path);
+    const resumeAfter = diff.resumeAfter;
+    if (resumeAfter === undefined) return changedPaths;
+    afterPath = resumeAfter;
+    files = files.filter(
+      (file) => compareValues(file.filePath, resumeAfter) > 0,
+    );
+  }
+}
+
 /**
  * Process repository tree and create file mappings
  * Stores blobs for recognized text files and metadata-only mappings otherwise.
@@ -1899,7 +1971,7 @@ async function processRepositoryTreeBatch(
   repositoryId: Id<"repositories">,
   githubRepo: string,
   publicationIdentity: FileBlobPublicationIdentity,
-  files: Array<RepositoryTreeSnapshotFile>,
+  page: RepositoryTreePage,
   getToken: GitHubTokenProvider,
   indexVersion: number,
   offset: number,
@@ -1908,32 +1980,19 @@ async function processRepositoryTreeBatch(
     batch: pageBatch,
     nextOffset,
     totalFiles,
-  } = getRepositoryIndexBatch(files, offset);
+  } = getRepositoryIndexBatch(page.files, offset);
 
-  // Unchanged files only move to the new generation; they need no blob
-  // lookups, uploads, or re-chunking.
-  const reuse =
-    pageBatch.length === 0
-      ? { changedPaths: [] }
-      : await ctx.runMutation(
-          internal.repoIndexing.mutation.reuseUnchangedFileMaps,
-          {
-            repositoryId,
-            ...publicationIdentity,
-            expectedIndexVersion: indexVersion,
-            files: pageBatch.map((file) => ({
-              filePath: file.path,
-              sha256: file.sha,
-              language: getLanguageFromPath(file.path),
-              size: file.size ?? 0,
-              isText: isTextFile(file.path),
-            })),
-          },
-        );
-  if (reuse === "stale") {
-    throw new Error("stale repository indexing generation");
-  }
-  const changedPaths = new Set(reuse.changedPaths);
+  const changedPaths = await findChangedPaths(
+    ctx,
+    {
+      repositoryId,
+      ...publicationIdentity,
+      expectedIndexVersion: indexVersion,
+    },
+    page,
+    pageBatch,
+    nextOffset - pageBatch.length,
+  );
   const batch = pageBatch.filter((file) => changedPaths.has(file.path));
 
   for (let i = 0; i < batch.length; i += FILE_INDEX_CONCURRENCY) {

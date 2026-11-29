@@ -1,4 +1,4 @@
-import { internalQuery } from "../_generated/server";
+import { internalQuery, type QueryCtx } from "../_generated/server";
 import type { Doc } from "../_generated/dataModel";
 import { v } from "convex/values";
 import { readRepositoryAiAccessSnapshot } from "../repositories/aiReadiness";
@@ -20,6 +20,30 @@ interface RepositoryFilePageItem {
 }
 
 const STALE_FILE_BLOB_BATCH_SIZE = 100;
+
+/** Whether every stored file map is current, so readers ignore generations. */
+function usesPathFileMapLayout(repository: Doc<"repositories">): boolean {
+  return repository.fileMapLayout === "path_v1";
+}
+
+/** The file maps AI may read for the repository's current generation. */
+function queryCurrentFileMaps(
+  ctx: QueryCtx,
+  repository: Doc<"repositories">,
+  indexVersion: number,
+) {
+  return usesPathFileMapLayout(repository)
+    ? ctx.db
+        .query("repoFileMap")
+        .withIndex("by_repository_and_path", (q) =>
+          q.eq("repositoryId", repository._id),
+        )
+    : ctx.db
+        .query("repoFileMap")
+        .withIndex("by_index_version", (q) =>
+          q.eq("repositoryId", repository._id).eq("indexVersion", indexVersion),
+        );
+}
 
 interface RepositoryFilesPage {
   files: Array<RepositoryFilePageItem>;
@@ -175,6 +199,7 @@ export const getIndexTreeSnapshotPage = internalQuery({
             totalPages: 0,
             pageIndex: 0,
             files: [],
+            pathOrdered: snapshot.pathOrdered === true,
           }
         : null;
     }
@@ -182,14 +207,26 @@ export const getIndexTreeSnapshotPage = internalQuery({
       return null;
     }
 
-    const page = await ctx.db
-      .query("repoTreeSnapshotPages")
-      .withIndex("by_snapshot_and_page", (q) =>
-        q.eq("snapshotId", args.snapshotId).eq("pageIndex", args.pageIndex),
-      )
-      .first();
+    const readPage = (pageIndex: number) =>
+      ctx.db
+        .query("repoTreeSnapshotPages")
+        .withIndex("by_snapshot_and_page", (q) =>
+          q.eq("snapshotId", args.snapshotId).eq("pageIndex", pageIndex),
+        )
+        .first();
+    const page = await readPage(args.pageIndex);
     if (!page) {
       return null;
+    }
+    // A path-ordered page is compared with the stored maps after the last
+    // path of the page before it.
+    let previousPath: string | undefined;
+    if (snapshot.pathOrdered === true && args.pageIndex > 0) {
+      const previousPage = await readPage(args.pageIndex - 1);
+      previousPath = previousPage?.files[previousPage.files.length - 1]?.path;
+      if (previousPath === undefined) {
+        return null;
+      }
     }
 
     return {
@@ -201,6 +238,8 @@ export const getIndexTreeSnapshotPage = internalQuery({
       totalPages: snapshot.totalPages,
       pageIndex: page.pageIndex,
       files: page.files,
+      pathOrdered: snapshot.pathOrdered === true,
+      previousPath,
     };
   },
 });
@@ -266,31 +305,38 @@ export const getRepositoryFiles = internalQuery({
         );
       }
       const pathsToLookup = uniquePaths.slice(0, MAX_PATH_LOOKUPS);
+      const pathLayout = usesPathFileMapLayout(access.repository);
       const results = await Promise.all(
         pathsToLookup.map((filePath) => {
-          return ctx.db
-            .query("repoFileMap")
-            .withIndex("by_repository_version_and_path", (q) =>
-              q
-                .eq("repositoryId", args.repositoryId)
-                .eq("indexVersion", indexVersion)
-                .eq("filePath", filePath),
-            )
-            .first();
+          return pathLayout
+            ? ctx.db
+                .query("repoFileMap")
+                .withIndex("by_repository_and_path", (q) =>
+                  q
+                    .eq("repositoryId", args.repositoryId)
+                    .eq("filePath", filePath),
+                )
+                .first()
+            : ctx.db
+                .query("repoFileMap")
+                .withIndex("by_repository_version_and_path", (q) =>
+                  q
+                    .eq("repositoryId", args.repositoryId)
+                    .eq("indexVersion", indexVersion)
+                    .eq("filePath", filePath),
+                )
+                .first();
         }),
       );
       fileMaps = results.filter((fm): fm is Doc<"repoFileMap"> => fm !== null);
     } else {
       // Use .take(limit) so the limit is enforced at the database level
       // rather than collecting all repo files into memory and slicing.
-      fileMaps = await ctx.db
-        .query("repoFileMap")
-        .withIndex("by_index_version", (q) =>
-          q
-            .eq("repositoryId", args.repositoryId)
-            .eq("indexVersion", indexVersion),
-        )
-        .take(limit);
+      fileMaps = await queryCurrentFileMaps(
+        ctx,
+        access.repository,
+        indexVersion,
+      ).take(limit);
     }
 
     // Get file blobs URLs for each file
@@ -366,7 +412,11 @@ export const getRepositoryFilesPage = internalQuery({
         .paginate({ numItems: pageSize, cursor: args.cursor ?? null });
       const files = await Promise.all(
         pending.page
-          .filter((fileMap) => fileMap.indexVersion === args.indexVersion)
+          .filter(
+            (fileMap) =>
+              usesPathFileMapLayout(access.repository) ||
+              fileMap.indexVersion === args.indexVersion,
+          )
           .map(async (fileMap): Promise<RepositoryFilePageItem> => {
             const blob = fileMap.isText
               ? await ctx.db
@@ -391,17 +441,14 @@ export const getRepositoryFilesPage = internalQuery({
       };
     }
 
-    const page = await ctx.db
-      .query("repoFileMap")
-      .withIndex("by_index_version", (q) =>
-        q
-          .eq("repositoryId", args.repositoryId)
-          .eq("indexVersion", args.indexVersion),
-      )
-      .paginate({
-        numItems: pageSize,
-        cursor: args.cursor ?? null,
-      });
+    const page = await queryCurrentFileMaps(
+      ctx,
+      access.repository,
+      args.indexVersion,
+    ).paginate({
+      numItems: pageSize,
+      cursor: args.cursor ?? null,
+    });
 
     const filesWithUrls = await Promise.all(
       page.page.map(async (fileMap) => {
@@ -462,17 +509,14 @@ export const getRepositoryFilePathsPage = internalQuery({
       return { paths: [], cursor: null, hasMore: false };
     }
 
-    const page = await ctx.db
-      .query("repoFileMap")
-      .withIndex("by_index_version", (q) =>
-        q
-          .eq("repositoryId", args.repositoryId)
-          .eq("indexVersion", args.indexVersion),
-      )
-      .paginate({
-        numItems: Math.min(Math.max(args.limit ?? 64, 1), 100),
-        cursor: args.cursor ?? null,
-      });
+    const page = await queryCurrentFileMaps(
+      ctx,
+      access.repository,
+      args.indexVersion,
+    ).paginate({
+      numItems: Math.min(Math.max(args.limit ?? 64, 1), 100),
+      cursor: args.cursor ?? null,
+    });
 
     return {
       paths: page.page.map((file) => file.filePath),
