@@ -275,6 +275,11 @@
     "args": "{\n    repositoryId: v.id(\"repositories\"),\n  }"
   },
   {
+    "path": "repoIndexing/query:getFileContent",
+    "kind": "query",
+    "args": "{\n    repositoryId: v.id(\"repositories\"),\n    filePath: v.string(),\n  }"
+  },
+  {
     "path": "repoIndexing/query:getFileList",
     "kind": "query",
     "args": "{\n    repositoryId: v.id(\"repositories\"),\n    limit: v.optional(v.number()),\n  }"

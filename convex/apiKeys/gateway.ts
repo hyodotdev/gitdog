@@ -21,6 +21,7 @@ import {
 } from "../repoIndexing/readiness";
 import { getTrustedLearningRepositoryKey } from "../repoLearnings/trust";
 import { findCachedFile } from "../repoIndexing/fileContent";
+import { OUTDATED_CLI_FILE_CONTENT_MESSAGE } from "../repoIndexing/query";
 
 // The only read that is an action: projectApi reads the file this returns.
 export const FILE_CONTENT_PATH = "repoIndexing/fileContent:getFileContent";
@@ -293,6 +294,9 @@ export const execute = internalMutation({
             "Cached files are unavailable while the project is paused.",
           );
         return await findCachedFile(ctx, repo._id, string(args.filePath));
+      // CLI 0.5.x path; remove with repoIndexing/query:getFileContent.
+      case "repoIndexing/query:getFileContent":
+        return apiError("BAD_REQUEST", OUTDATED_CLI_FILE_CONTENT_MESSAGE);
       case "repoLearnings/query:countByRepository": {
         only(args, ["repositoryId"]);
         const page = await ctx.db

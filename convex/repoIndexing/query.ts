@@ -1,6 +1,7 @@
 import { query, type QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { getAuthUserId } from "../_utils/auth";
+import { userError } from "../_utils/userError";
 import { v } from "convex/values";
 import { checkRepositoryAccess } from "../_utils/accessControl";
 import {
@@ -127,6 +128,21 @@ export const getFileList = query({
       .take(limit);
 
     return files;
+  },
+});
+
+export const OUTDATED_CLI_FILE_CONTENT_MESSAGE =
+  "Update the Gitdog CLI to read file content: npx gitdog@latest";
+
+// CLI 0.5.x reads file content here; it moved to the action
+// repoIndexing/fileContent:getFileContent. Remove after a later CLI release.
+export const getFileContent = query({
+  args: {
+    repositoryId: v.id("repositories"),
+    filePath: v.string(),
+  },
+  handler: async () => {
+    userError("BAD_REQUEST", OUTDATED_CLI_FILE_CONTENT_MESSAGE);
   },
 });
 

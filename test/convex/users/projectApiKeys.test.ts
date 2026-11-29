@@ -4,6 +4,7 @@ import { api, internal } from "../../../convex/_generated/api";
 import schema from "../../../convex/schema";
 import { hashApiKey } from "../../../convex/apiKeys/security";
 import { FILE_CONTENT_MAX_BYTES } from "../../../convex/repoIndexing/fileContent";
+import { OUTDATED_CLI_FILE_CONTENT_MESSAGE } from "../../../convex/repoIndexing/query";
 import { asUser } from "../../helpers/auth";
 
 const modules = {
@@ -24,6 +25,8 @@ const modules = {
     import("../../../convex/repositories/mutation"),
   "../../../convex/repoIndexing/fileContent.ts": () =>
     import("../../../convex/repoIndexing/fileContent"),
+  "../../../convex/repoIndexing/query.ts": () =>
+    import("../../../convex/repoIndexing/query"),
 };
 const settings = {
   issueAssistantEnabled: true,
@@ -794,6 +797,31 @@ describe("project API key lifecycle and isolation", () => {
 
     await f.owner.mutation(api.apiKeys.mutation.revoke, { keyId: key.keyId });
     expect((await read("src/small.ts")).status).toBe(401);
+  });
+
+  it("tells CLI 0.5.x to update when it reads file content", async () => {
+    const f = await fixture();
+    const key = await f.create();
+    const args = { repositoryId: f.ids.repositoryId, filePath: "src/a.ts" };
+    const response = await f.t.fetch("/v1/cli", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Gitdog-Api-Key": key.key,
+      },
+      body: JSON.stringify({
+        kind: "query",
+        path: "repoIndexing/query:getFileContent",
+        args,
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.message).toBe(
+      OUTDATED_CLI_FILE_CONTENT_MESSAGE,
+    );
+    await expect(
+      f.owner.query(api.repoIndexing.query.getFileContent, args),
+    ).rejects.toThrow(OUTDATED_CLI_FILE_CONTENT_MESSAGE);
   });
 
   it("bounds request bodies and rejects malformed requests without leaking secrets", async () => {
