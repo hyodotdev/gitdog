@@ -10,8 +10,10 @@ import {
 } from "../_ai/providerResolution";
 import { analyzeIssueFormatting } from "../_ai/issueFormatting/workflow";
 import { analyzeIssueWithTools } from "../_ai/issueAnalysis/agenticWorkflow";
-import { githubTextBlock } from "../_ai/untrustedText";
-import { renderFollowUpPromptMessage } from "./internalMutation";
+import {
+  githubTextBlock,
+  renderFollowUpPromptMessage,
+} from "../_ai/untrustedText";
 import {
   ISSUE_FORMATTING_SYSTEM_PROMPT,
   createIssueFormattingUserPrompt,

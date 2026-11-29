@@ -3,7 +3,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { v } from "convex/values";
 import { validateAiResponse } from "../_ai/responseValidation";
-import { githubTextBlock } from "../_ai/untrustedText";
+import { CHANGE_REQUEST_PREFIX } from "../_ai/untrustedText";
 import { getRepositoryAiReadiness } from "../repositories/aiReadiness";
 import { normalizeGitdogMentionBody } from "../github/helpers";
 import {
@@ -105,36 +105,6 @@ export function buildFollowUpChatHistory(
   });
 
   return chatHistory;
-}
-
-const CHANGE_REQUEST_PREFIX = "Request changes: ";
-
-/**
- * One chat message as the follow-up prompt shows it. A GitHub comment is
- * stored as "[login]: body": the login is GitHub's, the body is the
- * commenter's, so the body goes in a block it cannot end to pose as
- * another speaker. A change request the owner wrote in Gitdog has no login.
- */
-export function renderFollowUpPromptMessage(
-  message: { role: "user" | "assistant"; content: string },
-  maintainers: string[],
-): string {
-  const content = stripExecutionMarkers(message.content);
-  if (message.role === "assistant") return `[Gitdog (AI)]: ${content}`;
-  if (content.startsWith(CHANGE_REQUEST_PREFIX)) {
-    return `[Repository owner, in Gitdog]: ${content}`;
-  }
-  const comment = /^\[(.+?)\]: ([\s\S]*)$/.exec(content);
-  if (!comment) return githubTextBlock("comment", content);
-  // Older rows labelled maintainers in the login itself.
-  const login = comment[1].replace(/ \[Maintainer\]$/, "");
-  const isMaintainer = maintainers.some(
-    (maintainer) => maintainer.toLowerCase() === login.toLowerCase(),
-  );
-  return githubTextBlock("comment", comment[2], {
-    author: login,
-    ...(isMaintainer ? { maintainer: "true" } : {}),
-  });
 }
 
 type ActiveTicketWorkflow = {
