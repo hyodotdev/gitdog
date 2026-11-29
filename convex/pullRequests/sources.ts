@@ -1,10 +1,28 @@
+import type { VerifiedRepositoryAccess } from "../github/repositoryIdentity";
 import {
   ReviewContextLimitError,
   reviewFailureCause,
+  runReviewRequest,
   type ModelFailure,
 } from "./errors";
+import { readReviewFile } from "./github";
 import { MAX_FILE_READS, SOURCE_BUDGET_CHARS, SUGGESTED_PATHS } from "./limits";
+import type { ChangedFile } from "./review";
 import type { ReviewSession } from "./session";
+
+export function readReviewSource(
+  access: VerifiedRepositoryAccess,
+  path: string,
+  commit: string,
+  changed?: ChangedFile,
+  onWindowed?: () => void,
+  windowFrom?: number,
+) {
+  return runReviewRequest(
+    { operation: "Read GitHub source file", file: { path, commit } },
+    () => readReviewFile(access, path, commit, changed, onWindowed, windowFrom),
+  );
+}
 
 export function knownPaths(session: ReviewSession, ref: "head" | "base") {
   return ref === "head" ? session.headPaths : session.basePaths;

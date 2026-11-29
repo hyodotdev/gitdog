@@ -4,7 +4,7 @@ import {
   getGitdogMentionNames,
   isGitdogBot,
 } from "./botIdentity";
-import { withoutQuotesAndCode } from "../pullRequests/commands";
+import { withoutQuotesAndCode } from "../_utils/markdown";
 
 const GITHUB_APP_REQUEST_TIMEOUT_MS = 15_000;
 const GITHUB_API_REQUEST_TIMEOUT_MS = 30_000;

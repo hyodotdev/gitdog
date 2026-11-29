@@ -3,31 +3,14 @@ import {
   BATCH_REVIEW_THRESHOLD,
   changedSince,
   PullRequestDiffBudgetError,
-  readReviewFile,
   REVIEW_DIFF_BUDGET,
   snapshot,
   splitReviewDiff,
   type PullRequest,
 } from "./github";
-import { runReviewRequest } from "./errors";
 import { hasReviewablePatch, type ChangedFile } from "./review";
 
-// What a review reads from a pull request: which part of its diff, and its
-// source files at a commit.
-
-export function readReviewSource(
-  access: VerifiedRepositoryAccess,
-  path: string,
-  commit: string,
-  changed?: ChangedFile,
-  onWindowed?: () => void,
-  windowFrom?: number,
-) {
-  return runReviewRequest(
-    { operation: "Read GitHub source file", file: { path, commit } },
-    () => readReviewFile(access, path, commit, changed, onWindowed, windowFrom),
-  );
-}
+// Which part of a pull request's diff a review covers.
 
 export type ReviewSnapshot = Awaited<ReturnType<typeof snapshot>>;
 

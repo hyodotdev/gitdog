@@ -11,7 +11,7 @@ import {
   validateFindings,
   type Finding,
 } from "./review";
-import { readReviewSource } from "./scope";
+import { readReviewSource } from "./sources";
 
 // Posting a generated review: its findings are checked against the source
 // again, then the review is posted once.

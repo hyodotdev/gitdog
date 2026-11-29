@@ -42,9 +42,9 @@ import {
   hasReviewableDiff,
   presentFiles,
   readReviewDiff,
-  readReviewSource,
   scopeFollowUp,
 } from "./scope";
+import { readReviewSource } from "./sources";
 import { addGroup, addUnreviewable, batchProgress, createTally } from "./tally";
 import {
   generationFailure,

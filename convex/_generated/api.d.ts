@@ -39,6 +39,7 @@ import type * as _utils_auth from "../_utils/auth.js";
 import type * as _utils_authRedirect from "../_utils/authRedirect.js";
 import type * as _utils_environment from "../_utils/environment.js";
 import type * as _utils_gitdogFormat from "../_utils/gitdogFormat.js";
+import type * as _utils_markdown from "../_utils/markdown.js";
 import type * as _utils_pagination from "../_utils/pagination.js";
 import type * as _utils_userError from "../_utils/userError.js";
 import type * as admin_internalMutation from "../admin/internalMutation.js";
@@ -235,6 +236,7 @@ declare const fullApi: ApiFromModules<{
   "_utils/authRedirect": typeof _utils_authRedirect;
   "_utils/environment": typeof _utils_environment;
   "_utils/gitdogFormat": typeof _utils_gitdogFormat;
+  "_utils/markdown": typeof _utils_markdown;
   "_utils/pagination": typeof _utils_pagination;
   "_utils/userError": typeof _utils_userError;
   "admin/internalMutation": typeof admin_internalMutation;
