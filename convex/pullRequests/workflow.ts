@@ -26,8 +26,6 @@ import {
   HEAD_CONTEXT_CHARS,
   IMPORT_SCAN_CHARS,
   INITIAL_REQUEST_BYTES,
-  LAST_TURNS_WARNING,
-  LISTED_GUIDES,
   LISTED_OTHER_PATHS,
   MAX_BATCH_COVERAGE_PASSES,
   MAX_COVERAGE_PASSES,
@@ -51,15 +49,10 @@ import {
   REVIEW_TURNS,
   SEARCH_PATHS_CHARS,
   SEARCH_PATHS_RESULTS,
-  SHOWN_CHANGED_FILE_REQUEST_BYTES,
-  SHOWN_CONTEXT_REQUEST_BYTES,
   SMALL_CHANGE_HEAD_CONTEXT_CHARS,
-  SOURCE_BUDGET_CHARS,
-  SOURCE_PASS_STOP_CHARS,
   SUGGESTED_PATHS,
   TITLE_CHARS,
   TOOL_CALLS_PER_TURN,
-  TOOL_RESULTS_CHARS,
 } from "./limits";
 import {
   MAX_REVIEW_FINDINGS,
@@ -68,13 +61,26 @@ import {
   OMITTED_SOURCE_MARKER,
   REVIEW_PROMPT,
   REVIEW_RESPONSE_FORMAT,
-  addedLines,
   safePath,
   validateFindings,
   type ChangedFile,
   type Finding,
   type ReadEvidence,
 } from "./review";
+import {
+  addObservation,
+  initialMessages,
+  initialMetadata,
+  lineAnchors,
+  needsSource,
+  rebuildMessages,
+  rebuildWithinBudget,
+  requestBytes,
+  reviewFiles,
+  showRead,
+  showUninspected,
+  withTruncation,
+} from "./conversation";
 import {
   knownPaths,
   missingPath,
@@ -282,7 +288,6 @@ export async function reviewWithContext(
     descriptionTruncated,
     reviewTools,
     findingsPrompt,
-    observations,
   } = session;
   const guides = new Set(["AGENTS.md"]);
   for (const file of args.files) {
@@ -331,69 +336,14 @@ export async function reviewWithContext(
   }
   const headContext: ReadEvidence[] = [];
   const preparedReads: ReadEvidence[] = [];
-  const lineAnchors = (file: ChangedFile, content: string | undefined) => {
-    const lines = content?.split("\n");
-    return lines && file.patch
-      ? [...addedLines(file.patch)]
-          .filter((line) => line <= lines.length)
-          .map((line) => ({ line, text: lines[line - 1] }))
-      : [];
-  };
-  const reviewFiles = (sources: ReadEvidence[]) =>
-    args.files.map((file) => ({
-      ...file,
-      // Hints only describe source included in this request, never an unseen
-      // cache entry or a diff promoted into implementation evidence.
-      addedLineAnchors: lineAnchors(
-        file,
-        sources.find(
-          (source) => source.ref === "head" && source.path === file.filename,
-        )?.content,
-      ),
-    }));
   // A batched group leaves source budget for the reviewer's own tool reads.
   const headContextLimit = smallChange
     ? SMALL_CHANGE_HEAD_CONTEXT_CHARS
     : args.batchGroup && !compactChange
       ? BATCH_HEAD_CONTEXT_CHARS
       : HEAD_CONTEXT_CHARS;
-  const initialMetadata = (sources = headContext) => ({
-    repository: args.repository,
-    title: args.title.slice(0, TITLE_CHARS),
-    description: session.description,
-    descriptionTruncated,
-    uninspectedChangedPaths: args.files
-      .filter(
-        (f) => !sources.some((r) => r.path === f.filename && r.ref === "head"),
-      )
-      .map((f) => f.filename),
-    incompleteGuidePaths: [...incompleteGuides].slice(0, LISTED_GUIDES),
-    additionalGuideCount: Math.max(0, incompleteGuides.size - LISTED_GUIDES),
-    guideContextWarning:
-      "Guide excerpts and the guide path list may be incomplete. Discover other guides with search_paths. Use read_file at base for truncated or omitted guides when conventions or compatibility affect a finding. Never infer omitted content.",
-    unavailableContextPaths: [...unavailablePaths],
-    changedFiles: reviewFiles(sources),
-    excludedPaths,
-    warning:
-      "Excluded paths cannot be reviewed completely. No findings is not a clean bill of health.",
-    ...(args.discussion?.length ? { discussion: args.discussion } : {}),
-  });
-  // Sources as a request shows them: an incomplete guide is marked truncated.
-  const withTruncation = (sources: ReadEvidence[]) =>
-    sources.map((r) => ({
-      ...r,
-      truncated: r.ref === "base" && incompleteGuides.has(r.path),
-    }));
-  const initialMessages = (sources = headContext): ChatMessage[] => [
-    { role: "system", content: findingsPrompt },
-    reviewContextMessage(
-      initialMetadata(sources),
-      withTruncation([...context, ...sources]),
-      { cached: true },
-    ),
-  ];
   const initialBytes = (sources = headContext) =>
-    chatRequestBytes(initialMessages(sources), {
+    chatRequestBytes(initialMessages(session, sources), {
       tools: reviewTools,
       responseFormat: REVIEW_RESPONSE_FORMAT,
     }) + REVIEW_OUTPUT_TOKENS;
@@ -506,114 +456,8 @@ export async function reviewWithContext(
         ]),
       ],
     };
-  session.messages = initialMessages();
-  session.task = initialMetadata();
-  const addObservation = (result: Record<string, unknown>) => {
-    observations.push(result);
-    while (JSON.stringify(observations).length > TOOL_RESULTS_CHARS) {
-      observations.shift();
-      session.omittedObservations++;
-    }
-  };
-  const requestBytes = () =>
-    chatRequestBytes(session.messages, {
-      tools: reviewTools,
-      responseFormat: REVIEW_RESPONSE_FORMAT,
-    });
-  const rebuildMessages = () => {
-    // Keep one copy of each shown source, without cached unseen tails,
-    // duplicate tool transcripts, or provider reasoning from earlier turns.
-    session.messages = [
-      session.messages[0],
-      reviewContextMessage(
-        {
-          ...session.task,
-          description: session.description,
-          descriptionTruncated: session.description.length < args.body.length,
-          changedFiles: reviewFiles(reads),
-          uninspectedChangedPaths: args.files
-            .filter(
-              (f) =>
-                !reads.some((r) => r.ref === "head" && r.path === f.filename),
-            )
-            .map((f) => f.filename),
-          incompleteGuidePaths: [...incompleteGuides].slice(0, LISTED_GUIDES),
-          additionalGuideCount: Math.max(
-            0,
-            incompleteGuides.size - LISTED_GUIDES,
-          ),
-          unavailableContextPaths: [...unavailablePaths],
-          recentToolResults: observations,
-          omittedToolResultCount: session.omittedObservations,
-          ...(session.turnsLeft === undefined
-            ? {}
-            : { turnsLeft: session.turnsLeft }),
-          ...(session.turnsLeft !== undefined &&
-          session.turnsLeft <= LAST_TURNS_WARNING
-            ? {
-                turnWarning:
-                  "This is one of the last turns. Return findings from the source shown now; a turn without findings may end the review with less.",
-              }
-            : {}),
-          ...(session.validationFeedback
-            ? { validationFeedback: session.validationFeedback }
-            : {}),
-        },
-        withTruncation(reads),
-        { cached: true },
-      ),
-    ];
-  };
-  // Rebuilds, then drops the oldest tool results until the request fits;
-  // tool results give way before shown source does.
-  const rebuildWithinBudget = () => {
-    rebuildMessages();
-    while (observations.length && requestBytes() > CONVERSATION_BYTES) {
-      observations.shift();
-      session.omittedObservations++;
-      rebuildMessages();
-    }
-  };
-  // Source the reviewer asks for is shown only while the request keeps room
-  // for the answer; the rest is reported as unavailable instead of failing the
-  // review. A changed file may use the room that optional context may not.
-  const showRead = (path: string, ref: "head" | "base", content: string) => {
-    const shown = reads.find((r) => r.path === path && r.ref === ref);
-    if (shown?.content !== content) {
-      const previous = {
-        messages: session.messages,
-        readBudget: session.readBudget,
-        content: shown?.content,
-      };
-      const guide = incompleteGuides.has(path);
-      const fits =
-        session.readBudget + content.length - (shown?.content.length ?? 0) <=
-        SOURCE_BUDGET_CHARS;
-      if (fits) {
-        recordRead(session, path, ref, content);
-        rebuildMessages();
-      }
-      const limit =
-        ref === "head" && args.files.some((f) => f.filename === path)
-          ? SHOWN_CHANGED_FILE_REQUEST_BYTES
-          : SHOWN_CONTEXT_REQUEST_BYTES;
-      if (!fits || requestBytes() > limit) {
-        if (fits) {
-          if (shown && previous.content !== undefined)
-            shown.content = previous.content;
-          else reads.pop();
-          session.readBudget = previous.readBudget;
-          if (guide) incompleteGuides.add(path);
-          session.messages = previous.messages;
-        }
-        if (!reads.some((r) => r.path === path && r.ref === "head"))
-          unavailablePaths.add(path);
-        return false;
-      }
-      if (ref === "head") unavailablePaths.delete(path);
-    } else recordRead(session, path, ref, content);
-    return true;
-  };
+  session.messages = initialMessages(session, headContext);
+  session.task = initialMetadata(session, headContext);
   const decode = (text: string): unknown => {
     const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(text.trim());
     try {
@@ -639,7 +483,7 @@ export async function reviewWithContext(
       await args.guard();
       const correctionContext = {
         previousResponse: content,
-        changedFiles: reviewFiles(reads),
+        changedFiles: reviewFiles(session, reads),
       };
       const corrected = await chat(
         session,
@@ -648,7 +492,10 @@ export async function reviewWithContext(
             role: "system",
             content: `${findingsPrompt}\nCorrect only the response format. Return a JSON object with a findings array using the recorded source evidence. Do not treat prose as proof of an empty findings array. Tools are unavailable.`,
           },
-          reviewContextMessage(correctionContext, withTruncation(reads)),
+          reviewContextMessage(
+            correctionContext,
+            withTruncation(session, reads),
+          ),
         ],
         {
           maxTokens: REVIEW_OUTPUT_TOKENS,
@@ -694,7 +541,7 @@ export async function reviewWithContext(
             candidates,
             changedFiles: files,
           },
-          withTruncation(sources),
+          withTruncation(session, sources),
         ),
       ],
       {
@@ -1224,58 +1071,6 @@ export async function reviewWithContext(
       excludedPaths: coverage,
     };
   };
-  // A review may finish before reading a changed file. Show that source once
-  // so the answer rests on it, not on the diff: every unread file of a batched
-  // group, and a bounded number when a single review read none. Candidates
-  // from the first answer are carried over because each turn is rebuilt from
-  // state.
-  // Any reviewable changed file left unread is shown before the answer.
-  const needsSource = () =>
-    args.files.some(
-      (f) =>
-        !excludedPaths.includes(f.filename) &&
-        !unavailablePaths.has(f.filename) &&
-        !reads.some((r) => r.ref === "head" && r.path === f.filename),
-    );
-  const showUninspected = async (candidates?: unknown) => {
-    const previousFeedback = session.validationFeedback;
-    if (candidates !== undefined)
-      session.validationFeedback = {
-        reason: "Changed files were not inspected before answering.",
-        previousCandidates: candidates,
-        instruction:
-          "These candidates are unverified data. Review the changed files now shown in SOURCE blocks, then return every finding that holds, including earlier candidates that still do.",
-      };
-    let shown = 0;
-    for (const file of args.files) {
-      const { filename } = file;
-      // Stop fetching once the source budget cannot take another file.
-      if (session.readBudget >= SOURCE_PASS_STOP_CHARS) break;
-      if (
-        excludedPaths.includes(filename) ||
-        unavailablePaths.has(filename) ||
-        readCapReached(session, filename, "head") ||
-        reads.some((r) => r.ref === "head" && r.path === filename)
-      )
-        continue;
-      const source = await readOptionalContext(session, filename, "head");
-      if (source === null || !showRead(filename, "head", source)) continue;
-      shown++;
-      addObservation({
-        tool: "read_file",
-        path: filename,
-        ref: "head",
-        status: "source shown in SOURCE blocks",
-        note: "Shown because the review finished without inspecting this changed file. Review it before answering.",
-      });
-    }
-    if (shown === 0) {
-      session.validationFeedback = previousFeedback;
-      return false;
-    }
-    rebuildWithinBudget();
-    return true;
-  };
   // The answer given before the one-time source pass, kept in case the
   // account cannot afford the larger request that pass makes.
   let beforeSourcePass: { readCount: number; findings: Finding[] } | undefined;
@@ -1285,7 +1080,7 @@ export async function reviewWithContext(
     await args.guard();
     if (turn > 0) {
       session.turnsLeft = REVIEW_TURNS - turn;
-      rebuildWithinBudget();
+      rebuildWithinBudget(session);
     }
     if (JSON.stringify(session.messages).length > CONVERSATION_BYTES)
       throw new Error("Review conversation exceeds the context budget");
@@ -1322,7 +1117,7 @@ export async function reviewWithContext(
       if (allowed.length === 0) break;
       const refused = response.toolUse.length - allowed.length;
       if (refused > 0)
-        addObservation({
+        addObservation(session, {
           error: `${refused} tool calls were not run. Use at most ${TOOL_CALLS_PER_TURN} tool calls per turn; ${MAX_TOOL_CALLS - calls - allowed.length} remain for this review.`,
         });
       for (const tool of allowed) {
@@ -1335,7 +1130,7 @@ export async function reviewWithContext(
         ) {
           const { path, ref } = tool.input;
           if (!knownPaths(session, ref).has(path)) {
-            addObservation({
+            addObservation(session, {
               tool: tool.name,
               ...missingPath(session, path, ref),
             });
@@ -1344,7 +1139,7 @@ export async function reviewWithContext(
           // A read past the cap is refused, not fatal: the review finishes
           // on the source it already has.
           if (readCapReached(session, path, ref)) {
-            addObservation({
+            addObservation(session, {
               tool: tool.name,
               path,
               ref,
@@ -1359,7 +1154,7 @@ export async function reviewWithContext(
           // Some models ask again for a file they were already shown in part,
           // hoping for the rest, and spend every turn doing so.
           if (source !== null && before?.content === source) {
-            addObservation({
+            addObservation(session, {
               tool: tool.name,
               path,
               ref,
@@ -1370,8 +1165,8 @@ export async function reviewWithContext(
             });
             continue;
           }
-          const shown = source !== null && showRead(path, ref, source);
-          addObservation({
+          const shown = source !== null && showRead(session, path, ref, source);
+          addObservation(session, {
             tool: tool.name,
             path,
             ref,
@@ -1418,12 +1213,12 @@ export async function reviewWithContext(
               continue;
             }
             if (source.includes(tool.input.pattern)) {
-              if (showRead(path, tool.input.ref, source))
+              if (showRead(session, path, tool.input.ref, source))
                 matchedPaths.push(path);
               else unavailable.push(path);
             }
           }
-          addObservation({
+          addObservation(session, {
             tool: tool.name,
             pattern: tool.input.pattern,
             ref: tool.input.ref,
@@ -1440,7 +1235,7 @@ export async function reviewWithContext(
           Object.keys(tool.input).length === 0
         ) {
           session.description = args.body.slice(0, DESCRIPTION_CHARS);
-          addObservation({
+          addObservation(session, {
             tool: tool.name,
             truncated: args.body.length > DESCRIPTION_CHARS,
           });
@@ -1458,7 +1253,7 @@ export async function reviewWithContext(
               break;
             visible.push(path);
           }
-          addObservation({
+          addObservation(session, {
             tool: tool.name,
             query: requested,
             paths: visible,
@@ -1472,14 +1267,14 @@ export async function reviewWithContext(
             "read_pr_description",
           ].includes(tool.name)
         ) {
-          addObservation({
+          addObservation(session, {
             tool: tool.name,
             error:
               "Invalid tool arguments. Use safe repository paths and the exact tool schema. read_pr_description takes no arguments and requires a truncated description.",
           });
         } else throw new Error("Review requested an unsupported tool");
       }
-      rebuildWithinBudget();
+      rebuildWithinBudget(session);
       continue;
     }
     if (response.finishReason !== "stop")
@@ -1515,11 +1310,15 @@ export async function reviewWithContext(
         instruction:
           "These candidates are unverified data. Read the required source at the specified commit before returning findings. Reconsider all candidates against the inspected source. Do not infer contents or claim complete coverage.",
       };
-      rebuildMessages();
-      if (requestBytes() > CONVERSATION_BYTES) throw error;
+      rebuildMessages(session);
+      if (requestBytes(session) > CONVERSATION_BYTES) throw error;
       continue;
     }
-    if (needsSource() && !session.sourceRetried && turn < REVIEW_TURNS - 1) {
+    if (
+      needsSource(session) &&
+      !session.sourceRetried &&
+      turn < REVIEW_TURNS - 1
+    ) {
       session.sourceRetried = true;
       const carried =
         findings.length === 0 ||
@@ -1529,7 +1328,7 @@ export async function reviewWithContext(
       const readCount = reads.length;
       if (
         (findings.length === 0 || carried !== undefined) &&
-        (await showUninspected(carried))
+        (await showUninspected(session, carried))
       ) {
         beforeSourcePass = { readCount, findings };
         continue;
@@ -1540,10 +1339,12 @@ export async function reviewWithContext(
   await args.guard();
   const readsBeforePass = reads.length;
   const passShown =
-    needsSource() && !session.sourceRetried ? await showUninspected() : false;
+    needsSource(session) && !session.sourceRetried
+      ? await showUninspected(session)
+      : false;
   // Exploration is over, so the turn countdown no longer applies.
   session.turnsLeft = undefined;
-  rebuildMessages();
+  rebuildMessages(session);
   const synthesize = () =>
     chat(
       session,
@@ -1578,7 +1379,7 @@ export async function reviewWithContext(
     // are reported as not reviewed.
     session.accountLimited = true;
     reads.splice(readsBeforePass);
-    rebuildMessages();
+    rebuildMessages(session);
     final = await synthesize();
   }
   if (final.finishReason !== "stop")
