@@ -423,7 +423,6 @@
       "title": "No tickets yet",
       "description": "When issues or discussions are created in your connected repositories, they will appear here"
     },
-    "actionCount": "{{count}} actions",
     "pendingActionCount": "{{count}} pending",
     "viewOnGitHub": "View on GitHub",
     "actionTypes": {

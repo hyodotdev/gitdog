@@ -6,6 +6,8 @@ interface PaginationProps {
   currentPage: number;
   totalPages: number;
   totalItems: number;
+  // Set when totalItems only counts the items seen so far.
+  hasMore?: boolean;
   itemsPerPage: number;
   onPageChange: (page: number) => void;
   className?: ClassValue;
@@ -15,6 +17,7 @@ export function Pagination({
   currentPage,
   totalPages,
   totalItems,
+  hasMore = false,
   itemsPerPage,
   onPageChange,
   className,
@@ -37,7 +40,8 @@ export function Pagination({
     >
       {/* Results count */}
       <div className={cn("text-sm text-gray-600", "dark:text-gray-400")}>
-        Showing {startItem}-{endItem} of {totalItems} results
+        Showing {startItem}-{endItem} of {totalItems}
+        {hasMore ? "+" : ""} results
       </div>
 
       {/* Pagination controls */}

@@ -917,6 +917,8 @@ const applicationTables = {
     .index("by_user", ["userId"])
     .index("by_github_repo", ["githubRepo"])
     .index("by_user_and_repo", ["userId", "githubRepo"])
+    .index("by_user_and_status", ["userId", "status"])
+    .index("by_user_repo_and_status", ["userId", "githubRepo", "status"])
     .index("by_status", ["status"])
     .index("by_created", ["createdAt"])
     .index("by_github_number", ["repositoryId", "githubNumber"])

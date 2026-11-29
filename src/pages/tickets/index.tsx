@@ -114,15 +114,20 @@ export function TicketsPage() {
     selectedStatus === "pending"
       ? pendingTicketsPage?.items.map((ticket) => ({
           ...ticket,
-          actionCount: ticket.pendingActions.length,
           pendingActionCount: ticket.pendingActions.length,
         }))
       : ticketsData?.items;
+  // The ticket list only reports whether another page exists, so its total
+  // is the number of tickets seen so far.
+  const hasMoreTickets =
+    selectedStatus !== "pending" && ticketsData?.hasMore === true;
   const totalTickets =
     selectedStatus === "pending"
       ? (pendingTicketsPage?.total ?? 0)
-      : (ticketsData?.total ?? 0);
-  const totalPages = Math.ceil(totalTickets / itemsPerPage);
+      : listArgs.offset + (ticketsData?.items.length ?? 0);
+  const totalPages = hasMoreTickets
+    ? currentPage + 1
+    : Math.ceil(totalTickets / itemsPerPage);
 
   const isUserLoading = currentUser === undefined;
   const isTicketsLoading = tickets === undefined;
@@ -692,11 +697,6 @@ export function TicketsPage() {
                             "flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500 mt-2 dark:text-gray-400",
                           )}
                         >
-                          <span>
-                            {t("tickets.actionCount", {
-                              count: ticket.actionCount,
-                            })}
-                          </span>
                           {ticket.pendingActionCount > 0 && (
                             <span
                               className={cn(
@@ -740,6 +740,7 @@ export function TicketsPage() {
               currentPage={currentPage}
               totalPages={totalPages}
               totalItems={totalTickets}
+              hasMore={hasMoreTickets}
               itemsPerPage={itemsPerPage}
               onPageChange={setCurrentPage}
               className="mt-6"

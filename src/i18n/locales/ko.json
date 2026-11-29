@@ -423,7 +423,6 @@
       "title": "아직 티켓이 없습니다",
       "description": "연결된 저장소에서 이슈나 디스커션이 생성되면 여기에 표시됩니다"
     },
-    "actionCount": "{{count}}개 액션",
     "pendingActionCount": "{{count}}개 대기 중",
     "viewOnGitHub": "GitHub에서 보기",
     "actionTypes": {

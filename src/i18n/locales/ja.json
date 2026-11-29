@@ -423,7 +423,6 @@
       "title": "まだチケットがありません",
       "description": "接続されたリポジトリでIssueやディスカッションが作成されるとここに表示されます"
     },
-    "actionCount": "{{count}}件のアクション",
     "pendingActionCount": "{{count}}件待機中",
     "viewOnGitHub": "GitHubで表示",
     "actionTypes": {
