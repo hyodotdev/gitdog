@@ -100,6 +100,28 @@ describe("assistant comment mentions", () => {
     ).toContain("response mentions someone other than the participants");
   });
 
+  it("leaves code in an answer exactly as written", () => {
+    const allowed = responseMentionAllowList("author", {});
+    const answer = [
+      "Run `npm install @types/node` and ask @stranger.",
+      "```java",
+      "@Override",
+      'String html = "&amp;";',
+      "```",
+      "Then @other can review.",
+    ].join("\n");
+    expect(quietResponseMentions(answer, allowed)).toBe(
+      [
+        "Run `npm install @types/node` and ask @\u2060stranger.",
+        "```java",
+        "@Override",
+        'String html = "&amp;";',
+        "```",
+        "Then @\u2060other can review.",
+      ].join("\n"),
+    );
+  });
+
   it("names at most 20 maintainers in the answer prompt", () => {
     const logins = Array.from({ length: 30 }, (_, i) => `maintainer${i}`);
     const section = renderMaintainerSection(logins);

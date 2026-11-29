@@ -32,3 +32,45 @@ export function withoutQuotesAndCode(body: string): string {
     .join("\n")
     .replace(CODE_SPAN, "`");
 }
+
+/**
+ * Applies `transform` to the text outside fenced code blocks and inline code
+ * spans, leaving code exactly as written.
+ */
+export function mapOutsideCode(
+  text: string,
+  transform: (prose: string) => string,
+): string {
+  const mapProse = (prose: string) => {
+    let result = "";
+    let start = 0;
+    for (const span of prose.matchAll(CODE_SPAN)) {
+      result += transform(prose.slice(start, span.index)) + span[0];
+      start = span.index + span[0].length;
+    }
+    return result + transform(prose.slice(start));
+  };
+  const parts: string[] = [];
+  let prose: string[] = [];
+  let fence: string | undefined;
+  for (const line of text.split("\n")) {
+    if (fence) {
+      parts.push(line);
+      const close = FENCE_CLOSE.exec(line)?.[1];
+      if (close?.[0] === fence[0] && close.length >= fence.length)
+        fence = undefined;
+      continue;
+    }
+    const open = FENCE_OPEN.exec(line);
+    fence = open?.[1] ?? open?.[2];
+    if (!fence) {
+      prose.push(line);
+      continue;
+    }
+    if (prose.length) parts.push(mapProse(prose.join("\n")));
+    prose = [];
+    parts.push(line);
+  }
+  if (prose.length) parts.push(mapProse(prose.join("\n")));
+  return parts.join("\n");
+}

@@ -1,4 +1,5 @@
 import { quietMentions } from "../pullRequests/review";
+import { mapOutsideCode } from "../_utils/markdown";
 
 const EXECUTION_MARKER_PREFIX = "gitdog-execution:";
 const EXECUTION_MARKER_PATTERN =
@@ -108,9 +109,13 @@ export function quietResponseMentions(
   allowedMentions: ResponseMentionAllowList,
 ): string {
   const mayNotify = mentionGate(allowedMentions);
-  return quietMentions(response).replace(
-    /@\u2060([A-Za-z0-9][A-Za-z0-9-]*)(?![A-Za-z0-9-]|\/[\w.-])/g,
-    (quiet, login: string) => (mayNotify(login) ? `@${login}` : quiet),
+  // GitHub does not link a mention inside code, and a hidden joiner there
+  // would break code copied from the answer.
+  return mapOutsideCode(response, (prose) =>
+    quietMentions(prose).replace(
+      /@\u2060([A-Za-z0-9][A-Za-z0-9-]*)(?![A-Za-z0-9-]|\/[\w.-])/g,
+      (quiet, login: string) => (mayNotify(login) ? `@${login}` : quiet),
+    ),
   );
 }
 
