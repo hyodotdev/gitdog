@@ -152,7 +152,9 @@ repository, then a 24-hour pause). Edits are answered once they settle for 90
 seconds, and content written or edited by bots is ignored. A reply notifies
 only the issue author, the person it answers and the repository's maintainers;
 with approval off, a reply that mentions anyone else or contains an image or
-raw HTML still waits for your approval.
+raw HTML still waits for your approval. When your token limit is reached,
+Gitdog says so on at most one issue or discussion a day per repository,
+without your usage numbers.
 
 ## Plans
 

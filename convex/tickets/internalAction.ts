@@ -50,10 +50,7 @@ import {
 } from "../_ai/legalAttestation";
 import { createMeteredProvider, ChatBillingError } from "../_ai/chatBilling";
 import { getProviderStartRetryWindow } from "../_ai/chatRecovery";
-import {
-  getConfiguredGitdogMention,
-  getGitdogFollowUpFooter,
-} from "../github/botIdentity";
+import { getGitdogFollowUpFooter } from "../github/botIdentity";
 import {
   attachExecutionMarker,
   buildMarkedResponseComment,
@@ -61,6 +58,7 @@ import {
   CLAIMED_EXECUTION_RECOVERY_GRACE_MS,
   stripExecutionMarkers,
 } from "../ticketActions/executionRecovery";
+import { postTokenLimitNotice } from "../ticketActions/limitNotice";
 
 function getProviderRetryAttempt(attempt?: number): number {
   return attempt !== undefined && Number.isSafeInteger(attempt) && attempt >= 0
@@ -682,49 +680,7 @@ export const processNewTicket = internalAction({
         "Token limit reached. Please add a prepaid token pack or upgrade to Pro to continue.";
       if (!(await failInitialClaim(limitErrorMessage))) return;
 
-      // Post a comment to GitHub notifying about the limit
-      try {
-        const { owner, repo, token } = await resolveVerifiedRepositoryAccess(
-          ctx,
-          args.repositoryId,
-        );
-        const limitMessage = `⚠️ **Token limit reached**
-
-Sorry, the repository owner's available token balance for this billing period is exhausted.
-
-**Current usage:** ${(canPerform as { tokensUsed?: number }).tokensUsed?.toLocaleString() ?? "N/A"} / ${(canPerform as { tokenLimit?: number }).tokenLimit?.toLocaleString() ?? "N/A"} tokens
-
-To continue using ${getConfiguredGitdogMention() ?? "the Gitdog bot"}, the repository owner can buy a prepaid token pack or, on Free, upgrade to Pro at [gitdog.dev/pricing](https://gitdog.dev/pricing). There are no automatic overage charges.
-
----
-*🤖 [gitdog.dev](https://gitdog.dev)*`;
-
-        if (isDiscussion) {
-          await addDiscussionComment(
-            owner,
-            repo,
-            ticket.githubNumber,
-            limitMessage,
-            token,
-          );
-        } else {
-          await addIssueComment(
-            owner,
-            repo,
-            ticket.githubNumber,
-            limitMessage,
-            token,
-          );
-        }
-
-        console.log(
-          "[processNewTicket] Posted token limit notification to GitHub",
-        );
-      } catch {
-        console.error(
-          "[processNewTicket] Failed to post limit notification to GitHub",
-        );
-      }
+      await postTokenLimitNotice(ctx, ticket);
 
       return;
     }

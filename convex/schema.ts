@@ -802,6 +802,8 @@ const applicationTables = {
     // When open pull requests were last scheduled for review because
     // reviews turned on.
     pullRequestCatchUpAt: v.optional(v.number()),
+    // When an issue or discussion was last told the token limit was reached.
+    tokenLimitNoticeAt: v.optional(v.number()),
     settings: v.object({
       // Issue Assistant features
       issueAssistantEnabled: v.boolean(), // Master toggle

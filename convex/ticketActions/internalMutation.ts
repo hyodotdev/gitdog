@@ -1575,6 +1575,26 @@ export const requestChangesForAction = internalMutation({
   },
 });
 
+const TOKEN_LIMIT_NOTICE_INTERVAL_MS = 24 * 60 * 60_000;
+
+/** Allow one token limit notice a day per repository. */
+export const claimTokenLimitNotice = internalMutation({
+  args: { repositoryId: v.id("repositories") },
+  handler: async (ctx, args) => {
+    const repository = await ctx.db.get(args.repositoryId);
+    const now = Date.now();
+    if (
+      !repository ||
+      (repository.tokenLimitNoticeAt !== undefined &&
+        repository.tokenLimitNoticeAt > now - TOKEN_LIMIT_NOTICE_INTERVAL_MS)
+    ) {
+      return false;
+    }
+    await ctx.db.patch(repository._id, { tokenLimitNoticeAt: now });
+    return true;
+  },
+});
+
 /**
  * Update proposed changes
  */

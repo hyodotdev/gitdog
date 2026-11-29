@@ -67,10 +67,7 @@ import {
   ChatBillingError,
 } from "../_ai/chatBilling";
 import { getProviderStartRetryWindow } from "../_ai/chatRecovery";
-import {
-  getConfiguredGitdogMention,
-  getGitdogFollowUpFooter,
-} from "../github/botIdentity";
+import { getGitdogFollowUpFooter } from "../github/botIdentity";
 import { buildFormattedGitdogBody } from "../_utils/gitdogFormat";
 import {
   attachExecutionMarker,
@@ -81,6 +78,7 @@ import {
   classifyFormatExecutionReconciliation,
   stripExecutionMarkers,
 } from "./executionRecovery";
+import { postTokenLimitNotice } from "./limitNotice";
 
 function getProviderRetryAttempt(attempt?: number): number {
   return attempt !== undefined && Number.isSafeInteger(attempt) && attempt >= 0
@@ -1521,62 +1519,19 @@ export const processFollowUp = internalAction({
     if (!canPerform.allowed) {
       console.error("[processFollowUp] User cannot perform action");
 
-      // Post a comment to GitHub notifying the user about the limit
-      try {
-        if (ticket.repositoryId) {
-          const { owner, repo, token } = await resolveVerifiedRepositoryAccess(
-            ctx,
-            ticket.repositoryId,
-          );
-          const limitMessage = `⚠️ **Token limit reached**
-
-Sorry, the repository owner's available token balance for this billing period is exhausted.
-
-**Current usage:** ${(canPerform as { tokensUsed?: number }).tokensUsed?.toLocaleString() ?? "N/A"} / ${(canPerform as { tokenLimit?: number }).tokenLimit?.toLocaleString() ?? "N/A"} tokens
-
-To continue using ${getConfiguredGitdogMention() ?? "the Gitdog bot"}, the repository owner can buy a prepaid token pack or, on Free, upgrade to Pro at [gitdog.dev/pricing](https://gitdog.dev/pricing). There are no automatic overage charges.
-
----
-*🤖 [gitdog.dev](https://gitdog.dev)*`;
-
-          if (ticket.ticketType === "discussion") {
-            await addDiscussionComment(
-              owner,
-              repo,
-              ticket.githubNumber,
-              limitMessage,
-              token,
-            );
-          } else {
-            await addIssueComment(
-              owner,
-              repo,
-              ticket.githubNumber,
-              limitMessage,
-              token,
-            );
-          }
-
-          console.log(
-            "[processFollowUp] Posted token limit notification to GitHub",
-          );
-        }
-      } catch {
-        console.error(
-          "[processFollowUp] Failed to post limit notification to GitHub",
-        );
-      }
-
-      await ctx.runMutation(
+      // Fail the action first, so a retry of this run cannot post twice.
+      const failed = await ctx.runMutation(
         internal.ticketActions.internalMutation.updateStatus,
         {
           actionId: args.actionId,
+          expectedProposalVersion: action.proposalVersion,
           status: "failed",
           errorMessage:
             canPerform.message ||
             "Token limit reached. Please add a prepaid token pack or upgrade to Pro to continue.",
         },
       );
+      if (failed) await postTokenLimitNotice(ctx, ticket);
       return;
     }
 
