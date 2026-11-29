@@ -7,7 +7,7 @@ import { SearchInput } from "../../components/uis/SearchInput";
 import { Pagination } from "../../components/uis/Pagination";
 import { StatusBadge } from "../../components/uis/StatusBadge";
 import { Link, useSearchParams } from "react-router";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   Ticket,
   GitPullRequest,
@@ -19,6 +19,32 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../utils/cn";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+
+function seenPendingCountKey(userId: string) {
+  return `gitdog:lastSeenPendingCount:${userId}`;
+}
+
+function readSeenPendingCount(userId: string | undefined): number {
+  if (!userId) return 0;
+  try {
+    const stored = parseInt(
+      localStorage.getItem(seenPendingCountKey(userId)) ?? "",
+      10,
+    );
+    return Number.isFinite(stored) ? stored : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeSeenPendingCount(userId: string, count: number) {
+  try {
+    localStorage.setItem(seenPendingCountKey(userId), String(count));
+  } catch {
+    // Storage can be unavailable in privacy-restricted browser contexts.
+  }
+}
 
 type TicketType = "all" | "issue" | "discussion" | "pull_request";
 type TicketStatus = "all" | "open" | "closed" | "pending";
@@ -41,7 +67,8 @@ export function TicketsPage() {
     statusParam && ["all", "open", "closed", "pending"].includes(statusParam)
       ? statusParam
       : "all";
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const searchQuery = useDebouncedValue(searchInput.trim(), 300);
   const filterKey = `${repoFilter ?? ""}:${selectedType}:${selectedStatus}:${searchQuery}`;
   const [pagination, setPagination] = useState({ key: filterKey, page: 1 });
   const currentPage = pagination.key === filterKey ? pagination.page : 1;
@@ -54,13 +81,20 @@ export function TicketsPage() {
   // Pending approvals pagination
   const [pendingVisibleCount, setPendingVisibleCount] = useState(2);
 
-  // Pending approval dismissal state (localStorage)
-  const [lastSeenPendingCount, setLastSeenPendingCount] = useState<number>(
-    () => {
-      const stored = localStorage.getItem("lastSeenPendingCount");
-      return stored ? parseInt(stored, 10) : 0;
-    },
+  // Pending approval dismissal, remembered per user in localStorage
+  const userId = currentUser?._id;
+  const storedSeenPendingCount = useMemo(
+    () => readSeenPendingCount(userId),
+    [userId],
   );
+  const [dismissedPending, setDismissedPending] = useState<{
+    userId: string;
+    count: number;
+  } | null>(null);
+  const lastSeenPendingCount =
+    dismissedPending && dismissedPending.userId === userId
+      ? dismissedPending.count
+      : storedSeenPendingCount;
 
   // Get tickets with pending actions
   const pendingData = useQuery(api.tickets.query.listPendingApproval, {
@@ -225,11 +259,8 @@ export function TicketsPage() {
           <div className={cn("mb-6 space-y-4")}>
             {/* Search */}
             <SearchInput
-              value={searchQuery}
-              onChange={(value) => {
-                setSearchQuery(value);
-                setCurrentPage(1);
-              }}
+              value={searchInput}
+              onChange={setSearchInput}
               placeholder={t("tickets.searchPlaceholder")}
             />
 
@@ -450,12 +481,9 @@ export function TicketsPage() {
                 {/* Close button */}
                 <button
                   onClick={() => {
-                    const newCount = pendingTotal;
-                    setLastSeenPendingCount(newCount);
-                    localStorage.setItem(
-                      "lastSeenPendingCount",
-                      newCount.toString(),
-                    );
+                    if (!userId) return;
+                    setDismissedPending({ userId, count: pendingTotal });
+                    writeSeenPendingCount(userId, pendingTotal);
                   }}
                   className={cn(
                     "p-2 transition-colors",

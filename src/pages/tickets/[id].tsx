@@ -57,14 +57,11 @@ export function TicketDetailPage() {
   }, [searchParams]);
 
   // Get ticket with actions
-  const ticket = useQuery(
-    api.tickets.query.getById,
-    id ? { id: id as Id<"tickets"> } : "skip",
-  );
+  const ticket = useQuery(api.tickets.query.getById, id ? { id } : "skip");
 
   const ticketUsage = useQuery(
     api.tokenUsage.query.getTicketUsage,
-    id ? { ticketId: id as Id<"tickets"> } : "skip",
+    ticket ? { ticketId: ticket._id } : "skip",
   );
 
   // Action handlers
@@ -1432,7 +1429,7 @@ export function TicketDetailPage() {
               onClick={async () => {
                 setIsDeleting(true);
                 try {
-                  await softDeleteTicket({ id: id as Id<"tickets"> });
+                  await softDeleteTicket({ id: ticket._id });
                   showToast(t("tickets.detail.ticketDeleted"), "success");
                   navigate(backUrl);
                 } catch (error) {

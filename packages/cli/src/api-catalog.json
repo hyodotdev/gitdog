@@ -437,7 +437,7 @@
   {
     "path": "tickets/query:getById",
     "kind": "query",
-    "args": "{\n    id: v.id(\"tickets\"),\n  }"
+    "args": "{\n    id: v.string(),\n  }"
   },
   {
     "path": "tickets/query:list",

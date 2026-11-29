@@ -175,11 +175,12 @@ export const list = query({
 });
 
 /**
- * Get a single ticket by ID with its actions
+ * Get a single ticket by ID with its actions. The ID comes from the page URL,
+ * so a malformed one is "not found" rather than a validation error.
  */
 export const getById = query({
   args: {
-    id: v.id("tickets"),
+    id: v.string(),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -187,7 +188,8 @@ export const getById = query({
       return null;
     }
 
-    const ticket = await ctx.db.get(args.id);
+    const ticketId = ctx.db.normalizeId("tickets", args.id);
+    const ticket = ticketId === null ? null : await ctx.db.get(ticketId);
     if (
       !ticket ||
       ticket.userId !== userId ||

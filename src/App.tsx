@@ -1,4 +1,11 @@
-import { Component, lazy, Suspense, useEffect, type ReactNode } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useEffect,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import { useQuery } from "convex/react";
 import {
   BrowserRouter,
@@ -9,7 +16,7 @@ import {
 } from "react-router";
 import { HelmetProvider } from "react-helmet-async";
 import { useTranslation } from "react-i18next";
-import { ErrorPage } from "./pages/error";
+import { ErrorContent, ErrorPage } from "./pages/error";
 import "./i18n";
 import { api } from "../convex/_generated/api";
 import { LoadingIndicator } from "./components/uis/LoadingIndicator";
@@ -91,7 +98,7 @@ function FullScreenLoading() {
 }
 
 class AppErrorBoundary extends Component<
-  { children: ReactNode },
+  { children: ReactNode; fallback: ReactNode },
   { hasError: boolean }
 > {
   state = { hasError: false };
@@ -100,14 +107,22 @@ class AppErrorBoundary extends Component<
     return { hasError: true };
   }
 
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    console.error("[AppErrorBoundary]", error, info.componentStack);
+  }
+
   render() {
-    return this.state.hasError ? <ErrorPage /> : this.props.children;
+    return this.state.hasError ? this.props.fallback : this.props.children;
   }
 }
 
 function RouteErrorBoundary({ children }: { children: ReactNode }) {
   const location = useLocation();
-  return <AppErrorBoundary key={location.key}>{children}</AppErrorBoundary>;
+  return (
+    <AppErrorBoundary key={location.key} fallback={<ErrorPage />}>
+      {children}
+    </AppErrorBoundary>
+  );
 }
 
 function DocumentLanguage() {
@@ -216,18 +231,20 @@ function AppContent() {
 
 function App() {
   return (
-    <HelmetProvider>
-      <BrowserRouter>
-        <ScrollToTop />
-        <DocumentLanguage />
-        <Suspense fallback={<FullScreenLoading />}>
-          <RouteErrorBoundary>
-            <AppContent />
-          </RouteErrorBoundary>
-        </Suspense>
-        <ToastContainer />
-      </BrowserRouter>
-    </HelmetProvider>
+    <AppErrorBoundary fallback={<ErrorContent />}>
+      <HelmetProvider>
+        <BrowserRouter>
+          <ScrollToTop />
+          <DocumentLanguage />
+          <Suspense fallback={<FullScreenLoading />}>
+            <RouteErrorBoundary>
+              <AppContent />
+            </RouteErrorBoundary>
+          </Suspense>
+          <ToastContainer />
+        </BrowserRouter>
+      </HelmetProvider>
+    </AppErrorBoundary>
   );
 }
 
