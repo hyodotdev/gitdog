@@ -1,3 +1,5 @@
+import { getServerErrorCode } from "./errorMessages";
+
 export const LEGAL_CONSENT_PATH = "/legal/consent";
 export const CURRENT_LEGAL_CONSENT_VERSION = "2026-11-03";
 export const DISPLAYED_TERMS_VERSION = CURRENT_LEGAL_CONSENT_VERSION;
@@ -10,10 +12,7 @@ const PENDING_LEGAL_CONSENT_KEY = "gitdog:pending-legal-consent";
 type LegalConsentStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export function isLegalPolicyVersionMismatch(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    error.message.includes(LEGAL_POLICY_VERSION_MISMATCH_CODE)
-  );
+  return getServerErrorCode(error) === LEGAL_POLICY_VERSION_MISMATCH_CODE;
 }
 
 function getSessionStorage(): LegalConsentStorage | null {

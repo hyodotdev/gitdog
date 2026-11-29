@@ -8,6 +8,7 @@ import { Id } from "../../convex/_generated/dataModel";
 import type { InvitationUnavailableReason } from "../../convex/invitations/availability";
 import { cn } from "../utils/cn";
 import { showToast } from "../utils/signals/toast";
+import { getErrorMessage } from "../utils/errorMessages";
 import { Modal } from "./uis/Modal";
 import { InviteMemberModal } from "./InviteMemberModal";
 
@@ -63,10 +64,7 @@ export function TeamSection({
       await removeMember({ memberId });
       showToast(t("team.memberRemoved"), "success");
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : t("common.error"),
-        "error",
-      );
+      showToast(getErrorMessage(error, t), "error");
     } finally {
       setRemovingMemberId(null);
     }
@@ -78,10 +76,7 @@ export function TeamSection({
       showToast(t("team.leftRepository"), "success");
       navigate("/");
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : t("common.error"),
-        "error",
-      );
+      showToast(getErrorMessage(error, t), "error");
     }
   };
 
@@ -90,10 +85,7 @@ export function TeamSection({
       await cancelInvitation({ invitationId });
       showToast(t("team.invitationCancelled"), "success");
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : t("common.error"),
-        "error",
-      );
+      showToast(getErrorMessage(error, t), "error");
     }
   };
 

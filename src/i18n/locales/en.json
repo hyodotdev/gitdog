@@ -854,7 +854,8 @@
     "generic": {
       "permissionDenied": "Permission denied. Please check your GitHub App permissions.",
       "notFound": "The requested resource was not found.",
-      "networkError": "A network error occurred. Please try again."
+      "networkError": "A network error occurred. Please try again.",
+      "unexpected": "Something went wrong. Please try again."
     },
     "providerKey": {
       "invalid": "{{provider}} rejected your API key. Replace or remove it in your profile.",
@@ -866,6 +867,34 @@
       "yourProvider": "AI provider",
       "openSettings": "Open settings",
       "serviceUnavailable": "Gitdog can't use saved API keys right now. Try again shortly."
+    },
+    "codes": {
+      "UNAUTHORIZED": "Sign in to continue.",
+      "FORBIDDEN": "You don't have permission to do that.",
+      "NOT_FOUND": "This item no longer exists. Refresh the page and try again.",
+      "BAD_REQUEST": "This request is not valid. Refresh the page and try again.",
+      "RATE_LIMITED": "Too many requests. Try again shortly.",
+      "UNSUPPORTED_OPERATION": "This action is not supported.",
+      "LEGAL_POLICY_VERSION_MISMATCH": "The Terms of Service or Privacy Policy changed. Reload the page to review the current versions.",
+      "REPOSITORY_ALREADY_CONNECTED": "This repository is already connected.",
+      "REPOSITORY_CLEANUP_PENDING": "This repository is still being disconnected. Try again in a minute.",
+      "REPOSITORY_ACCESS_REMOVED": "The GitHub App no longer has access to this repository. Reconnect it first.",
+      "REPOSITORY_UNAVAILABLE": "This repository is no longer available.",
+      "REPOSITORY_VERIFICATION_FAILED": "Gitdog couldn't verify repository access through the GitHub App installation. Check the installation and try again.",
+      "INSTALLATION_NOT_READY": "The GitHub App installation is not ready. Check the installation and try again.",
+      "RESPONSE_STYLE_TOO_LONG": "A response style is too long. Shorten it and try again.",
+      "PRO_REQUIRED": "A Pro subscription is required to invite members.",
+      "OWNER_PRO_REQUIRED": "The repository owner needs an active Pro subscription.",
+      "GITHUB_USER_UNVERIFIED": "Gitdog couldn't verify that GitHub user. Check the username and try again.",
+      "USER_NOT_FOUND": "User not found. They must sign in to Gitdog first.",
+      "ALREADY_MEMBER": "This user is already a member of this repository.",
+      "INVITATION_ALREADY_PENDING": "An invitation is already pending for this user.",
+      "INVITATION_NOT_PENDING": "This invitation is no longer pending.",
+      "INVITATION_EXPIRED": "This invitation has expired. Ask the owner to invite you again.",
+      "OWNER_CANNOT_LEAVE": "The repository owner can't leave the repository.",
+      "ACTION_NOT_PENDING": "This action is no longer waiting for approval.",
+      "ACTION_STALE": "The ticket changed after this suggestion was generated. Regenerate it before approval.",
+      "REVIEW_CHANGES_UNSUPPORTED": "Reject this review and push a new commit to request a fresh review."
     }
   },
   "admin": {

@@ -851,7 +851,8 @@
     "generic": {
       "permissionDenied": "権限がありません。GitHub Appの権限を確認してください。",
       "notFound": "要求されたリソースが見つかりません。",
-      "networkError": "ネットワークエラーが発生しました。もう一度お試しください。"
+      "networkError": "ネットワークエラーが発生しました。もう一度お試しください。",
+      "unexpected": "問題が発生しました。もう一度お試しください。"
     },
     "providerKey": {
       "invalid": "{{provider}}がAPIキーを拒否しました。プロフィールでキーを置き換えるか削除してください。",
@@ -863,6 +864,34 @@
       "yourProvider": "AIプロバイダー",
       "openSettings": "設定を開く",
       "serviceUnavailable": "現在、保存済みのAPIキーを使用できません。しばらくしてからお試しください。"
+    },
+    "codes": {
+      "UNAUTHORIZED": "続行するにはサインインしてください。",
+      "FORBIDDEN": "この操作を行う権限がありません。",
+      "NOT_FOUND": "この項目はもう存在しません。ページを再読み込みしてもう一度お試しください。",
+      "BAD_REQUEST": "無効なリクエストです。ページを再読み込みしてもう一度お試しください。",
+      "RATE_LIMITED": "リクエストが多すぎます。しばらくしてからもう一度お試しください。",
+      "UNSUPPORTED_OPERATION": "この操作はサポートされていません。",
+      "LEGAL_POLICY_VERSION_MISMATCH": "利用規約またはプライバシーポリシーが変更されました。ページを再読み込みして最新版を確認してください。",
+      "REPOSITORY_ALREADY_CONNECTED": "このリポジトリはすでに接続されています。",
+      "REPOSITORY_CLEANUP_PENDING": "このリポジトリの接続解除がまだ進行中です。少し待ってからもう一度お試しください。",
+      "REPOSITORY_ACCESS_REMOVED": "GitHub Appはこのリポジトリにアクセスできなくなりました。先に再接続してください。",
+      "REPOSITORY_UNAVAILABLE": "このリポジトリは利用できなくなりました。",
+      "REPOSITORY_VERIFICATION_FAILED": "GitHub Appのインストールを通じてリポジトリへのアクセスを確認できませんでした。インストールを確認してもう一度お試しください。",
+      "INSTALLATION_NOT_READY": "GitHub Appのインストールの準備ができていません。インストールを確認してもう一度お試しください。",
+      "RESPONSE_STYLE_TOO_LONG": "応答スタイルが長すぎます。短くしてもう一度お試しください。",
+      "PRO_REQUIRED": "メンバーを招待するにはProサブスクリプションが必要です。",
+      "OWNER_PRO_REQUIRED": "リポジトリのオーナーに有効なProサブスクリプションが必要です。",
+      "GITHUB_USER_UNVERIFIED": "そのGitHubユーザーを確認できませんでした。ユーザー名を確認してもう一度お試しください。",
+      "USER_NOT_FOUND": "ユーザーが見つかりません。先にGitdogにサインインする必要があります。",
+      "ALREADY_MEMBER": "このユーザーはすでにこのリポジトリのメンバーです。",
+      "INVITATION_ALREADY_PENDING": "このユーザーへの招待はすでに保留中です。",
+      "INVITATION_NOT_PENDING": "この招待はもう保留中ではありません。",
+      "INVITATION_EXPIRED": "この招待は期限切れです。オーナーにもう一度招待してもらってください。",
+      "OWNER_CANNOT_LEAVE": "リポジトリのオーナーはリポジトリから退出できません。",
+      "ACTION_NOT_PENDING": "このアクションはもう承認待ちではありません。",
+      "ACTION_STALE": "提案の生成後にチケットが変更されました。承認する前に再生成してください。",
+      "REVIEW_CHANGES_UNSUPPORTED": "このレビューを却下し、新しいコミットをプッシュして新しいレビューをリクエストしてください。"
     }
   },
   "admin": {

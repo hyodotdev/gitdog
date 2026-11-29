@@ -164,13 +164,7 @@ export function TicketDetailPage() {
     try {
       await recheckReview({ actionId: failedReview._id });
     } catch (error) {
-      showToast(
-        translateErrorMessage(
-          error instanceof Error ? error : String(error),
-          t,
-        ),
-        "error",
-      );
+      showToast(translateErrorMessage(error, t), "error");
     } finally {
       setIsRechecking(false);
     }
@@ -1093,9 +1087,11 @@ export function TicketDetailPage() {
                                           error,
                                         );
                                         showToast(
-                                          error instanceof Error
-                                            ? translateErrorMessage(error, t)
-                                            : t("tickets.detail.approveFailed"),
+                                          translateErrorMessage(
+                                            error,
+                                            t,
+                                            "tickets.detail.approveFailed",
+                                          ),
                                           "error",
                                         );
                                       } finally {
@@ -1161,9 +1157,11 @@ export function TicketDetailPage() {
                                           error,
                                         );
                                         showToast(
-                                          error instanceof Error
-                                            ? translateErrorMessage(error, t)
-                                            : t("tickets.detail.rejectFailed"),
+                                          translateErrorMessage(
+                                            error,
+                                            t,
+                                            "tickets.detail.rejectFailed",
+                                          ),
                                           "error",
                                         );
                                       } finally {
@@ -1440,9 +1438,11 @@ export function TicketDetailPage() {
                 } catch (error) {
                   console.error("Failed to delete ticket:", error);
                   showToast(
-                    error instanceof Error
-                      ? translateErrorMessage(error, t)
-                      : t("tickets.detail.deleteFailed"),
+                    translateErrorMessage(
+                      error,
+                      t,
+                      "tickets.detail.deleteFailed",
+                    ),
                     "error",
                   );
                 } finally {
@@ -1533,9 +1533,11 @@ export function TicketDetailPage() {
                 } catch (error) {
                   console.error("Failed to request changes:", error);
                   showToast(
-                    error instanceof Error
-                      ? translateErrorMessage(error, t)
-                      : t("tickets.detail.requestChangesFailed"),
+                    translateErrorMessage(
+                      error,
+                      t,
+                      "tickets.detail.requestChangesFailed",
+                    ),
                     "error",
                   );
                 } finally {

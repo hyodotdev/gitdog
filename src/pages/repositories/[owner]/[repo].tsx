@@ -8,6 +8,7 @@ import { ChevronLeft, RefreshCw, Save, Trash2, X } from "lucide-react";
 import { SiGithub } from "@icons-pack/react-simple-icons";
 import { useState } from "react";
 import { showToast } from "../../../utils/signals/toast";
+import { getErrorMessage } from "../../../utils/errorMessages";
 import { Accordion } from "../../../components/uis/Accordion";
 import { Checkbox } from "../../../components/uis/Checkbox";
 import { LoadingIndicator } from "../../../components/uis/LoadingIndicator";
@@ -111,9 +112,7 @@ export function RepositorySettingsPage() {
       showToast(t("repositories.settings.saveSuccess"), "success");
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? err.message
-          : t("repositories.settings.saveFailed"),
+        getErrorMessage(err, t, "repositories.settings.saveFailed"),
         "error",
       );
     } finally {
@@ -133,9 +132,7 @@ export function RepositorySettingsPage() {
       );
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? err.message
-          : t("repositories.settings.toggleFailed"),
+        getErrorMessage(err, t, "repositories.settings.toggleFailed"),
         "error",
       );
     }
@@ -150,9 +147,7 @@ export function RepositorySettingsPage() {
       navigate("/");
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? err.message
-          : t("repositories.settings.disconnectFailed"),
+        getErrorMessage(err, t, "repositories.settings.disconnectFailed"),
         "error",
       );
       setDisconnecting(false);
@@ -173,9 +168,7 @@ export function RepositorySettingsPage() {
       }
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? err.message
-          : t("repositories.settings.syncFailed"),
+        getErrorMessage(err, t, "repositories.settings.syncFailed"),
         "error",
       );
     } finally {

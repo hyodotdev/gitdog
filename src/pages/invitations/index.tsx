@@ -7,6 +7,7 @@ import { Layout } from "../../components/Layout";
 import { LoadingIndicator } from "../../components/uis/LoadingIndicator";
 import { cn } from "../../utils/cn";
 import { showToast } from "../../utils/signals/toast";
+import { getErrorMessage } from "../../utils/errorMessages";
 import { SiGithub } from "@icons-pack/react-simple-icons";
 
 export function InvitationsPage() {
@@ -26,10 +27,7 @@ export function InvitationsPage() {
       });
       showToast(t("invitations.accepted"), "success");
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : t("common.error"),
-        "error",
-      );
+      showToast(getErrorMessage(error, t), "error");
     } finally {
       setProcessingId(null);
     }
@@ -45,10 +43,7 @@ export function InvitationsPage() {
       });
       showToast(t("invitations.rejected"), "success");
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : t("common.error"),
-        "error",
-      );
+      showToast(getErrorMessage(error, t), "error");
     } finally {
       setProcessingId(null);
     }

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "../../convex/_generated/api";
 import { Id } from "../../convex/_generated/dataModel";
 import { cn } from "../utils/cn";
+import { getErrorMessage, getServerErrorCode } from "../utils/errorMessages";
 import { showToast } from "../utils/signals/toast";
 import { Modal } from "./uis/Modal";
 
@@ -25,30 +26,23 @@ export function InviteMemberModal({
 
   const createInvitation = useAction(api.invitations.action.create);
 
-  const getErrorMessage = (error: unknown): string => {
-    if (!(error instanceof Error)) {
-      return t("common.error");
-    }
-
-    const message = error.message;
-
-    // Map Convex error messages to i18n keys
-    switch (true) {
-      case message.includes("Pro subscription required"):
+  const getInviteErrorMessage = (error: unknown): string => {
+    switch (getServerErrorCode(error)) {
+      case "PRO_REQUIRED":
         return t("team.proRequired");
-      case message.includes("User not found"):
+      case "USER_NOT_FOUND":
         return t("team.inviteModal.userNotFound");
-      case message.includes("already a member"):
+      case "ALREADY_MEMBER":
         return t("team.inviteModal.alreadyMember");
-      case message.includes("already pending"):
+      case "INVITATION_ALREADY_PENDING":
         return t("team.inviteModal.alreadyInvited");
-      case message.includes("Only repository owner"):
+      case "FORBIDDEN":
         return t("team.ownerOnly");
-      case message.includes("Repository is no longer available"):
-      case message.includes("GitHub App installation is not ready"):
+      case "REPOSITORY_UNAVAILABLE":
+      case "INSTALLATION_NOT_READY":
         return t("team.inviteModal.repositoryUnavailable");
       default:
-        return t("team.inviteModal.inviteFailed");
+        return getErrorMessage(error, t, "team.inviteModal.inviteFailed");
     }
   };
 
@@ -72,7 +66,7 @@ export function InviteMemberModal({
       setGithubUsername("");
       onClose();
     } catch (err) {
-      setError(getErrorMessage(err));
+      setError(getInviteErrorMessage(err));
     } finally {
       setIsSubmitting(false);
     }
