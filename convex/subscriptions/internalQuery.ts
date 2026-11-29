@@ -136,16 +136,33 @@ export async function checkAccountTokenAllowance(
 
   // Both plans stop at their included allowance plus prepaid token packs.
   if (tokensUsed + heldTokens >= totalTokenLimit) {
-    const allowanceDescription = `${includedTokens.toLocaleString()} included + ${(purchasedTokens + usage.purchasedTokensDebited).toLocaleString()} purchased`;
+    const used = tokensUsed.toLocaleString();
+    const limit = totalTokenLimit.toLocaleString();
+    let usageLine: string;
+    switch (true) {
+      case includedTokens > 0:
+        usageLine = `You've used ${used} of ${limit} tokens (${includedTokens.toLocaleString()} included + ${(purchasedTokens + usage.purchasedTokensDebited).toLocaleString()} purchased).`;
+        break;
+      // Free periods after the monthly allowance include no tokens, so the
+      // trial and prepaid packs are all there is.
+      case totalTokenLimit === 0:
+        usageLine = "This account has no trial or prepaid tokens left.";
+        break;
+      default:
+        usageLine = `You've used ${used} of ${limit} trial and prepaid tokens.`;
+    }
+    if (heldTokens > 0) {
+      usageLine += ` ${heldTokens.toLocaleString()} more are held by requests that have not settled yet.`;
+    }
     const nextStep =
       plan === "pro"
         ? "Purchase a non-expiring token pack to continue."
-        : "Purchase a non-expiring token pack, or upgrade to Pro for 2.4M included tokens per billing period.";
+        : "Purchase a non-expiring token pack, or upgrade to Pro for 2.4M included tokens each month. The account owner can also add their own provider API key in their profile, which does not use Gitdog tokens.";
 
     return {
       allowed: false,
       reason: "limit_reached" as const,
-      message: `🚫 Token limit reached!\n\nYou've used ${tokensUsed.toLocaleString()} of ${totalTokenLimit.toLocaleString()} tokens (${allowanceDescription}).\n\n👉 ${nextStep}\n\nVisit gitdog.dev/pricing`,
+      message: `🚫 Token limit reached!\n\n${usageLine}\n\n👉 ${nextStep}\n\nVisit gitdog.dev/pricing`,
       tokensUsed,
       heldTokens,
       tokenLimit: totalTokenLimit,

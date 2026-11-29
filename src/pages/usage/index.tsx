@@ -368,9 +368,12 @@ export function UsagePage() {
               >
                 <AlertCircle size={16} className={cn("mt-0.5 shrink-0")} />
                 <span>
-                  {t("usage.approachingFreeLimit", {
-                    limit: formatTokens(tokenLimit),
-                  })}
+                  {t(
+                    isPro
+                      ? "usage.approachingProLimit"
+                      : "usage.approachingFreeLimit",
+                    { limit: formatTokens(tokenLimit) },
+                  )}
                 </span>
               </div>
             )}
@@ -381,8 +384,23 @@ export function UsagePage() {
                 <p
                   className={cn("text-sm text-gray-700", "dark:text-gray-300")}
                 >
-                  {t("usage.freeLimitReached")}
+                  {t(
+                    isPro ? "usage.proLimitReached" : "usage.freeLimitReached",
+                  )}
                 </p>
+                {isPro && (
+                  <button
+                    onClick={() => navigate("/pricing")}
+                    className={cn(
+                      "mt-3 px-4 py-2 text-sm text-white",
+                      "bg-black",
+                      "hover:bg-gray-800",
+                      "dark:bg-white dark:text-black dark:hover:bg-gray-200",
+                    )}
+                  >
+                    {t("usage.buyTokenPack")}
+                  </button>
+                )}
               </div>
             )}
           </div>

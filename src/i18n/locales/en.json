@@ -517,6 +517,9 @@
     "heldTokens": "{{tokens}} tokens are held by requests that have not settled yet and count toward your limit.",
     "approachingFreeLimit": "You're approaching your {{limit}} token limit. Add your own API key in your profile, buy a token pack or upgrade to Pro to avoid interruptions.",
     "freeLimitReached": "You've used your available tokens. Add your own API key in your profile, buy a token pack or upgrade to Pro to continue.",
+    "approachingProLimit": "You're approaching your {{limit}} token limit. Buy a token pack or add your own API key in your profile to avoid interruptions.",
+    "proLimitReached": "You've used your available tokens. Buy a token pack or add your own API key in your profile to continue.",
+    "buyTokenPack": "Buy a token pack",
     "usageByRepository": "Usage by repository",
     "noRepositories": {
       "description": "No repositories connected yet",

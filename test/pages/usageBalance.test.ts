@@ -53,4 +53,23 @@ describe("usage token availability", () => {
       expect(copy).not.toMatch(forbiddenPattern);
     },
   );
+
+  it.each([
+    ["English", en, /token pack/],
+    ["Korean", ko, /토큰 팩/],
+    ["Japanese", ja, /トークンパック/],
+  ])(
+    "points a Pro owner at the limit to token packs, not Pro, in %s",
+    (_name, locale, tokenPack) => {
+      for (const copy of [
+        locale.usage.approachingProLimit,
+        locale.usage.proLimitReached,
+      ]) {
+        expect(copy).toMatch(tokenPack);
+        expect(copy).not.toMatch(/Pro/);
+      }
+      expect(locale.usage.approachingProLimit).toContain("{{limit}}");
+      expect(locale.usage.buyTokenPack).toMatch(tokenPack);
+    },
+  );
 });
