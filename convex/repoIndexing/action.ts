@@ -64,6 +64,9 @@ export type GitHubTreeItem = BaseGitHubTreeItem & {
 
 const FILE_INDEX_BATCH_SIZE = REPOSITORY_TREE_SNAPSHOT_PAGE_SIZE;
 const FILE_INDEX_CONCURRENCY = 8;
+// Far below the indexing stale threshold, so a run always reports progress
+// long before its watchdog fires.
+const FILE_INDEX_RUN_BUDGET_MS = 20_000;
 const GITHUB_REQUEST_TIMEOUT_MS = 15_000;
 const GITHUB_MAX_RETRIES = 2;
 const GITHUB_MAX_RETRY_DELAY_MS = 5_000;
@@ -766,6 +769,7 @@ export const indexRepository = internalAction({
       args.rateLimitResume === true && args.rateLimitRetryToken !== undefined;
     const isFreshStart = !isContinuation && !isRateLimitResume;
     const pageIndex = Math.max(0, args.pageIndex ?? 0);
+    const runStartedAt = Date.now();
     console.log(
       `[indexRepository] ${isContinuation ? "Continuing" : "Starting"} for repositoryId: ${args.repositoryId} at tree page ${pageIndex}`,
     );
@@ -1258,31 +1262,64 @@ export const indexRepository = internalAction({
         };
       }
 
-      rateLimitContinuation = {
-        continuation: true,
-        pageIndex: currentPage.pageIndex,
-        treeSnapshotId,
-        fileOffset: args.fileOffset ?? 0,
-      };
-      filesIndexedBeforeRetry = Math.min(
-        currentPage.pageIndex * REPOSITORY_TREE_SNAPSHOT_PAGE_SIZE,
-        currentPage.totalFiles,
-      );
-      await processRepositoryTreeBatch(
-        ctx,
-        args.repositoryId,
-        indexingGithubRepo,
-        {
-          expectedUserId: verifiedRepo.userId,
-          expectedInstallationId: verifiedRepo.installationId,
-          expectedGithubRepositoryId: verifiedRepo.githubRepositoryId,
-          expectedGithubRepo: indexingGithubRepo,
-        },
-        currentPage,
-        getGitHubToken,
-        currentVersion,
-        args.fileOffset ?? 0,
-      );
+      // One run walks as many pages as fit its time budget, so the progress
+      // log, heartbeat and scheduled continuation are paid per run instead
+      // of per page.
+      let fileOffset = args.fileOffset ?? 0;
+      for (;;) {
+        rateLimitContinuation = {
+          continuation: true,
+          pageIndex: currentPage.pageIndex,
+          treeSnapshotId,
+          fileOffset,
+        };
+        filesIndexedBeforeRetry = Math.min(
+          currentPage.pageIndex * REPOSITORY_TREE_SNAPSHOT_PAGE_SIZE,
+          currentPage.totalFiles,
+        );
+        await processRepositoryTreeBatch(
+          ctx,
+          args.repositoryId,
+          indexingGithubRepo,
+          {
+            expectedUserId: verifiedRepo.userId,
+            expectedInstallationId: verifiedRepo.installationId,
+            expectedGithubRepositoryId: verifiedRepo.githubRepositoryId,
+            expectedGithubRepo: indexingGithubRepo,
+          },
+          currentPage,
+          getGitHubToken,
+          currentVersion,
+          fileOffset,
+        );
+
+        const followingPageIndex = currentPage.pageIndex + 1;
+        if (
+          followingPageIndex >= currentPage.totalPages ||
+          Date.now() - runStartedAt >= FILE_INDEX_RUN_BUDGET_MS
+        ) {
+          break;
+        }
+        const followingPage = await ctx.runQuery(
+          internal.repoIndexing.internalQuery.getIndexTreeSnapshotPage,
+          {
+            repositoryId: args.repositoryId,
+            expectedIndexVersion: currentVersion,
+            snapshotId: treeSnapshotId,
+            pageIndex: followingPageIndex,
+          },
+        );
+        if (!followingPage) {
+          return {
+            success: false,
+            filesIndexed:
+              followingPageIndex * REPOSITORY_TREE_SNAPSHOT_PAGE_SIZE,
+            indexVersion: currentVersion,
+          };
+        }
+        currentPage = followingPage;
+        fileOffset = 0;
+      }
 
       const processedFiles = Math.min(
         (currentPage.pageIndex + 1) * REPOSITORY_TREE_SNAPSHOT_PAGE_SIZE,
@@ -1520,8 +1557,10 @@ export const indexRepository = internalAction({
           filesIndexed:
             filesIndexedBeforeRetry +
             (normalizedError instanceof GitHubRateLimitError
-              ? (normalizedError.fileOffset ?? args.fileOffset ?? 0)
-              : (args.fileOffset ?? 0)),
+              ? (normalizedError.fileOffset ??
+                rateLimitContinuation.fileOffset ??
+                0)
+              : (rateLimitContinuation.fileOffset ?? 0)),
           indexVersion: currentVersion,
         };
       }
