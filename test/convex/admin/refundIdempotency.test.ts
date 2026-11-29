@@ -89,6 +89,26 @@ describe("manual credit refunds", () => {
     expect(await wallet(t)).toBe(1_000);
   });
 
+  it("keeps the credit's note when the refund gives none", async () => {
+    const t = convexTest(schema, modules);
+    const { admin, subscriptionId, creditLogId } = await creditedAccount(t);
+    await admin.mutation(api.admin.paymentMutation.updatePaymentLog, {
+      paymentLogId: creditLogId,
+      adminNote: "Goodwill credit for an outage",
+    });
+    await admin.mutation(api.admin.paymentMutation.refundTokens, {
+      subscriptionId,
+      tokensToRefund: 1_000,
+      paymentLogId: creditLogId,
+    });
+    await expect(
+      t.run(async (ctx) => ctx.db.get(creditLogId)),
+    ).resolves.toMatchObject({
+      status: "refunded",
+      adminNote: "Goodwill credit for an outage",
+    });
+  });
+
   it("does not let an admin change a payment log's status", async () => {
     const t = convexTest(schema, modules);
     const { admin, creditLogId } = await creditedAccount(t);

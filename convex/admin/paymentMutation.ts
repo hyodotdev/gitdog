@@ -387,10 +387,10 @@ export const refundTokens = mutation({
     const currentPurchased = debit.remaining + debit.debited;
     const newPurchased = debit.remaining;
 
-    // Update payment log if provided
+    // A refund without a note keeps the credit's own note.
     await ctx.db.patch(args.paymentLogId, {
       status: "refunded",
-      adminNote: args.adminNote,
+      ...(args.adminNote !== undefined ? { adminNote: args.adminNote } : {}),
       refundedAt: now,
       refundedBy: adminUserId || undefined,
     });
