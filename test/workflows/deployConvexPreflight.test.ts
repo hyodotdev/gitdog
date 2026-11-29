@@ -20,6 +20,25 @@ const pullRequestWorkflowSources = readdirSync(workflowsDirectory)
   .map((name) => readFileSync(new URL(name, workflowsDirectory), "utf8"))
   .filter((source) => /^ {2}pull_request(_target)?:/m.test(source));
 
+/** Each job of a workflow, keyed by its id. */
+function workflowJobs(source: string): Map<string, string> {
+  const body = source.split(/^jobs:\n/m)[1] ?? "";
+  return new Map(
+    body
+      .split(/\n(?= {2}[\w-]+:\n)/)
+      .map((job) => [job.match(/^ {2}([\w-]+):/)?.[1] ?? "", job] as const),
+  );
+}
+
+const BASE_CHECKOUT = "ref: ${{ github.event.pull_request.base.sha }}";
+
+/** A job runs pull request code if it executes commands or checks out the head. */
+function runsPullRequestCode(job: string): boolean {
+  const checksOutHead =
+    job.includes("actions/checkout@") && !job.includes(BASE_CHECKOUT);
+  return checksOutHead || /^\s+(- )?run:/m.test(job);
+}
+
 describe("Convex production deploy preflight", () => {
   it("keeps the production deploy key out of pull request workflows", () => {
     expect(pullRequestWorkflowSources.length).toBeGreaterThan(0);
@@ -27,6 +46,30 @@ describe("Convex production deploy preflight", () => {
       expect(source).not.toContain("CONVEX_DEPLOY_KEY");
       expect(source).not.toContain("convex deploy");
     }
+  });
+
+  it("gives no secret to a pull request job that runs pull request code", () => {
+    for (const source of pullRequestWorkflowSources) {
+      const jobs = [...workflowJobs(source).values()];
+      expect(jobs.length).toBeGreaterThan(0);
+      for (const job of jobs.filter(runsPullRequestCode))
+        expect(job).not.toMatch(/\$\{\{[^}]*\bsecrets\./);
+    }
+  });
+
+  it("publishes previews from a job that only downloads the built site", () => {
+    const jobs = workflowJobs(previewDeploySource);
+    const build = jobs.get("build_preview");
+    const publish = jobs.get("deploy_preview");
+
+    expect(build).toContain("bun run build");
+    expect(build).toContain("actions/upload-artifact@");
+    expect(build).not.toContain("FirebaseExtended/action-hosting-deploy@");
+    expect(publish).toContain("needs: build_preview");
+    expect(publish).toContain(BASE_CHECKOUT);
+    expect(publish).toContain("actions/download-artifact@");
+    expect(publish).toContain("FirebaseExtended/action-hosting-deploy@");
+    expect(runsPullRequestCode(publish ?? "")).toBe(false);
   });
 
   it("passes the deploy key only to the steps that call Convex", () => {
@@ -99,7 +142,7 @@ describe("Convex production deploy preflight", () => {
 
   it("isolates preview builds on the development Convex deployment and GitHub App", () => {
     expect(previewDeploySource).toContain(
-      "VITE_CONVEX_URL: ${{ secrets.VITE_CONVEX_DEV_URL }}",
+      "VITE_CONVEX_URL: ${{ vars.VITE_CONVEX_DEV_URL }}",
     );
     expect(previewDeploySource).toContain(
       "VITE_GITHUB_APP_SLUG: gitdogbot-dev",
