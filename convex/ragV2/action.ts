@@ -76,13 +76,6 @@ type RagRetrySchedule = {
   attempt: number;
 };
 
-type RagWorkCheckpoint = {
-  totalChunks: number;
-  successCount: number;
-  errorCount: number;
-  processedFiles: number;
-};
-
 const MAX_SEARCH_FILTER_LANGUAGES = 8;
 const FILE_PAGE_SIZE = 8;
 // One run covers at most the rest of one file page, bounded by chunk batches
@@ -97,9 +90,7 @@ const RAG_SOURCE_FETCH_RETRY_MAX_ATTEMPT = 32;
 
 function isStaleRagChunkUpsertError(error: unknown): boolean {
   return (
-    error instanceof Error &&
-    (error.message.includes("stale RAG chunk upsert") ||
-      error.message.includes("RAG embedding degradation lost ownership"))
+    error instanceof Error && error.message.includes("stale RAG chunk upsert")
   );
 }
 
@@ -194,16 +185,6 @@ function normalizeChunkSearchFilters(
   return language.length > 0 ? { language } : undefined;
 }
 
-function sanitizeEmbeddingError(error: unknown): string {
-  const message =
-    typeof error === "string"
-      ? error
-      : error instanceof Error
-        ? error.message
-        : "Repository embedding request failed";
-  return message.slice(0, 500);
-}
-
 /**
  * Generate embeddings for all chunks in a repository
  */
@@ -264,41 +245,7 @@ export const generateChunkEmbeddings = internalAction({
     }
     // Gitdog no longer creates embeddings: every index is keyword-only.
     const embeddingMode = "keyword_only" as const;
-    const embeddingUnavailableMessage =
-      "Repository embeddings are retired; using keyword search only";
     let currentWork: RagWorkPosition;
-
-    const degradeAndYieldToKeywordOnly = async (
-      error: unknown,
-      durablePreWorkCheckpoint: RagWorkCheckpoint,
-    ): Promise<void> => {
-      const errorMessage = sanitizeEmbeddingError(error);
-      const continuationToken = crypto.randomUUID();
-      const yielded = await ctx.runMutation(
-        internal.ragV2.internalMutation.degradeRagEmbeddingAndContinue,
-        {
-          repositoryId: args.repositoryId,
-          expectedIndexVersion: indexVersion,
-          expectedPhase: currentWork.phase,
-          expectedCursor: currentWork.cursor,
-          expectedFileOffset: currentWork.fileOffset,
-          expectedChunkOffset: currentWork.chunkOffset,
-          error: errorMessage,
-          continuationToken,
-          totalChunks: durablePreWorkCheckpoint.totalChunks,
-          successCount: durablePreWorkCheckpoint.successCount,
-          errorCount: durablePreWorkCheckpoint.errorCount,
-          processedFiles: durablePreWorkCheckpoint.processedFiles,
-        },
-      );
-      if (!yielded) {
-        throw new Error("RAG embedding degradation lost ownership");
-      }
-
-      console.warn(
-        `[RAG V2] Repository embeddings unavailable; yielded the current work unit to keyword-only indexing: ${errorMessage}`,
-      );
-    };
 
     if (isInitialCall) {
       if (
@@ -404,23 +351,6 @@ export const generateChunkEmbeddings = internalAction({
       successCount = claimed.successCount;
       errorCount = claimed.errorCount;
       processedFileMaps = claimed.processedFiles;
-
-      // An index that was still embedding when embeddings were retired
-      // continues as keyword-only.
-      if (repo.ragEmbeddingMode === "openai") {
-        await degradeAndYieldToKeywordOnly(embeddingUnavailableMessage, {
-          totalChunks,
-          successCount,
-          errorCount,
-          processedFiles: processedFileMaps,
-        });
-        return {
-          success: true,
-          totalChunks,
-          successCount,
-          errorCount,
-        };
-      }
     }
 
     const updateRagStatus = async (

@@ -1399,67 +1399,6 @@ describe("RAG embedding work continuations", () => {
     ).toBe(true);
   }, 15_000);
 
-  it("replays partial progress from the durable pre-work checkpoint when an embedding index is retired", async () => {
-    const t = convexTest(schema, modules);
-    const repositoryId = await insertRepository(t, "indexing", 3, "chunked");
-    await t.run(async (ctx) =>
-      ctx.db.patch(repositoryId, { ragEmbeddingMode: "openai" }),
-    );
-    await seedContinuation(t, repositoryId, {
-      phase: "files",
-      token: "retired-embedding-claim",
-      totalChunks: 7,
-      successCount: 7,
-      processedFiles: 169,
-    });
-    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.toString()
-            : input.url;
-      if (url === "https://storage.test/chunked.ts")
-        return new Response(chunkedFileContent, { status: 200 });
-      throw new Error(`Unexpected fetch: ${url}`);
-    }) as unknown as typeof fetch;
-
-    const result = await t.action(
-      internal.ragV2.action.generateChunkEmbeddings,
-      {
-        repositoryId,
-        indexVersion: 3,
-        phase: "files",
-        fileOffset: 0,
-        chunkOffset: 0,
-        claimToken: "retired-embedding-claim",
-      },
-    );
-    expect(result).toEqual({
-      success: true,
-      totalChunks: 7,
-      successCount: 7,
-      errorCount: 0,
-    });
-    expect(await t.run(async (ctx) => ctx.db.get(repositoryId))).toMatchObject({
-      ragStatus: "indexing",
-      ragEmbeddingMode: "keyword_only",
-      ragIndexFileOffset: 0,
-      ragIndexChunkOffset: 0,
-      ragTotalChunks: 7,
-      ragIndexedChunks: 7,
-      ragProcessedFiles: 169,
-      ragContinuationToken: expect.any(String),
-      ragEmbeddingError: expect.stringContaining("embeddings are retired"),
-    });
-
-    await finishPendingRagContinuations(t);
-    expect(await t.run(async (ctx) => ctx.db.get(repositoryId))).toMatchObject({
-      ragStatus: "completed",
-      ragEmbeddingMode: "keyword_only",
-    });
-  });
-
   it("drops search results when access ends after keyword search", async () => {
     const t = convexTest(schema, modules);
     const repositoryId = await insertRepository(t, "pending", 3, "revoked");

@@ -204,21 +204,6 @@ export const claimRagGeneration = internalMutation({
   },
 });
 
-function sanitizeEmbeddingError(error: string): string {
-  const redacted = error
-    .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[redacted]")
-    .replace(/(bearer\s+)[^\s,;]+/gi, "$1[redacted]")
-    .replace(
-      /((?:api[-_ ]?key|authorization|token)\s*[:=]\s*)[^\s,;]+/gi,
-      "$1[redacted]",
-    )
-    .replace(/\p{Cc}+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  return (redacted || "Embedding unavailable").slice(0, 500);
-}
-
 export type LegalEligibilityResumeOutcome = "scheduled" | "cleared" | "stale";
 
 /** Reset one exact marked generation so it can rebuild from cached files. */
@@ -306,92 +291,6 @@ export async function resumeRagAfterLegalEligibilityAttestation(
   );
   return "scheduled";
 }
-
-/** Atomically degrade one claimed work unit and yield it to a continuation. */
-export const degradeRagEmbeddingAndContinue = internalMutation({
-  args: {
-    repositoryId: v.id("repositories"),
-    expectedIndexVersion: v.number(),
-    expectedPhase: ragIndexPhaseValidator,
-    expectedCursor: v.optional(v.string()),
-    expectedFileOffset: v.number(),
-    expectedChunkOffset: v.number(),
-    error: v.string(),
-    continuationToken: v.string(),
-    totalChunks: v.number(),
-    successCount: v.number(),
-    errorCount: v.number(),
-    processedFiles: v.number(),
-  },
-  returns: v.boolean(),
-  handler: async (ctx, args): Promise<boolean> => {
-    const repo = await ctx.db.get(args.repositoryId);
-    if (
-      !repo ||
-      !ownsActiveRepositoryLifecycle(repo) ||
-      repo.indexVersion !== args.expectedIndexVersion ||
-      repo.indexStatus !== "completed" ||
-      repo.ragStatus !== "indexing" ||
-      repo.ragIndexPhase !== args.expectedPhase ||
-      repo.ragIndexCursor !== args.expectedCursor ||
-      (repo.ragIndexFileOffset ?? 0) !== args.expectedFileOffset ||
-      (repo.ragIndexChunkOffset ?? 0) !== args.expectedChunkOffset ||
-      repo.ragContinuationToken !== undefined ||
-      repo.ragTotalChunks !== args.totalChunks ||
-      repo.ragIndexedChunks !== args.successCount ||
-      repo.ragFailedChunks !== args.errorCount ||
-      repo.ragProcessedFiles !== args.processedFiles
-    ) {
-      return false;
-    }
-
-    const now = Date.now();
-    const watchdog = await armIndexWatchdog(ctx, {
-      repositoryId: args.repositoryId,
-      expectedIndexVersion: args.expectedIndexVersion,
-      previousScheduleId: repo.indexWatchdogScheduleId,
-      previousSequence: repo.indexWatchdogSequence,
-    });
-    await ctx.db.patch(args.repositoryId, {
-      ragEmbeddingMode: "keyword_only",
-      ragEmbeddingBillingTier: undefined,
-      ragEmbeddingKey: undefined,
-      ragEmbeddingError: sanitizeEmbeddingError(args.error),
-      ragContinuationToken: args.continuationToken,
-      ragTotalChunks: args.totalChunks,
-      ragIndexedChunks: args.successCount,
-      ragFailedChunks: args.errorCount,
-      ragProcessedFiles: args.processedFiles,
-      indexWatchdogToken: watchdog.token,
-      indexWatchdogScheduleId: watchdog.scheduleId,
-      indexWatchdogSequence: watchdog.sequence,
-      indexProgressAt: now,
-      updatedAt: now,
-    });
-    await ctx.scheduler.runAfter(
-      0,
-      internal.ragV2.action.generateChunkEmbeddings,
-      {
-        repositoryId: args.repositoryId,
-        indexVersion: args.expectedIndexVersion,
-        phase: args.expectedPhase,
-        cursor: args.expectedCursor,
-        fileOffset: args.expectedFileOffset,
-        chunkOffset: args.expectedChunkOffset,
-        claimToken: args.continuationToken,
-      },
-    );
-    await ctx.db.insert("repoIndexingLogs", {
-      repositoryId: args.repositoryId,
-      indexVersion: args.expectedIndexVersion,
-      level: "warning",
-      message:
-        "Semantic embeddings became unavailable; continuing with keyword search index",
-      createdAt: now,
-    });
-    return true;
-  },
-});
 
 /** Claim one exact scheduled RAG work unit before it performs side effects. */
 export const claimRagContinuation = internalMutation({
