@@ -109,6 +109,7 @@ import type * as pullRequests_review from "../pullRequests/review.js";
 import type * as pullRequests_session from "../pullRequests/session.js";
 import type * as pullRequests_sources from "../pullRequests/sources.js";
 import type * as pullRequests_tools from "../pullRequests/tools.js";
+import type * as pullRequests_verification from "../pullRequests/verification.js";
 import type * as pullRequests_webhook from "../pullRequests/webhook.js";
 import type * as pullRequests_workflow from "../pullRequests/workflow.js";
 import type * as ragV2_action from "../ragV2/action.js";
@@ -288,6 +289,7 @@ declare const fullApi: ApiFromModules<{
   "pullRequests/session": typeof pullRequests_session;
   "pullRequests/sources": typeof pullRequests_sources;
   "pullRequests/tools": typeof pullRequests_tools;
+  "pullRequests/verification": typeof pullRequests_verification;
   "pullRequests/webhook": typeof pullRequests_webhook;
   "pullRequests/workflow": typeof pullRequests_workflow;
   "ragV2/action": typeof ragV2_action;
