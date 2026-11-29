@@ -425,35 +425,6 @@ export async function getGitHubInstallationAccessState(
   }
 }
 
-/** Resolve the current app installation that GitHub says owns one repository. */
-export async function getRepositoryInstallationId(
-  githubRepo: string,
-  appId: string,
-  privateKey: string,
-): Promise<number> {
-  const parts = githubRepo.split("/");
-  if (parts.length !== 2 || parts[0].length === 0 || parts[1].length === 0) {
-    throw new Error("Invalid GitHub repository name");
-  }
-
-  const jwt = await generateGitHubAppJWT(appId, privateKey);
-  const data = await fetchGitHubAppJsonWithRetry<{ id?: unknown }>(
-    `https://api.github.com/repos/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/installation`,
-    jwt,
-    "GitHub repository installation lookup",
-  );
-  if (
-    typeof data.id !== "number" ||
-    !Number.isSafeInteger(data.id) ||
-    data.id <= 0
-  ) {
-    throw new Error(
-      "GitHub repository installation lookup returned invalid data",
-    );
-  }
-  return data.id;
-}
-
 export type GitHubTreeItem = {
   path: string;
   mode: string;

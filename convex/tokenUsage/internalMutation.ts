@@ -7,7 +7,6 @@ import { CHAT_MODELS, getChatModel } from "../_ai/config";
 import {
   getEffectiveSubscriptionEntitlement,
   getSubscriptionForEntitlement,
-  type SubscriptionEntitlementState,
 } from "../subscriptions/entitlement";
 import { refreshFreeSubscriptionPeriod } from "../subscriptions/quotaEntitlement";
 import { debitPurchasedTokenWallet } from "../subscriptions/wallet";
@@ -44,14 +43,6 @@ type ChatQuotaSnapshot = Pick<
   | "quotaPeriodStart"
   | "quotaPeriodEnd"
 >;
-
-/** Keep fee selection aligned with the subscription quota policy. */
-export function getEffectiveServiceFeeRate(
-  subscription: SubscriptionEntitlementState | null,
-  now: number = Date.now(),
-): number {
-  return getEffectiveSubscriptionEntitlement(subscription, now).serviceFeeRate;
-}
 
 function assertProviderTokenCount(value: number, label: string): void {
   if (!Number.isSafeInteger(value) || value < 0) {

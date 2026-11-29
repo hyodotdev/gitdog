@@ -14,44 +14,6 @@ export function JsonLd({ data }: JsonLdProps) {
   );
 }
 
-export function OrganizationJsonLd() {
-  const data = {
-    "@context": "https://schema.org",
-    "@type": "Organization",
-    name: "Gitdog",
-    url: SITE_URL,
-    logo: `${SITE_URL}/icon-bg.jpg`,
-    description:
-      "AI-powered assistant for GitHub repositories. Automates issue responses and discussion replies with intelligent codebase-aware answers.",
-    sameAs: ["https://github.com/hyodotdev"],
-    contactPoint: {
-      "@type": "ContactPoint",
-      contactType: "customer support",
-      url: `${SITE_URL}/contact`,
-    },
-  };
-
-  return <JsonLd data={data} />;
-}
-
-export function WebSiteJsonLd() {
-  const data = {
-    "@context": "https://schema.org",
-    "@type": "WebSite",
-    name: "Gitdog",
-    url: SITE_URL,
-    description:
-      "AI-powered assistant for GitHub repositories. Automates issue responses and discussion replies with intelligent codebase-aware answers.",
-    potentialAction: {
-      "@type": "SearchAction",
-      target: `${SITE_URL}/?q={search_term_string}`,
-      "query-input": "required name=search_term_string",
-    },
-  };
-
-  return <JsonLd data={data} />;
-}
-
 export function SoftwareApplicationJsonLd() {
   const data = {
     "@context": "https://schema.org",

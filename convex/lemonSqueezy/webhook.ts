@@ -604,7 +604,6 @@ export function parseSubscriptionInvoiceRefund(
   return refund;
 }
 
-export const SETTLEMENT_FINGERPRINT_VERSION = 1 as const;
 export const SETTLEMENT_FINGERPRINT_KEY_ATTESTATION_DOMAIN =
   "settlement-fingerprint-key-attestation-v1";
 

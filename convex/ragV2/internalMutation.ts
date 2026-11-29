@@ -121,9 +121,6 @@ const embeddingInputModeValidator = v.union(
   v.literal("deidentified_v1"),
 );
 
-export type LegalEligibilityBlockOutcome =
-  "blocked" | "legal_current" | "stale";
-
 function getEmbeddingInputModeForBillingTier(
   billingTier: "free" | "paid" | undefined,
 ): "raw_v1" | "deidentified_v1" | undefined {

@@ -497,13 +497,4 @@ export class ProjectContext {
   }
 }
 
-export async function chooseProject(ui: Ui, api: Api): Promise<string> {
-  const repos = await api.call<Repository[]>(
-    "query",
-    "repositories/query:list",
-  );
-  ui.output(repos);
-  return ui.ask("Repository to use (owner/repo)");
-}
-
 export const limitParser = (value: string) => integer(value, 1, 500);
