@@ -11,7 +11,6 @@
 import type * as _ai_chatBilling from "../_ai/chatBilling.js";
 import type * as _ai_chatRecovery from "../_ai/chatRecovery.js";
 import type * as _ai_config from "../_ai/config.js";
-import type * as _ai_embeddingBilling from "../_ai/embeddingBilling.js";
 import type * as _ai_embeddings from "../_ai/embeddings.js";
 import type * as _ai_errorAnalysis_prompts from "../_ai/errorAnalysis/prompts.js";
 import type * as _ai_federation from "../_ai/federation.js";
@@ -190,7 +189,6 @@ declare const fullApi: ApiFromModules<{
   "_ai/chatBilling": typeof _ai_chatBilling;
   "_ai/chatRecovery": typeof _ai_chatRecovery;
   "_ai/config": typeof _ai_config;
-  "_ai/embeddingBilling": typeof _ai_embeddingBilling;
   "_ai/embeddings": typeof _ai_embeddings;
   "_ai/errorAnalysis/prompts": typeof _ai_errorAnalysis_prompts;
   "_ai/federation": typeof _ai_federation;

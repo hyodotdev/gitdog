@@ -6,9 +6,8 @@
  * 2. BM25 keyword search over the stored chunks
  * 3. Rank the top results by query match, then MMR diversification
  *
- * Gitdog no longer creates embeddings. Function names and continuation
- * arguments that mention embeddings stay unchanged so scheduled work that
- * predates the change still validates.
+ * Gitdog no longer creates embeddings. Function names that mention
+ * embeddings stay unchanged so existing references keep working.
  */
 
 import { v } from "convex/values";
@@ -40,9 +39,6 @@ interface CodeChunk {
   docstring?: string;
   contentHash: string;
   searchableText: string;
-  embedding?: number[];
-  embeddingKey?: string;
-  embeddingInputMode?: CodeEmbeddingInputMode;
 }
 
 interface ChunkSearchFilters {
@@ -74,10 +70,11 @@ type RagWorkPosition = {
   chunkOffset: number;
 };
 
-type RagRetrySchedule =
-  | { kind: "source_fetch"; delayMs: number; attempt: number }
-  | { kind: "embedding_provider"; delayMs: number; attempt: number }
-  | { kind: "embedding_queue"; delayMs: number; attempt: number };
+type RagRetrySchedule = {
+  kind: "source_fetch";
+  delayMs: number;
+  attempt: number;
+};
 
 type RagWorkCheckpoint = {
   totalChunks: number;
@@ -97,8 +94,6 @@ const FILE_FETCH_TIMEOUT_MS = 15000;
 const RAG_SOURCE_FETCH_RETRY_BASE_DELAY_MS = 15_000;
 const RAG_SOURCE_FETCH_RETRY_MAX_DELAY_MS = 5 * 60_000;
 const RAG_SOURCE_FETCH_RETRY_MAX_ATTEMPT = 32;
-
-type CodeEmbeddingInputMode = "raw_v1" | "deidentified_v1";
 
 function isStaleRagChunkUpsertError(error: unknown): boolean {
   return (
@@ -222,8 +217,6 @@ export const generateChunkEmbeddings = internalAction({
     chunkOffset: v.optional(v.number()),
     claimToken: v.optional(v.string()),
     transientFileFetchAttempt: v.optional(v.number()),
-    embeddingProviderAttempt: v.optional(v.number()),
-    embeddingQueueAttempt: v.optional(v.number()),
   },
   returns: v.object({
     success: v.boolean(),
@@ -258,9 +251,7 @@ export const generateChunkEmbeddings = internalAction({
       args.fileOffset === undefined &&
       args.chunkOffset === undefined &&
       args.claimToken === undefined &&
-      args.transientFileFetchAttempt === undefined &&
-      args.embeddingProviderAttempt === undefined &&
-      args.embeddingQueueAttempt === undefined;
+      args.transientFileFetchAttempt === undefined;
     const indexVersion = args.indexVersion ?? repo.indexVersion;
     if (!isInitialCall) {
       if (repo.ragProcessedFiles === undefined) {
@@ -510,18 +501,7 @@ export const generateChunkEmbeddings = internalAction({
           ...(retry
             ? {
                 retryDelayMs: retry.delayMs,
-                transientFileFetchAttempt:
-                  retry.kind === "source_fetch"
-                    ? retry.attempt
-                    : args.transientFileFetchAttempt,
-                embeddingProviderAttempt:
-                  retry.kind === "embedding_provider"
-                    ? retry.attempt
-                    : args.embeddingProviderAttempt,
-                embeddingQueueAttempt:
-                  retry.kind === "embedding_queue"
-                    ? retry.attempt
-                    : args.embeddingQueueAttempt,
+                transientFileFetchAttempt: retry.attempt,
               }
             : {}),
         },
@@ -539,11 +519,7 @@ export const generateChunkEmbeddings = internalAction({
         internal.ragV2.internalMutation.upsertChunks,
         {
           repositoryId: args.repositoryId,
-          chunks: processedChunks.map(({ chunk }) => ({
-            ...chunk,
-            embedding: undefined,
-            embeddingKey: undefined,
-          })),
+          chunks: processedChunks.map(({ chunk }) => chunk),
           indexVersion,
         },
       );
@@ -557,18 +533,10 @@ export const generateChunkEmbeddings = internalAction({
     const buildProcessedChunkBatches = (
       processedChunks: Array<{ chunk: CodeChunk }>,
     ) =>
-      buildRagChunkPublicationBatches(
-        processedChunks,
-        ({ chunk }) => ({
-          ...chunk,
-          embedding: undefined,
-          embeddingKey: undefined,
-        }),
-        {
-          includeMissingEmbeddings: false,
-          cacheEmbeddings: false,
-        },
-      );
+      buildRagChunkPublicationBatches(processedChunks, ({ chunk }) => chunk, {
+        includeMissingEmbeddings: false,
+        cacheEmbeddings: false,
+      });
 
     const processChunks = async (chunks: Array<CodeChunk>): Promise<void> => {
       const storeWithoutEmbeddings = async (

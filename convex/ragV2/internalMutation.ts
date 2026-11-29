@@ -15,10 +15,7 @@ import { scheduleRepositoryTreeSnapshotCleanup } from "../repoIndexing/treeSnaps
 import {
   assertRagChunkBatchWithinBudget,
   assertRagChunkStorageBounds,
-  MAX_RAG_EMBEDDING_CACHE_BATCHES_PER_REPOSITORY,
-  RAG_EMBEDDING_PROVIDER_MAX_ATTEMPTS,
   RAG_OLD_CHUNK_CLEANUP_BATCH_SIZE,
-  RAG_EMBEDDING_RESERVATION_MAX_WAITS,
 } from "./chunkBudget";
 import {
   getExactGitHubInstallation,
@@ -702,22 +699,14 @@ export const advanceRagGeneration = internalMutation({
     processedFiles: v.number(),
     retryDelayMs: v.optional(v.number()),
     transientFileFetchAttempt: v.optional(v.number()),
-    embeddingProviderAttempt: v.optional(v.number()),
-    embeddingQueueAttempt: v.optional(v.number()),
   },
   returns: v.boolean(),
   handler: async (ctx, args): Promise<boolean> => {
     const retryDelay = args.retryDelayMs;
     const sourceRetryAttempt = args.transientFileFetchAttempt;
-    const embeddingRetryAttempt = args.embeddingProviderAttempt;
-    const queueAttempt = args.embeddingQueueAttempt;
     const hasRetryDelay = retryDelay !== undefined;
-    const retryAttemptCount =
-      Number(sourceRetryAttempt !== undefined) +
-      Number(embeddingRetryAttempt !== undefined) +
-      Number(queueAttempt !== undefined);
     if (
-      hasRetryDelay !== retryAttemptCount >= 1 ||
+      hasRetryDelay !== (sourceRetryAttempt !== undefined) ||
       (retryDelay !== undefined &&
         (!Number.isSafeInteger(retryDelay) ||
           retryDelay < 1_000 ||
@@ -725,15 +714,7 @@ export const advanceRagGeneration = internalMutation({
       (sourceRetryAttempt !== undefined &&
         (!Number.isSafeInteger(sourceRetryAttempt) ||
           sourceRetryAttempt < 1 ||
-          sourceRetryAttempt > RAG_TRANSIENT_RETRY_MAX_ATTEMPT)) ||
-      (embeddingRetryAttempt !== undefined &&
-        (!Number.isSafeInteger(embeddingRetryAttempt) ||
-          embeddingRetryAttempt < 2 ||
-          embeddingRetryAttempt > RAG_EMBEDDING_PROVIDER_MAX_ATTEMPTS)) ||
-      (queueAttempt !== undefined &&
-        (!Number.isSafeInteger(queueAttempt) ||
-          queueAttempt < 1 ||
-          queueAttempt > RAG_EMBEDDING_RESERVATION_MAX_WAITS))
+          sourceRetryAttempt > RAG_TRANSIENT_RETRY_MAX_ATTEMPT))
     ) {
       throw new Error("invalid RAG continuation retry schedule");
     }
@@ -798,12 +779,6 @@ export const advanceRagGeneration = internalMutation({
           ? {
               transientFileFetchAttempt: sourceRetryAttempt,
             }
-          : {}),
-        ...(embeddingRetryAttempt !== undefined
-          ? { embeddingProviderAttempt: embeddingRetryAttempt }
-          : {}),
-        ...(queueAttempt !== undefined
-          ? { embeddingQueueAttempt: queueAttempt }
           : {}),
       },
     );
@@ -1342,58 +1317,6 @@ export const cleanupRagGeneration = internalMutation({
       cleared: pending.length,
       hasMore: pending.length === RAG_PENDING_CLEAR_BATCH_SIZE,
     };
-  },
-});
-
-/** Keep only the newest bounded set of durable provider batches per repo. */
-export const trimEmbeddingBatchCache = internalMutation({
-  args: { repositoryId: v.id("repositories") },
-  handler: async (
-    ctx,
-    args,
-  ): Promise<{ deleted: number; hasMore: boolean }> => {
-    const newest = await ctx.db
-      .query("ragEmbeddingBatches")
-      .withIndex("by_repository", (q) =>
-        q.eq("repositoryId", args.repositoryId),
-      )
-      .order("desc")
-      .take(MAX_RAG_EMBEDDING_CACHE_BATCHES_PER_REPOSITORY + 1);
-    if (newest.length <= MAX_RAG_EMBEDDING_CACHE_BATCHES_PER_REPOSITORY) {
-      return { deleted: 0, hasMore: false };
-    }
-
-    await ctx.db.delete(newest[newest.length - 1]._id);
-    await ctx.scheduler.runAfter(
-      0,
-      internal.ragV2.internalMutation.trimEmbeddingBatchCache,
-      { repositoryId: args.repositoryId },
-    );
-    return { deleted: 1, hasMore: true };
-  },
-});
-
-/** Delete one potentially large cache document per transaction. */
-export const deleteEmbeddingBatchCachePage = internalMutation({
-  args: { repositoryId: v.id("repositories") },
-  handler: async (ctx, args): Promise<number> => {
-    const cached = await ctx.db
-      .query("ragEmbeddingBatches")
-      .withIndex("by_repository", (q) =>
-        q.eq("repositoryId", args.repositoryId),
-      )
-      .first();
-    if (!cached) {
-      return 0;
-    }
-
-    await ctx.db.delete(cached._id);
-    await ctx.scheduler.runAfter(
-      0,
-      internal.ragV2.internalMutation.deleteEmbeddingBatchCachePage,
-      { repositoryId: args.repositoryId },
-    );
-    return 1;
   },
 });
 

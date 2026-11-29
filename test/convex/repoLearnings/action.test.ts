@@ -35,8 +35,6 @@ const modules = {
     import("../../../convex/ragV2/internalMutation"),
   "../../../convex/ragV2/internalQuery.ts": () =>
     import("../../../convex/ragV2/internalQuery"),
-  "../../../convex/_ai/embeddingBilling.ts": () =>
-    import("../../../convex/_ai/embeddingBilling"),
   "../../../convex/tokenUsage/internalMutation.ts": () =>
     import("../../../convex/tokenUsage/internalMutation"),
   "../../../convex/subscriptions/internalQuery.ts": () =>

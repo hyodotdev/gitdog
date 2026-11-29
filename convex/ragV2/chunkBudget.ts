@@ -25,9 +25,6 @@ export const MAX_RAG_METADATA_ITEM_BYTES = 2 * 1024;
 
 export const MAX_RAG_PROVIDER_BATCH_ITEMS = 32;
 export const MAX_RAG_PUBLICATION_BYTES = 8 * 1024 * 1024;
-export const RAG_EMBEDDING_PROVIDER_MAX_ATTEMPTS = 6;
-export const RAG_EMBEDDING_RESERVATION_MAX_WAITS = 120;
-export const RAG_EMBEDDING_RESERVATION_WAIT_MS = 30_000;
 
 // 1536 float64 values occupy 12 KiB before array/document overhead. Keeping
 // cache batches under 768 KiB leaves at least 256 KiB below Convex's 1 MiB
@@ -36,10 +33,6 @@ export const RAG_EMBEDDING_DIMENSIONS = 1536;
 export const RAG_EMBEDDING_VECTOR_STORAGE_BYTES =
   RAG_EMBEDDING_DIMENSIONS * Float64Array.BYTES_PER_ELEMENT + 512;
 export const MAX_RAG_EMBEDDING_CACHE_BYTES = 768 * 1024;
-// A trim transaction reads at most one document beyond this cap. At the
-// per-document ceiling that remains below Convex's 16 MiB transaction limit,
-// while bounding each repository's durable vector cache to roughly 12 MiB.
-export const MAX_RAG_EMBEDDING_CACHE_BATCHES_PER_REPOSITORY = 16;
 const RAG_EMBEDDING_CACHE_DOCUMENT_OVERHEAD_BYTES = 4 * 1024;
 
 // Provider vectors can have long decimal JSON representations while crossing
@@ -67,13 +60,6 @@ export const RAG_OLD_CHUNK_CLEANUP_BATCH_SIZE = Math.max(
 );
 
 const textEncoder = new TextEncoder();
-
-export function buildRagEmbeddingProviderAttemptKey(
-  batchReservationKey: string,
-  indexVersion: number,
-): string {
-  return `${batchReservationKey}:generation:${indexVersion}`;
-}
 
 export function getUtf8ByteLength(value: string): number {
   return textEncoder.encode(value).byteLength;

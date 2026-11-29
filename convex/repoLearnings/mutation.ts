@@ -2,8 +2,6 @@ import { internalMutation } from "../_generated/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseWriter } from "../_generated/server";
-import { EMBEDDING_DIMENSIONS } from "../_ai/legacyEmbeddings";
-import { recordEmbeddingUsageInTransaction } from "../tokenUsage/internalMutation";
 import {
   getExactGitHubInstallation,
   isGitHubInstallationReady,
@@ -85,18 +83,6 @@ export const create = internalMutation({
     embeddingDataProvenance: v.optional(
       v.union(v.literal("public_github"), v.literal("private_user_input")),
     ),
-    embedding: v.optional(v.array(v.float64())),
-    embeddingKey: v.optional(v.string()),
-    usage: v.optional(
-      v.object({
-        tokens: v.number(),
-        model: v.string(),
-        provider: v.union(v.literal("google"), v.literal("openai")),
-        billingTier: v.union(v.literal("free"), v.literal("paid")),
-        reservationKey: v.optional(v.string()),
-        reservationAttemptToken: v.optional(v.string()),
-      }),
-    ),
     publication: learningEmbeddingPolicyPublicationValidator,
     ticketId: v.optional(v.id("tickets")),
   },
@@ -133,43 +119,7 @@ export const create = internalMutation({
       (ticket !== null &&
         "repositoryId" in ticket &&
         ticket.repositoryId === args.repositoryId);
-    const isEmbeddingPublication =
-      args.embedding !== undefined ||
-      args.embeddingKey !== undefined ||
-      args.usage !== undefined;
-    if (isEmbeddingPublication) {
-      if (
-        !args.embedding ||
-        args.embedding.length !== EMBEDDING_DIMENSIONS ||
-        args.embedding.some((component) => !Number.isFinite(component)) ||
-        !args.embeddingKey ||
-        !args.usage ||
-        (args.usage.billingTier === "free" &&
-          expected.expectedPolicyRoute !== "free") ||
-        expected.expectedIndexVersion === undefined
-      ) {
-        throw new Error("embedding publication is invalid");
-      }
-
-      // A provider response has already occurred. Finalize paid usage even
-      // when access or generation ownership changed while it was in flight,
-      // then decline the stale learning publication atomically.
-      await recordEmbeddingUsageInTransaction(ctx, {
-        userId: expected.expectedUserId,
-        repositoryId: args.repositoryId,
-        ...args.usage,
-      });
-
-      if (
-        !hasCurrentAccess ||
-        !generationMatches ||
-        !policyMatches ||
-        repository.indexStatus !== "completed" ||
-        !sourceMatches
-      ) {
-        return null;
-      }
-    } else if (
+    if (
       !hasCurrentAccess ||
       !generationMatches ||
       !policyMatches ||
@@ -201,20 +151,6 @@ export const create = internalMutation({
       ) {
         throw new Error("Repository learning source identity mismatch");
       }
-      if (args.embedding && args.embeddingKey && !existingLearning.embedding) {
-        await ctx.db.patch(existingLearning._id, {
-          embedding: args.embedding,
-          embeddingKey: args.embeddingKey,
-          embeddingScopeKey: repositoryTrustKey
-            ? `${repositoryTrustKey}:${args.embeddingKey}`
-            : undefined,
-          publicEmbeddingScopeKey:
-            repositoryTrustKey &&
-            args.embeddingDataProvenance === "public_github"
-              ? `${repositoryTrustKey}:${args.embeddingKey}`
-              : undefined,
-        });
-      }
       return existingLearning._id;
     }
 
@@ -226,18 +162,6 @@ export const create = internalMutation({
       sourceType: args.sourceType,
       isTrusted: args.isTrusted,
       repositoryTrustKey,
-      embedding: args.embedding,
-      embeddingKey: args.embeddingKey,
-      embeddingScopeKey:
-        repositoryTrustKey && args.embeddingKey
-          ? `${repositoryTrustKey}:${args.embeddingKey}`
-          : undefined,
-      publicEmbeddingScopeKey:
-        repositoryTrustKey &&
-        args.embeddingKey &&
-        args.embeddingDataProvenance === "public_github"
-          ? `${repositoryTrustKey}:${args.embeddingKey}`
-          : undefined,
       embeddingDataProvenance:
         args.embeddingDataProvenance ?? "private_user_input",
       ticketId: args.ticketId,

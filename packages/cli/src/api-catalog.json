@@ -30,11 +30,6 @@
     "args": "{\n    reservationKey: v.string(),\n    evidenceSource: v.union(\n  v.literal(\"google_api_response\"),\n  v.literal(\"google_cloud_billing_export\"),\n  v.literal(\"google_support_confirmation\"),\n  v.literal(\"anthropic_api_response\"),\n  v.literal(\"anthropic_usage_report\"),\n  v.literal(\"anthropic_support_confirmation\"),\n  v.literal(\"openai_api_response\"),\n  v.literal(\"openai_usage_report\"),\n  v.literal(\"openai_support_confirmation\"),\n),\n    evidenceReference: v.string(),\n    outcome: v.union(\n      v.object({ kind: v.literal(\"known_not_billed\") }),\n      v.object({\n        kind: v.literal(\"known_billed\"),\n        actualInputTokens: v.number(),\n        actualOutputTokens: v.number(),\n        providerRequestId: v.optional(v.string()),\n      }),\n    ),\n  }"
   },
   {
-    "path": "admin/paymentMutation:reconcileEmbeddingUsage",
-    "kind": "mutation",
-    "args": "{\n    reservationKey: v.string(),\n    evidenceSource: v.union(\n  v.literal(\"google_api_response\"),\n  v.literal(\"google_cloud_billing_export\"),\n  v.literal(\"google_support_confirmation\"),\n  v.literal(\"openai_api_response\"),\n  v.literal(\"openai_billing_export\"),\n  v.literal(\"openai_support_confirmation\"),\n),\n    evidenceReference: v.string(),\n    outcome: v.union(\n      v.object({ kind: v.literal(\"known_not_billed\") }),\n      v.object({\n        kind: v.literal(\"known_billed\"),\n        actualProviderTokens: v.number(),\n      }),\n    ),\n  }"
-  },
-  {
     "path": "admin/paymentMutation:refundTokens",
     "kind": "mutation",
     "args": "{\n    subscriptionId: v.id(\"subscriptions\"),\n    tokensToRefund: v.number(),\n    adminNote: v.optional(v.string()),\n    paymentLogId: v.id(\"paymentLogs\"),\n  }"

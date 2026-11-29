@@ -13,8 +13,6 @@ export const LEGACY_GOOGLE_MODELS = {
   chatModelId: "gemini-2.5-flash",
   chatInputPer1M: 0.3,
   chatOutputPer1M: 2.5,
-  embeddingModelId: "gemini-embedding-2",
-  embeddingPer1M: 0.2,
 } as const;
 
 // 2027-01-18 00:00 Asia/Seoul. This is an exclusive, immutable deadline.
@@ -269,15 +267,6 @@ export const RESERVATION_QUOTA_WEIGHT = Math.max(
 );
 
 // ============================================
-// TOKEN PRICING (per 1M tokens in USD)
-// ============================================
-
-export const TOKEN_PRICING = {
-  // Stable cost unit used to translate non-chat provider spend into quota tokens.
-  QUOTA_REFERENCE_COST_PER_1M: 1,
-} as const;
-
-// ============================================
 // SUBSCRIPTION LIMITS
 // ============================================
 
@@ -348,11 +337,6 @@ export const SUBSCRIPTION_PRICES = {
 // ============================================
 
 export const PRICING = {
-  QUOTA_REFERENCE_COST_PER_1M: TOKEN_PRICING.QUOTA_REFERENCE_COST_PER_1M,
-
-  // Embeddings are retired; this prices historical usage rows only.
-  OPENAI_EMBEDDING_PER_1M: 0.02,
-
   // Platform fees
   PLATFORM_FEE_FREE: PLATFORM_FEES.FREE,
   PLATFORM_FEE_PRO: PLATFORM_FEES.PRO,
@@ -370,17 +354,3 @@ export const PRICING = {
   TOKEN_PACK_SMALL_PRICE: SUBSCRIPTION_PRICES.TOKEN_PACK_SMALL,
   TOKEN_PACK_LARGE_PRICE: SUBSCRIPTION_PRICES.TOKEN_PACK_LARGE,
 } as const;
-
-export function getEmbeddingPricePer1M(
-  provider: "google" | "openai",
-  model: string,
-): number {
-  if (
-    provider === LEGACY_GOOGLE_MODELS.provider &&
-    model === LEGACY_GOOGLE_MODELS.embeddingModelId
-  )
-    return LEGACY_GOOGLE_MODELS.embeddingPer1M;
-  if (provider === "openai" && model === "text-embedding-3-small")
-    return PRICING.OPENAI_EMBEDDING_PER_1M;
-  throw new Error("Unsupported embedding provider/model identity");
-}

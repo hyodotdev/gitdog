@@ -265,20 +265,6 @@ const cleanupOldChunks = internalMutation({
   },
 });
 
-const recordEmbeddingUsage = internalMutation({
-  args: {
-    userId: v.id("users"),
-    repositoryId: v.id("repositories"),
-    tokens: v.number(),
-    model: v.string(),
-    provider: v.literal("google"),
-    billingTier: v.union(v.literal("free"), v.literal("paid")),
-  },
-  handler: async () => {
-    throw new Error("sensitive-metering-secret");
-  },
-});
-
 const noopIndexRepository = internalAction({
   args: {
     repositoryId: v.id("repositories"),
@@ -292,8 +278,6 @@ const modules = {
     import("../../../convex/_generated/api"),
   "../../../convex/ragV2/action.ts": () =>
     import("../../../convex/ragV2/action"),
-  "../../../convex/_ai/embeddingBilling.ts": () =>
-    import("../../../convex/_ai/embeddingBilling"),
   "../../../convex/ragV2/internalQuery.ts": () =>
     import("../../../convex/ragV2/internalQuery"),
   "../../../convex/ragV2/internalMutation.ts": () =>
@@ -312,9 +296,6 @@ const modules = {
     import("../../../convex/repoIndexing/watchdog"),
   "../../../convex/repoIndexing/action.ts": async () => ({
     indexRepository: noopIndexRepository,
-  }),
-  "../../../convex/tokenUsage/internalMutation.ts": async () => ({
-    recordEmbeddingUsage,
   }),
   "../../../convex/subscriptions/internalQuery.ts": () =>
     import("../../../convex/subscriptions/internalQuery"),

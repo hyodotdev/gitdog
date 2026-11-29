@@ -30,8 +30,6 @@ const modules = {
     import("../../../convex/subscriptions/internalMutation"),
   "../../../convex/_ai/chatBilling.ts": () =>
     import("../../../convex/_ai/chatBilling"),
-  "../../../convex/_ai/embeddingBilling.ts": () =>
-    import("../../../convex/_ai/embeddingBilling"),
   "../../../convex/paymentLogs/internalMutation.ts": () =>
     import("../../../convex/paymentLogs/internalMutation"),
   "../../../convex/tokenUsage/internalMutation.ts": () =>

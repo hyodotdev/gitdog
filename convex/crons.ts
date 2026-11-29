@@ -72,20 +72,6 @@ crons.interval(
 );
 
 crons.interval(
-  "cleanup-embedding-usage-reservations",
-  { hours: 1 },
-  internal._ai.embeddingBilling.cleanupEmbeddingUsageReservations,
-  {},
-);
-
-crons.interval(
-  "recover-staged-embedding-usage",
-  { minutes: 5 },
-  internal._ai.embeddingBilling.recoverStagedEmbeddingOutcomes,
-  {},
-);
-
-crons.interval(
   "cleanup-chat-usage-reservations",
   { hours: 1 },
   internal._ai.chatBilling.cleanupChatReservations,

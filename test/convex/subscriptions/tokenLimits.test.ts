@@ -529,17 +529,4 @@ describe("Cost Calculation", () => {
     expect(platformFee).toBeCloseTo(0.9, 4);
     expect(totalWithFee).toBeCloseTo(4.5, 4);
   });
-
-  it("should calculate embedding cost correctly", () => {
-    // Given: OpenAI text-embedding-3-small pricing ($0.02/1M tokens)
-    const embeddingTokens = 1_000_000;
-    const embeddingCost =
-      (embeddingTokens / 1_000_000) * PRICING.OPENAI_EMBEDDING_PER_1M;
-    const platformFee = embeddingCost * PRICING.PLATFORM_FEE_PRO;
-    const totalWithFee = embeddingCost + platformFee;
-
-    expect(embeddingCost).toBeCloseTo(0.02, 4); // $0.02
-    expect(platformFee).toBeCloseTo(0.0036, 4); // $0.0036 (18%)
-    expect(totalWithFee).toBeCloseTo(0.0236, 4); // $0.0236
-  });
 });

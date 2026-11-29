@@ -3,9 +3,6 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { internalAction } from "../_generated/server";
 import {
-  EMBEDDING_DIMENSIONS,
-  EMBEDDING_MODEL,
-  EMBEDDING_PROVIDER,
   EmbeddingProviderError,
   type EmbeddingPolicy,
   type EmbeddingRoute,
@@ -22,8 +19,6 @@ export type { LearningEmbeddingDataProvenance } from "./trust";
 
 const DEFAULT_LEARNING_SEARCH_LIMIT = 5;
 const MAX_LEARNING_SEARCH_LIMIT = 20;
-export const REPO_LEARNING_EMBEDDING_KEY =
-  `${EMBEDDING_PROVIDER}:${EMBEDDING_MODEL}:${EMBEDDING_DIMENSIONS}:search_result` as const;
 
 const DEFAULT_LEARNING_EMBEDDING_DATA_PROVENANCE =
   "private_user_input" as const;

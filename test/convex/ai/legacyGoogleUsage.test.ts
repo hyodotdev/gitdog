@@ -267,8 +267,8 @@ describe("legacy Google usage", () => {
         updatedAt: now,
       });
     });
-    // Embeddings are retired: the cleanup cron releases this hold, and it
-    // no longer counts against quota or blocks a chat provider start.
+    // Embeddings are retired: this hold no longer counts against quota or
+    // blocks a chat provider start.
     expect(
       await t.mutation(
         internal._ai.chatBilling.reserveChatUsage,

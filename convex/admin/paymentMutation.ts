@@ -25,21 +25,9 @@ import {
   getUserWalletRows,
   readPurchasedTokenWalletBalance,
 } from "../subscriptions/wallet";
-import {
-  reconcileChatUsageInTransaction,
-  reconcilePaidEmbeddingUsageInTransaction,
-} from "../tokenUsage/internalMutation";
+import { reconcileChatUsageInTransaction } from "../tokenUsage/internalMutation";
 import { readQuotaTokenUsage } from "../tokenUsage/quota";
 import { checkAdmin } from "./utils";
-
-const embeddingReconciliationEvidenceSourceValidator = v.union(
-  v.literal("google_api_response"),
-  v.literal("google_cloud_billing_export"),
-  v.literal("google_support_confirmation"),
-  v.literal("openai_api_response"),
-  v.literal("openai_billing_export"),
-  v.literal("openai_support_confirmation"),
-);
 
 const chatReconciliationEvidenceSourceValidator = v.union(
   v.literal("google_api_response"),
@@ -264,33 +252,6 @@ export const reconcileChatUsage = mutation({
       throw new Error("Unauthorized: Admin access required");
     }
     return await reconcileChatUsageInTransaction(ctx, {
-      ...args,
-      reconciledBy: adminUserId,
-    });
-  },
-});
-
-/** Admin: resolve one ambiguous paid AI attempt from provider evidence. */
-export const reconcileEmbeddingUsage = mutation({
-  args: {
-    reservationKey: v.string(),
-    evidenceSource: embeddingReconciliationEvidenceSourceValidator,
-    evidenceReference: v.string(),
-    outcome: v.union(
-      v.object({ kind: v.literal("known_not_billed") }),
-      v.object({
-        kind: v.literal("known_billed"),
-        actualProviderTokens: v.number(),
-      }),
-    ),
-  },
-  handler: async (ctx, args) => {
-    const { isAdmin, userId: adminUserId } = await checkAdmin(ctx);
-    if (!isAdmin || !adminUserId) {
-      throw new Error("Unauthorized: Admin access required");
-    }
-
-    return await reconcilePaidEmbeddingUsageInTransaction(ctx, {
       ...args,
       reconciledBy: adminUserId,
     });
