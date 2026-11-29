@@ -1,8 +1,4 @@
 import { ChatBillingError } from "../_ai/chatBilling";
-import { chatRequestBytes } from "../_ai/requestSize";
-import { reviewContextMessage } from "./context";
-import type { ChatMessage } from "../_ai/model";
-import { ChatProviderRequestError } from "../_ai/providerErrors";
 import {
   ReviewEvidenceError,
   isLifecycleChange,
@@ -12,14 +8,9 @@ import {
 import {
   CARRIED_CANDIDATES_CHARS,
   CONVERSATION_BYTES,
-  COVERAGE_PASS_REQUEST,
-  COVERAGE_PASS_SOURCE,
   DESCRIPTION_CHARS,
   FINAL_REQUEST_END_MS,
   FINAL_TIMEOUT_MS,
-  LISTED_OTHER_PATHS,
-  MAX_BATCH_COVERAGE_PASSES,
-  MAX_COVERAGE_PASSES,
   MAX_EVIDENCE_CORRECTIONS,
   MAX_PATH_QUERY,
   MAX_SEARCH_FILES,
@@ -31,7 +22,6 @@ import {
   SEARCH_PATHS_CHARS,
   SEARCH_PATHS_RESULTS,
   SUGGESTED_PATHS,
-  TITLE_CHARS,
   TOOL_CALLS_PER_TURN,
 } from "./limits";
 import {
@@ -40,7 +30,6 @@ import {
   REVIEW_RESPONSE_FORMAT,
   safePath,
   validateFindings,
-  type ChangedFile,
   type Finding,
   type ReadEvidence,
 } from "./review";
@@ -51,11 +40,11 @@ import {
   parse,
   validateEach,
 } from "./candidates";
+import { coverUnread } from "./coverage";
 import {
   addObservation,
   initialMessages,
   initialMetadata,
-  lineAnchors,
   needsSource,
   rebuildMessages,
   rebuildWithinBudget,
@@ -99,23 +88,6 @@ const SECOND_LOOKS = [
       "Edge cases and failure paths. For each changed line, find the input, state or timing that makes it wrong: missing, empty, zero or duplicate values, retries and idempotency, concurrent requests and races, partial failure, limits and truncation, and error handling that swallows or misreports a failure.",
   },
 ] as const;
-// Implementation first, then tests, then documentation and data, so a pass
-// cut short by the limit or the time budget leaves the least important
-// files unreviewed.
-function coverageRank(path: string): number {
-  if (
-    /(?:^|\/)(?:test|tests|__tests__|e2e)\/|\.(?:test|spec)\.[^/]+$/.test(path)
-  )
-    return 1;
-  if (
-    /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|swift|rb|php|cs|c|cc|cpp|h|scala|dart|vue|svelte|sql|ya?ml|toml|sh)$/i.test(
-      path,
-    )
-  )
-    return 0;
-  return 2;
-}
-
 export type { ReviewTraceEvent } from "./session";
 
 export async function reviewWithContext(
@@ -125,12 +97,10 @@ export async function reviewWithContext(
   const {
     reads,
     unavailablePaths,
-    unreadablePaths,
     incompleteGuides,
     doubtfulPaths,
     groupPaths,
     excludedPaths,
-    guideContext: context,
     descriptionTruncated,
     reviewTools,
     findingsPrompt,
@@ -163,187 +133,6 @@ export async function reviewWithContext(
     reads.some(
       (r) => r.ref === "head" && args.files.some((f) => f.filename === r.path),
     );
-  const unread = (skipped: Set<string>) =>
-    args.files
-      .filter(
-        (f) =>
-          !excludedPaths.includes(f.filename) &&
-          !unreadablePaths.has(f.filename) &&
-          !skipped.has(f.filename) &&
-          !reads.some((r) => r.ref === "head" && r.path === f.filename),
-      )
-      .sort((a, b) => coverageRank(a.filename) - coverageRank(b.filename));
-  const coverageMessages = (
-    files: ChangedFile[],
-    sources: ReadEvidence[],
-  ): ChatMessage[] => [
-    {
-      role: "system",
-      content: `${findingsPrompt}\nThis is a coverage pass over changed files the main review did not read. Review only the changed files listed here, using their SOURCE blocks and the diff. Tools are unavailable. Return every finding that meets the rules above for these files; an empty findings array is valid. There is no discussion here: return an empty openRequests array.`,
-    },
-    reviewContextMessage(
-      {
-        repository: args.repository,
-        title: args.title.slice(0, TITLE_CHARS),
-        description: session.description,
-        descriptionTruncated: session.description.length < args.body.length,
-        changedFiles: files.map((file) => ({
-          ...file,
-          addedLineAnchors: lineAnchors(
-            file,
-            sources.find((s) => s.path === file.filename)?.content,
-          ),
-        })),
-        otherChangedPaths: args.files
-          .filter((f) => !files.includes(f))
-          .map((f) => f.filename)
-          .slice(0, LISTED_OTHER_PATHS),
-        guideContextWarning:
-          "Guide excerpts may be incomplete. Never infer omitted content.",
-      },
-      [...context, ...sources],
-    ),
-  ];
-  // The main conversation holds at most 100K characters of source, so a large
-  // change can end with changed files the reviewer never read. Those files are
-  // reviewed in fresh requests of their own, each verified on its own source.
-  // A pass the model cannot complete leaves its files reported as not
-  // reviewed, and the account limit or the time budget ends the passes.
-  const coverUnread = async (): Promise<Finding[]> => {
-    const found: Finding[] = [];
-    if (session.accountLimited) return found;
-    const passes = args.batchGroup
-      ? MAX_BATCH_COVERAGE_PASSES
-      : MAX_COVERAGE_PASSES;
-    const skipped = new Set<string>();
-    for (
-      let pass = 1;
-      pass <= passes && beforeOptionalCutoff(session);
-      pass++
-    ) {
-      const pending = unread(skipped);
-      if (pending.length === 0) break;
-      await args.guard();
-      const files: ChangedFile[] = [];
-      const sources: ReadEvidence[] = [];
-      let content: string | null;
-      for (const file of pending) {
-        try {
-          content = await readOptionalContext(session, file.filename, "head");
-        } catch (error) {
-          // A GitHub read failure ends the optional passes; the review keeps
-          // what it already has.
-          if (isLifecycleChange(error)) throw error;
-          return found;
-        }
-        if (content === null) continue;
-        const evidence = {
-          path: file.filename,
-          ref: "head" as const,
-          content,
-        };
-        const fits =
-          JSON.stringify([...sources, evidence]).length <=
-            COVERAGE_PASS_SOURCE &&
-          chatRequestBytes(
-            coverageMessages([...files, file], [...sources, evidence]),
-            { responseFormat: REVIEW_RESPONSE_FORMAT },
-          ) +
-            REVIEW_OUTPUT_TOKENS <=
-            COVERAGE_PASS_REQUEST;
-        if (fits) {
-          files.push(file);
-          sources.push(evidence);
-        } else if (files.length === 0) {
-          // Too large to review alone: reported as not reviewed.
-          skipped.add(file.filename);
-        } else break;
-      }
-      if (files.length === 0) continue;
-      const passReads = [...context, ...sources];
-      // Files whose candidate could not be validated stay reported as not
-      // reviewed, so a defect the model saw can never read as a clean file.
-      const doubtful = new Set<string>();
-      // Reading the files takes time too: check again right before the request.
-      if (!beforeOptionalCutoff(session)) break;
-      try {
-        const response = await chat(session, coverageMessages(files, sources), {
-          maxTokens: REVIEW_OUTPUT_TOKENS,
-          billingLabel: `pr-review/coverage/${pass}`,
-          ...lateRequest(session),
-          responseFormat: REVIEW_RESPONSE_FORMAT,
-        });
-        if (response.finishReason !== "stop")
-          throw new Error("Review did not finish completely");
-        const items = confidentItems(
-          session,
-          `coverage/${pass}`,
-          response.content,
-        );
-        if (items === null) throw new Error("Invalid review result");
-        const value = confidentCandidates(
-          { findings: items },
-          args.allowSuggestions,
-          new Set(files.map((f) => f.filename)),
-        ) as { findings: unknown[] };
-        const { kept: candidates, rejected } = validateEach(
-          value.findings,
-          files,
-          passReads,
-        );
-        for (const item of rejected) {
-          const path = findingPath(item);
-          for (const file of files)
-            if (path === undefined || file.filename === path)
-              doubtful.add(file.filename);
-        }
-        if (candidates.length > 0) {
-          // Verification needs room for the candidates as well as the source.
-          if (
-            !beforeOptionalCutoff(session) ||
-            JSON.stringify(sources).length + JSON.stringify(candidates).length >
-              COVERAGE_PASS_REQUEST
-          )
-            throw new Error("Review verification did not finish");
-          found.push(
-            ...(await verify(
-              session,
-              candidates,
-              files,
-              passReads,
-              `pr-review/coverage/${pass}/critique`,
-            )),
-          );
-        }
-      } catch (error) {
-        if (isLifecycleChange(error)) throw error;
-        const cause = reviewFailureCause(error);
-        if (cause instanceof ChatBillingError) {
-          session.accountLimited ||= cause.reason === "limit_reached";
-          break;
-        }
-        // A timeout or provider outage ends the optional passes; the review
-        // keeps what it already has.
-        if (
-          cause instanceof ChatProviderRequestError &&
-          !isReviewGroupModelFailure(error)
-        )
-          break;
-        if (!isReviewGroupModelFailure(error)) throw error;
-        for (const file of files) skipped.add(file.filename);
-        continue;
-      }
-      for (const source of sources) {
-        if (doubtful.has(source.path)) {
-          skipped.add(source.path);
-          continue;
-        }
-        reads.push(source);
-        unavailablePaths.delete(source.path);
-      }
-    }
-    return found;
-  };
   const secondLooks = async (
     known: Finding[],
     sources: ReadEvidence[],
@@ -478,7 +267,7 @@ export async function reviewWithContext(
     // Second looks read the source the main review was shown, captured
     // before coverage passes add their own.
     const mainReads = [...reads];
-    const covered = await coverUnread();
+    const covered = await coverUnread(session);
     const looked = await secondLooks([...verified, ...covered], mainReads);
     const uncovered = args.files
       .filter(
