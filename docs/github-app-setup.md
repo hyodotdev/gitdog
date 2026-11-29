@@ -91,8 +91,9 @@ discussions, edits and follow-up mentions counted together, with the same
 limits as pull request commands) is paused there and accepted again within 24
 hours. An edit that only replaces an answer that has not started yet is not
 counted again. The repository owner and authors GitHub reports as the owner,
-an organization member or a collaborator are not limited. When the connected account runs out of tokens, Gitdog posts at most
-one notice a day per repository saying so.
+an organization member or a collaborator are not limited. When the connected
+account runs out of tokens, Gitdog posts at most one notice a day per
+repository saying so.
 
 PR reviews are opt-in per repository. Enable **Pull request reviews** and retain
 **Approve before posting** to inspect proposals in Tickets. The GitHub App
@@ -125,7 +126,7 @@ A command is a comment line that starts with the mention, or follows another rev
 author can run `review` and `help`; a full review and `resolve` need a collaborator.
 These arrive through the **Issue comments** event. A
 commenter who sends more than 10 commands an hour or 40 a day to one
-repository is paused there for 24 hours. A review keeps one status comment while it runs and removes it once the review is posted. Each single review also reads the pull request conversation (comments, review summaries and open threads, at most 8,000 characters, without Gitdog's own posts) and lists a reviewer's request the code does not make yet; such a request, an open thread from anyone or a reviewer's standing request for changes keeps a clean review from approving. Only a pull request whose author has write access to the repository is approved, checked with GitHub right before approving; a clean review of anyone else's is posted as a comment. When a review cannot finish, for example because the account ran out of tokens, its status comment says why; for automatic reviews Gitdog posts at most one such comment a day per pull request.
+repository is paused there for 24 hours. A review keeps one status comment while it runs and removes it once the review is posted. Each single review also reads the pull request conversation (comments, review summaries and open threads, at most 8,000 characters, without Gitdog's own posts) and lists a reviewer's request the code does not make yet; such a request, an open thread from anyone or a reviewer's standing request for changes keeps a clean review from approving. Only a pull request whose author has write access to the repository is approved, checked with GitHub before the review is posted; a clean review of anyone else's is posted as a comment. When a review cannot finish, for example because the account ran out of tokens, its status comment says why; for automatic reviews Gitdog posts at most one such comment a day per pull request.
 
 ### 6. Installation Settings
 

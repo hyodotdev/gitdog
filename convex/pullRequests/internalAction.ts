@@ -931,7 +931,11 @@ export const publish = internalAction({
         ? changesRequested ||
           (await hasUnresolvedThreads(access, live.number).catch(() => true))
         : true;
-      const authorMayPush = !threadsOpen && (await authorCanPush(access, live));
+      const authorMayPush =
+        !threadsOpen &&
+        live.head.sha === source.headSha &&
+        initial.ticket.pullRequestDroppedAt === undefined &&
+        (await authorCanPush(access, live));
       if (
         isNoChangeFollowUp(proposal, findings.length) &&
         (threadsOpen ||

@@ -560,6 +560,23 @@ function isBotTicketContent(
   );
 }
 
+/**
+ * The association that decides whether the sender's trigger is limited. The
+ * payload carries only the author's association, so it applies to the author
+ * alone; GitHub lets nobody else edit an issue or discussion without triage
+ * or write access, so another editor is trusted.
+ */
+function senderAssociation(
+  ticket: { user: { login: string }; author_association?: unknown },
+  sender: { login?: unknown } | undefined,
+): { authorAssociation?: string } {
+  if (typeof sender?.login === "string" && sender.login !== ticket.user.login)
+    return { authorAssociation: "COLLABORATOR" };
+  return typeof ticket.author_association === "string"
+    ? { authorAssociation: ticket.author_association }
+    : {};
+}
+
 function isCommentPayload(value: unknown): boolean {
   return (
     isRecord(value) &&
@@ -943,9 +960,7 @@ export async function handleIssuesEvent(
         action: payload.action as string,
         ...(delivery ? { deliveryId: delivery } : {}),
         ...(githubUserId !== undefined ? { githubUserId } : {}),
-        ...(typeof issue.author_association === "string"
-          ? { authorAssociation: issue.author_association }
-          : {}),
+        ...senderAssociation(issue, sender),
         ...(trustedExecutionKey ? { trustedExecutionKey } : {}),
         ...(githubState !== undefined ? { githubState } : {}),
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
@@ -1234,9 +1249,7 @@ export async function handleDiscussionEvent(
         action: payload.action as string,
         ...(delivery ? { deliveryId: delivery } : {}),
         ...(githubUserId !== undefined ? { githubUserId } : {}),
-        ...(typeof discussion.author_association === "string"
-          ? { authorAssociation: discussion.author_association }
-          : {}),
+        ...senderAssociation(discussion, sender),
         ...(trustedExecutionKey ? { trustedExecutionKey } : {}),
         ...(githubState !== undefined ? { githubState } : {}),
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),

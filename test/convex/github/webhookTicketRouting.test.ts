@@ -106,6 +106,38 @@ describe("GitHub webhook ticket create routing", () => {
     });
   });
 
+  it("limits an edit by the author's association, and trusts any other editor", async () => {
+    const { ctx, runAfter } = createActionContext();
+    const edit = (sender: string) =>
+      handleIssuesEvent(ctx, {
+        action: "edited",
+        issue: {
+          number: 14,
+          title: "Edited issue",
+          body: "Body",
+          html_url: "https://github.com/owner/repo/issues/14",
+          user: { login: "outsider" },
+          author_association: "NONE",
+          state: "open",
+          updated_at: "2026-07-19T10:00:00Z",
+        },
+        sender: { id: 5, login: sender },
+        repository: { id: 789, full_name: "owner/repo" },
+        installation: { id: 123 },
+      });
+
+    await edit("outsider");
+    await edit("maintainer");
+
+    expect(runAfter.mock.calls[0][2]).toMatchObject({
+      authorAssociation: "NONE",
+    });
+    // Only the author or someone with triage access can edit an issue.
+    expect(runAfter.mock.calls[1][2]).toMatchObject({
+      authorAssociation: "COLLABORATOR",
+    });
+  });
+
   it("forwards the current closed state for an edited discussion", async () => {
     const { ctx, runAfter } = createActionContext();
 

@@ -243,9 +243,10 @@ describe("open payment reviews", () => {
       subscriptionEvent("subscription_created", undefined, "active"),
     );
     expect(response.status).toBe(200);
-    expect(await reviews(t)).toEqual([
-      expect.objectContaining({ _id: review._id, status: "open" }),
-    ]);
+    const [reopened] = await reviews(t);
+    expect(reopened).toMatchObject({ _id: review._id, status: "open" });
+    expect(reopened.resolutionNote).toBeUndefined();
+    expect(reopened.resolvedAt).toBeUndefined();
   });
 
   it("are resolved only by an admin", async () => {

@@ -1215,6 +1215,11 @@ export const recordWebhookEventManualReview = internalMutation({
         await ctx.db.patch(existing._id, {
           status: "open",
           reason: `${args.eventName}: ${args.reason}`.slice(0, 300),
+          resolutionAction: undefined,
+          resolutionNote: undefined,
+          resolutionEvidenceReference: undefined,
+          resolvedAt: undefined,
+          resolvedBy: undefined,
           updatedAt: Date.now(),
         });
         console.error("Resolved payment webhook event needs review again:", {
