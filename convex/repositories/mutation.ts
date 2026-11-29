@@ -615,7 +615,9 @@ type DisconnectCleanupPhase =
   | "members"
   | "invitations"
   | "api_keys"
+  | "api_key_requests"
   | "commands"
+  | "assistant_triggers"
   | "review_records"
   | "tickets"
   | "history"
@@ -798,7 +800,9 @@ export const continueRepositoryDisconnectCleanup = internalMutation({
         | "ragEmbeddingBatches"
         | "repositoryMembers"
         | "projectApiKeys"
+        | "projectApiKeyRequestWindows"
         | "pullRequestCommands"
+        | "assistantTriggers"
         | "reviewRecords"
         | "invitations",
       nextPhase: DisconnectCleanupPhase,
@@ -835,13 +839,22 @@ export const continueRepositoryDisconnectCleanup = internalMutation({
       return await deleteRepositoryPage("invitations", "api_keys");
     }
     if (phase === "api_keys") {
-      return await deleteRepositoryPage("projectApiKeys", "commands");
+      return await deleteRepositoryPage("projectApiKeys", "api_key_requests");
+    }
+    if (phase === "api_key_requests") {
+      return await deleteRepositoryPage(
+        "projectApiKeyRequestWindows",
+        "commands",
+      );
     }
     if (phase === "commands") {
       return await deleteRepositoryPage(
         "pullRequestCommands",
-        "review_records",
+        "assistant_triggers",
       );
+    }
+    if (phase === "assistant_triggers") {
+      return await deleteRepositoryPage("assistantTriggers", "review_records");
     }
     if (phase === "review_records") {
       return await deleteRepositoryPage("reviewRecords", "tickets");
@@ -1195,6 +1208,20 @@ export const continueRepositoryDisconnectCleanup = internalMutation({
       await advanceDisconnectCleanup(ctx, args.repositoryId, "api_keys");
       return { completed: false, processed: 0 };
     }
+    const remainingKeyRequests = await ctx.db
+      .query("projectApiKeyRequestWindows")
+      .withIndex("by_repository", (q) =>
+        q.eq("repositoryId", args.repositoryId),
+      )
+      .first();
+    if (remainingKeyRequests) {
+      await advanceDisconnectCleanup(
+        ctx,
+        args.repositoryId,
+        "api_key_requests",
+      );
+      return { completed: false, processed: 0 };
+    }
     const remainingCommand = await ctx.db
       .query("pullRequestCommands")
       .withIndex("by_repository", (q) =>
@@ -1203,6 +1230,20 @@ export const continueRepositoryDisconnectCleanup = internalMutation({
       .first();
     if (remainingCommand) {
       await advanceDisconnectCleanup(ctx, args.repositoryId, "commands");
+      return { completed: false, processed: 0 };
+    }
+    const remainingTrigger = await ctx.db
+      .query("assistantTriggers")
+      .withIndex("by_repository", (q) =>
+        q.eq("repositoryId", args.repositoryId),
+      )
+      .first();
+    if (remainingTrigger) {
+      await advanceDisconnectCleanup(
+        ctx,
+        args.repositoryId,
+        "assistant_triggers",
+      );
       return { completed: false, processed: 0 };
     }
     const remainingRecord = await ctx.db

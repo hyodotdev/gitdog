@@ -3,6 +3,7 @@ import { getAuthUserId } from "../_utils/auth";
 import { v } from "convex/values";
 import {
   apiError,
+  countKeyRequest,
   ownedRepository,
   requireConnectedRepository,
 } from "./security";
@@ -71,5 +72,12 @@ export const create = internalMutation({
       expiresAt,
     });
     return { keyId, prefix: args.prefix, expiresAt, scopes };
+  },
+});
+
+export const countRequest = internalMutation({
+  args: { tokenHash: v.string() },
+  handler: async (ctx, args) => {
+    await countKeyRequest(ctx, args.tokenHash);
   },
 });

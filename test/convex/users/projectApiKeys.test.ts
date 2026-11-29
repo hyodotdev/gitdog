@@ -585,17 +585,36 @@ describe("project API key lifecycle and isolation", () => {
     expect((await request(other.key)).status).toBe(200);
 
     await f.t.run(async (ctx) => {
-      const row = await ctx.db.get(key.keyId);
-      await ctx.db.patch(key.keyId, {
-        requestWindowStartedAt: row!.requestWindowStartedAt! - 60_000,
+      const window = await ctx.db
+        .query("projectApiKeyRequestWindows")
+        .withIndex("by_key", (q) => q.eq("keyId", key.keyId))
+        .unique();
+      await ctx.db.patch(window!._id, {
+        windowStartedAt: window!.windowStartedAt - 60_000,
       });
     });
     expect((await request(key.key)).status).toBe(200);
-    const listed = await f.owner.query(api.apiKeys.query.list, {
-      repositoryId: f.ids.repositoryId,
-      paginationOpts: { numItems: 10, cursor: null },
-    });
-    expect(JSON.stringify(listed)).not.toContain("requestWindow");
+  });
+
+  it("counts requests that fail against the limit", async () => {
+    const f = await fixture();
+    const key = await f.create();
+    const request = (id: string) =>
+      f.t.fetch("/v1/cli", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Gitdog-Api-Key": key.key,
+        },
+        body: JSON.stringify({
+          kind: "query",
+          path: "tickets/query:getById",
+          args: { id },
+        }),
+      });
+    for (let i = 0; i < 60; i++)
+      expect((await request(f.ids.foreignTicketId)).status).toBe(404);
+    expect((await request(f.ids.ticketId)).status).toBe(429);
   });
 
   it("does not delegate account, billing, key management or arbitrary internal functions", async () => {

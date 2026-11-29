@@ -18,13 +18,20 @@ const applicationTables = {
     expiresAt: v.number(),
     revokedAt: v.optional(v.number()),
     lastUsedAt: v.optional(v.number()),
-    // Requests in the current rate-limit window (see apiKeys/security.ts).
-    requestWindowStartedAt: v.optional(v.number()),
-    requestWindowCount: v.optional(v.number()),
   })
     .index("by_hash", ["tokenHash"])
     .index("by_repository", ["repositoryId"])
     .index("by_repository_and_revoked", ["repositoryId", "revokedAt"]),
+  // Requests a project API key made in its current rate-limit window. Kept
+  // apart from the key row so counting does not touch the owner's key list.
+  projectApiKeyRequestWindows: defineTable({
+    keyId: v.id("projectApiKeys"),
+    repositoryId: v.id("repositories"),
+    windowStartedAt: v.number(),
+    count: v.number(),
+  })
+    .index("by_key", ["keyId"])
+    .index("by_repository", ["repositoryId"]),
   // A user's own AI provider key, encrypted at rest. Generation for the
   // repositories the user owns runs on these keys instead of Gitdog's.
   providerApiKeys: defineTable({
@@ -791,7 +798,9 @@ const applicationTables = {
         v.literal("members"),
         v.literal("invitations"),
         v.literal("api_keys"),
+        v.literal("api_key_requests"),
         v.literal("commands"),
+        v.literal("assistant_triggers"),
         v.literal("review_records"),
         v.literal("tickets"),
         v.literal("history"),
@@ -1783,6 +1792,7 @@ const applicationTables = {
     outcome: v.union(v.literal("accepted"), v.literal("paused")),
     createdAt: v.number(),
   })
+    .index("by_repository", ["repositoryId"])
     .index("by_repository_user", ["repositoryId", "githubUserId", "createdAt"])
     .index("by_created", ["createdAt"]),
 

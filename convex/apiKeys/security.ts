@@ -32,17 +32,9 @@ export async function hashApiKey(key: string): Promise<string> {
 }
 
 export function publicKey(key: Doc<"projectApiKeys">) {
-  const {
-    tokenHash,
-    userId,
-    requestWindowStartedAt,
-    requestWindowCount,
-    ...metadata
-  } = key;
+  const { tokenHash, userId, ...metadata } = key;
   void tokenHash;
   void userId;
-  void requestWindowStartedAt;
-  void requestWindowCount;
   return metadata;
 }
 
@@ -93,22 +85,6 @@ export async function authorizeKey(
   const now = Date.now();
   if (!key || key.revokedAt !== undefined || key.expiresAt <= now)
     apiError("UNAUTHORIZED", "Invalid, expired or revoked API key.");
-  // A fixed window counted on the key row, which every request already reads.
-  // A failed request rolls its count back with the rest of the transaction.
-  const windowStartedAt =
-    key.requestWindowStartedAt !== undefined &&
-    now - key.requestWindowStartedAt < API_KEY_RATE_WINDOW_MS
-      ? key.requestWindowStartedAt
-      : now;
-  const requestCount =
-    windowStartedAt === key.requestWindowStartedAt
-      ? (key.requestWindowCount ?? 0)
-      : 0;
-  if (requestCount >= API_KEY_REQUESTS_PER_WINDOW)
-    apiError(
-      "RATE_LIMITED",
-      `Too many requests: a project API key allows ${API_KEY_REQUESTS_PER_WINDOW} requests a minute. Try again shortly.`,
-    );
   const repository = await ctx.db.get(key.repositoryId);
   if (
     !repository ||
@@ -119,10 +95,44 @@ export async function authorizeKey(
   await requireConnectedRepository(ctx, repository);
   if (!key.scopes.includes(scope))
     apiError("FORBIDDEN", "This API key does not grant the required scope.");
-  await ctx.db.patch(key._id, {
-    lastUsedAt: now,
-    requestWindowStartedAt: windowStartedAt,
-    requestWindowCount: requestCount + 1,
-  });
+  if (key.lastUsedAt === undefined || key.lastUsedAt < now - 60_000)
+    await ctx.db.patch(key._id, { lastUsedAt: now });
   return { key, repository };
+}
+
+/**
+ * Count one request against its key's fixed one-minute window. The gateway
+ * commits this before running the request, so a request that fails still
+ * counts. An unknown key is left to the gateway to refuse.
+ */
+export async function countKeyRequest(ctx: MutationCtx, tokenHash: string) {
+  const key = await ctx.db
+    .query("projectApiKeys")
+    .withIndex("by_hash", (q) => q.eq("tokenHash", tokenHash))
+    .unique();
+  if (!key) return;
+  const now = Date.now();
+  const window = await ctx.db
+    .query("projectApiKeyRequestWindows")
+    .withIndex("by_key", (q) => q.eq("keyId", key._id))
+    .unique();
+  if (!window) {
+    await ctx.db.insert("projectApiKeyRequestWindows", {
+      keyId: key._id,
+      repositoryId: key.repositoryId,
+      windowStartedAt: now,
+      count: 1,
+    });
+    return;
+  }
+  if (now - window.windowStartedAt >= API_KEY_RATE_WINDOW_MS) {
+    await ctx.db.patch(window._id, { windowStartedAt: now, count: 1 });
+    return;
+  }
+  if (window.count >= API_KEY_REQUESTS_PER_WINDOW)
+    apiError(
+      "RATE_LIMITED",
+      `Too many requests: a project API key allows ${API_KEY_REQUESTS_PER_WINDOW} requests a minute. Try again shortly.`,
+    );
+  await ctx.db.patch(window._id, { count: window.count + 1 });
 }

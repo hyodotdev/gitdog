@@ -73,8 +73,12 @@ export const projectApi = httpAction(async (ctx, request) => {
         "BAD_REQUEST",
         "Expected kind, path and object args.",
       );
+    const tokenHash = await hashApiKey(key);
+    await ctx.runMutation(internal.apiKeys.internalMutation.countRequest, {
+      tokenHash,
+    });
     const value = await ctx.runMutation(internal.apiKeys.gateway.execute, {
-      tokenHash: await hashApiKey(key),
+      tokenHash,
       kind: body.kind as "query" | "mutation" | "action",
       path: body.path,
       argsJson: JSON.stringify(body.args),
