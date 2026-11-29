@@ -585,7 +585,6 @@
     "subscription": {
       "title": "구독",
       "currentPlan": "현재 플랜",
-      "active": "활성",
       "currentBillingPeriod": "현재 결제 기간",
       "billingPeriod": "결제 기간",
       "to": "~ {{date}}",

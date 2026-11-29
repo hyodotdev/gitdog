@@ -733,6 +733,11 @@ describe("project API key lifecycle and isolation", () => {
     const revoked = await request();
     expect(revoked.status).toBe(401);
     expect((await revoked.json()).error.code).toBe("UNAUTHORIZED");
+    // A revoked key is refused without counting toward a request window.
+    const windows = await f.t.run((ctx) =>
+      ctx.db.query("projectApiKeyRequestWindows").collect(),
+    );
+    expect(windows.map((window) => window.count)).toEqual([1]);
   });
 
   it("returns cached file content by value and re-checks the key on every read", async () => {

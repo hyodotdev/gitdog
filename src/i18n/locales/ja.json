@@ -585,7 +585,6 @@
     "subscription": {
       "title": "サブスクリプション",
       "currentPlan": "現在のプラン",
-      "active": "アクティブ",
       "currentBillingPeriod": "現在の請求期間",
       "billingPeriod": "請求期間",
       "to": "〜 {{date}}",

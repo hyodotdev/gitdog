@@ -110,8 +110,9 @@ export async function countKeyRequest(ctx: MutationCtx, tokenHash: string) {
     .query("projectApiKeys")
     .withIndex("by_hash", (q) => q.eq("tokenHash", tokenHash))
     .unique();
-  if (!key) return;
   const now = Date.now();
+  // A dead key is refused without a write, so it costs no more than a read.
+  if (!key || key.revokedAt !== undefined || key.expiresAt <= now) return;
   const window = await ctx.db
     .query("projectApiKeyRequestWindows")
     .withIndex("by_key", (q) => q.eq("keyId", key._id))

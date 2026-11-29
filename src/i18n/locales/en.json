@@ -589,7 +589,6 @@
     "subscription": {
       "title": "Subscription",
       "currentPlan": "Current plan",
-      "active": "active",
       "currentBillingPeriod": "Current billing period",
       "billingPeriod": "Billing period",
       "to": "To {{date}}",
