@@ -9,12 +9,15 @@ import { hasOpenUsageReservation } from "../_ai/chatBilling";
 import { readQuotaTokenUsage } from "../tokenUsage/quota";
 import {
   checkBillingBoundaryProviderHolds,
+  ensureBillingBoundary,
+  getEarliestPendingBillingBoundary,
   INVOICE_BOUNDARY_TOLERANCE_MS,
+  MAX_MONTHLY_BOUNDARY_SPAN_MS,
   readCurrentTrustedProPurchasedTokenLiability,
   RENEWAL_INVOICE_WALLET_UNDERFUNDED_REASON,
   settleAllEndedTrustedProQuotas,
   settleEndedTrustedProSubscriptionQuota,
-  synchronizeBillingBoundaryQueue as synchronizeExactBillingBoundaryQueue,
+  synchronizeBillingBoundaryQueue,
   TerminalProQuotaUnavailableError,
 } from "./billingBoundaries";
 import { PRICING } from "../_ai/config";
@@ -35,7 +38,6 @@ import {
 const PAYMENT_ID_PATTERN = /^[1-9]\d*$/;
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
 const SETTLEMENT_FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/;
-const MAX_MONTHLY_BOUNDARY_SPAN_MS = 35 * 24 * 60 * 60 * 1000;
 const RENEWAL_INVOICE_BOUNDARY_NOT_DUE_REASON =
   "Subscription billing boundary has not been reached yet";
 
@@ -360,61 +362,6 @@ async function enforceTrustedSubscriptionReplacementPolicy(
     });
   }
   return undefined;
-}
-
-async function ensureBillingBoundary(
-  ctx: MutationCtx,
-  args: {
-    subscriptionId: Id<"subscriptions">;
-    periodStart: number;
-    periodEnd: number;
-    providerUpdatedAt: number;
-    now: number;
-  },
-): Promise<void> {
-  if (args.periodEnd <= args.periodStart) {
-    throw new Error("Invalid subscription billing boundary");
-  }
-  const existing = await ctx.db
-    .query("subscriptionBillingBoundaries")
-    .withIndex("by_subscription_and_period_end", (q) =>
-      q
-        .eq("subscriptionId", args.subscriptionId)
-        .eq("periodEnd", args.periodEnd),
-    )
-    .take(2);
-  if (existing.length > 1) {
-    throw new Error("Duplicate subscription billing boundaries");
-  }
-  if (existing[0]) {
-    if (existing[0].periodStart !== args.periodStart) {
-      throw new Error("Conflicting subscription billing boundary");
-    }
-    return;
-  }
-  await ctx.db.insert("subscriptionBillingBoundaries", {
-    subscriptionId: args.subscriptionId,
-    periodStart: args.periodStart,
-    periodEnd: args.periodEnd,
-    providerUpdatedAt: args.providerUpdatedAt,
-    status: "pending",
-    createdAt: args.now,
-    updatedAt: args.now,
-  });
-}
-
-async function synchronizeBillingBoundaryQueue(
-  ctx: MutationCtx,
-  subscription: Doc<"subscriptions">,
-  args: LemonSubscriptionState,
-  now: number,
-): Promise<boolean> {
-  return await synchronizeExactBillingBoundaryQueue(
-    ctx,
-    subscription,
-    args,
-    now,
-  );
 }
 
 function assertConfiguredProVariant(variantId: string): void {
@@ -1208,19 +1155,6 @@ export const recordSubscriptionInvoiceRefundManualReview = internalMutation({
     return { outcome: "manual_review" as const };
   },
 });
-
-async function getEarliestPendingBillingBoundary(
-  ctx: MutationCtx,
-  subscriptionId: Id<"subscriptions">,
-): Promise<Doc<"subscriptionBillingBoundaries"> | null> {
-  return await ctx.db
-    .query("subscriptionBillingBoundaries")
-    .withIndex("by_subscription_status_and_period_end", (q) =>
-      q.eq("subscriptionId", subscriptionId).eq("status", "pending"),
-    )
-    .order("asc")
-    .first();
-}
 
 async function assertNoBillingBoundaryReview(
   ctx: MutationCtx,

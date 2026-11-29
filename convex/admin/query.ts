@@ -1,35 +1,11 @@
-import { query, type QueryCtx } from "../_generated/server";
-import { getAuthUserId } from "../_utils/auth";
+import { query } from "../_generated/server";
 import { v } from "convex/values";
 import type { Id } from "../_generated/dataModel";
-
-// Helper to check if current user is admin
-async function requireAdmin(ctx: QueryCtx, userId: Id<"users">) {
-  const profile = await ctx.db
-    .query("userProfiles")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .first();
-
-  if (!profile?.isAdmin) {
-    throw new Error("unauthorized");
-  }
-}
+import { checkAdmin, requireAdmin } from "./utils";
 
 export const isAdmin = query({
   args: {},
-  handler: async (ctx) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) {
-      return false;
-    }
-
-    const profile = await ctx.db
-      .query("userProfiles")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .first();
-
-    return profile?.isAdmin === true;
-  },
+  handler: async (ctx) => (await checkAdmin(ctx)).isAdmin,
 });
 
 export const listAiLogs = query({
@@ -49,12 +25,7 @@ export const listAiLogs = query({
     cursor: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) {
-      throw new Error("not authenticated");
-    }
-
-    await requireAdmin(ctx, userId);
+    await requireAdmin(ctx);
 
     const limit = args.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
@@ -103,12 +74,7 @@ export const getAiLogById = query({
     logId: v.id("aiLogs"),
   },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) {
-      throw new Error("not authenticated");
-    }
-
-    await requireAdmin(ctx, userId);
+    await requireAdmin(ctx);
 
     const log = await ctx.db.get(args.logId);
     if (!log) {
@@ -150,12 +116,7 @@ export const listAiLogsByTicket = query({
     cursor: v.optional(v.number()), // createdAt timestamp for cursor-based pagination
   },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) {
-      throw new Error("not authenticated");
-    }
-
-    await requireAdmin(ctx, userId);
+    await requireAdmin(ctx);
 
     const limit = args.limit ?? 50;
 
@@ -239,12 +200,7 @@ const AI_LOG_STATS_LIMIT = 500;
 export const getAiLogStats = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) {
-      throw new Error("not authenticated");
-    }
-
-    await requireAdmin(ctx, userId);
+    await requireAdmin(ctx);
 
     // Get recent logs for stats (last 30 days). Logs carry full prompts, so
     // a busy window is summarized from its newest logs instead of failing.
@@ -338,12 +294,7 @@ export const listAiLogsByIndexing = query({
     cursor: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) {
-      throw new Error("not authenticated");
-    }
-
-    await requireAdmin(ctx, userId);
+    await requireAdmin(ctx);
 
     const limit = args.limit ?? 50;
 
