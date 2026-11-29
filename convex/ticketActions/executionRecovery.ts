@@ -36,13 +36,19 @@ function readLogin(value: unknown): string | undefined {
 }
 
 /**
- * The GitHub users an assistant comment may notify: the ticket author, the
- * commenter being answered and the maintainers the answer was told about.
+ * The GitHub users an assistant comment may notify: the participants (the
+ * ticket author and the commenter being answered) and one of the maintainers
+ * the answer was told about.
  */
+export type ResponseMentionAllowList = {
+  participants: string[];
+  maintainers: string[];
+};
+
 export function responseMentionAllowList(
   ticketAuthor: unknown,
   proposedChanges: unknown,
-): string[] {
+): ResponseMentionAllowList {
   const changes =
     typeof proposedChanges === "object" && proposedChanges !== null
       ? (proposedChanges as Record<string, unknown>)
@@ -50,19 +56,45 @@ export function responseMentionAllowList(
   const maintainers = Array.isArray(changes.mentionableMaintainers)
     ? changes.mentionableMaintainers
     : [];
-  return [ticketAuthor, changes.author, ...maintainers]
-    .map(readLogin)
-    .filter((login): login is string => login !== undefined);
+  const readLogins = (values: unknown[]) =>
+    values
+      .map(readLogin)
+      .filter((login): login is string => login !== undefined);
+  return {
+    participants: readLogins([ticketAuthor, changes.author]),
+    maintainers: readLogins(maintainers),
+  };
+}
+
+/**
+ * Decide, mention by mention in order, which logins may notify: every
+ * participant, and only the first maintainer who is not a participant.
+ */
+function mentionGate(allowed: ResponseMentionAllowList) {
+  const participants = new Set(
+    allowed.participants.map((login) => login.toLowerCase()),
+  );
+  const maintainers = new Set(
+    allowed.maintainers.map((login) => login.toLowerCase()),
+  );
+  let mentionedMaintainer: string | undefined;
+  return (login: string): boolean => {
+    const key = login.toLowerCase();
+    if (participants.has(key)) return true;
+    if (!maintainers.has(key)) return false;
+    mentionedMaintainer ??= key;
+    return mentionedMaintainer === key;
+  };
 }
 
 /** Mentions, images and raw HTML a response would need a person to check. */
 export function findUnsafeResponseMarkup(
   response: string,
-  allowedMentions: string[],
+  allowedMentions: ResponseMentionAllowList,
 ): { mentions: string[]; imageOrHtml: boolean } {
-  const allowed = new Set(allowedMentions.map((login) => login.toLowerCase()));
+  const mayNotify = mentionGate(allowedMentions);
   const mentions = [...response.matchAll(MENTION_PATTERN)]
-    .filter(([, login, team]) => team || !allowed.has(login.toLowerCase()))
+    .filter(([, login, team]) => team || !mayNotify(login))
     .map(([mention]) => mention);
   return { mentions, imageOrHtml: IMAGE_OR_HTML_PATTERN.test(response) };
 }
@@ -73,13 +105,12 @@ export function findUnsafeResponseMarkup(
  */
 export function quietResponseMentions(
   response: string,
-  allowedMentions: string[],
+  allowedMentions: ResponseMentionAllowList,
 ): string {
-  const allowed = new Set(allowedMentions.map((login) => login.toLowerCase()));
+  const mayNotify = mentionGate(allowedMentions);
   return quietMentions(response).replace(
     /@\u2060([A-Za-z0-9][A-Za-z0-9-]*)(?![A-Za-z0-9-]|\/[\w.-])/g,
-    (quiet, login: string) =>
-      allowed.has(login.toLowerCase()) ? `@${login}` : quiet,
+    (quiet, login: string) => (mayNotify(login) ? `@${login}` : quiet),
   );
 }
 
@@ -88,7 +119,7 @@ export function buildMarkedResponseComment(
   authorToMention: string | undefined,
   footerMessage: string,
   idempotencyKey: string,
-  allowedMentions: string[],
+  allowedMentions: ResponseMentionAllowList,
 ): string {
   const mentionPrefix = authorToMention ? `@${authorToMention} ` : "";
   return attachExecutionMarker(

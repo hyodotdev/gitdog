@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { internal } from "../../../convex/_generated/api";
 import schema from "../../../convex/schema";
 import { createIssueFormattingUserPrompt } from "../../../convex/_ai/issueFormatting/prompts";
-import { UNTRUSTED_TEXT_RULE } from "../../../convex/_ai/untrustedText";
+import { renderMaintainerSection } from "../../../convex/_ai/issueAnalysis/agenticWorkflow";
+import {
+  renderFollowUpPromptMessage,
+  UNTRUSTED_TEXT_RULE,
+} from "../../../convex/_ai/untrustedText";
 import {
   buildMarkedResponseComment,
   quietResponseMentions,
@@ -13,7 +17,6 @@ import {
 import {
   AUTO_PUBLISH_CONFIDENCE_THRESHOLD,
   evaluateAutoPublishEligibility,
-  renderFollowUpPromptMessage,
 } from "../../../convex/ticketActions/internalMutation";
 
 const modules = {
@@ -71,6 +74,37 @@ describe("assistant comment mentions", () => {
         allowed,
       ),
     ).toContain("@author Thanks @⁠someone");
+  });
+
+  it("notifies at most one maintainer who is not a participant", () => {
+    const allowed = responseMentionAllowList("author", {
+      author: "commenter",
+      mentionableMaintainers: ["lead", "second", "commenter"],
+    });
+    expect(
+      quietResponseMentions(
+        "@commenter ask @lead, @second or @Lead again",
+        allowed,
+      ),
+    ).toBe("@commenter ask @lead, @⁠second or @Lead again");
+    expect(
+      evaluateAutoPublishEligibility(
+        {
+          ...groundedAnswer,
+          mentionableMaintainers: ["lead", "second"],
+          suggestedResponse: "See src/index.ts. cc @lead @second",
+        },
+        "answer",
+        "author",
+      ).reasons,
+    ).toContain("response mentions someone other than the participants");
+  });
+
+  it("names at most 20 maintainers in the answer prompt", () => {
+    const logins = Array.from({ length: 30 }, (_, i) => `maintainer${i}`);
+    const section = renderMaintainerSection(logins);
+    expect(section).toContain("@maintainer19.");
+    expect(section).not.toContain("@maintainer20");
   });
 
   it("sends answers that mention strangers or carry markup to approval", () => {
