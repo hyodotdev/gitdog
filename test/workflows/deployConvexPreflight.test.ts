@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { isUsableHttpsDeploymentUrl } from "../../.github/scripts/validateDeployUrl";
@@ -15,8 +15,38 @@ const previewDeploySource = readFileSync(
   new URL("../../.github/workflows/deploy-preview.yml", import.meta.url),
   "utf8",
 );
+const workflowsDirectory = new URL("../../.github/workflows/", import.meta.url);
+const pullRequestWorkflowSources = readdirSync(workflowsDirectory)
+  .map((name) => readFileSync(new URL(name, workflowsDirectory), "utf8"))
+  .filter((source) => /^ {2}pull_request(_target)?:/m.test(source));
 
 describe("Convex production deploy preflight", () => {
+  it("keeps the production deploy key out of pull request workflows", () => {
+    expect(pullRequestWorkflowSources.length).toBeGreaterThan(0);
+    for (const source of pullRequestWorkflowSources) {
+      expect(source).not.toContain("CONVEX_DEPLOY_KEY");
+      expect(source).not.toContain("convex deploy");
+    }
+  });
+
+  it("passes the deploy key only to the steps that call Convex", () => {
+    for (const source of [workflowSource, combinedDeploySource]) {
+      const steps = source
+        .split(/\n {6}- /)
+        .slice(1)
+        .map((step) => step.split(/\n {2}\S/)[0]);
+      const keyedSteps = steps.filter((step) =>
+        step.includes("CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}"),
+      );
+
+      expect(source).not.toMatch(/\n {4}env:\n {6}CONVEX_DEPLOY_KEY:/);
+      expect(keyedSteps.length).toBeGreaterThan(0);
+      for (const step of steps) {
+        expect(keyedSteps.includes(step)).toBe(step.includes("bunx convex "));
+      }
+    }
+  });
+
   it("can only be invoked by the ordered combined deployment", () => {
     expect(workflowSource).toContain("workflow_call:");
     expect(workflowSource).not.toContain("workflow_dispatch:");

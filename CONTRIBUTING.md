@@ -82,6 +82,11 @@ When you change public Convex functions, also run `bun run check:api` (and
 regenerate the CLI catalog with `bun packages/cli/scripts/sync-api.mjs` if it
 reports drift). For CLI changes, run `bun run typecheck:cli && bun run test:cli`.
 
+Pull request jobs never receive the production Convex deploy key. Before merging
+a change to `convex/`, a maintainer runs `bunx convex deploy --dry-run` locally
+against production. After the merge, the deploy workflow pushes Convex, which
+validates the schema against production data, before it publishes the frontend.
+
 ## Pull requests
 
 - Use [Conventional Commits](https://www.conventionalcommits.org) with a
