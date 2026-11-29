@@ -790,6 +790,19 @@ async function handleSubscriptionStateEvent(
       { lemonSqueezySubscriptionId: state.subscriptionId },
     );
   }
+  // Gitdog sells Pro without a trial, so a trial gets no Pro row. An update
+  // that later reports the subscription active creates it.
+  if (
+    state.eventName === "subscription_created" &&
+    envelope.attributes.status === "on_trial"
+  ) {
+    return await recordUnappliedEvent(
+      ctx,
+      envelope,
+      "Pro subscriptions are sold without a trial",
+      { lemonSqueezySubscriptionId: state.subscriptionId },
+    );
+  }
   const result = await ctx.runMutation(
     internal.subscriptions.internalMutation.syncLemonSqueezySubscription,
     {

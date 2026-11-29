@@ -89,7 +89,7 @@ const wallet = (t: ReturnType<typeof convexTest>) =>
   );
 
 describe("Lemon Squeezy Pro trials", () => {
-  it("carry no Pro entitlement", async () => {
+  it("are kept for review without a Pro row", async () => {
     const t = convexTest(schema, modules);
     const userId = await t.run(async (ctx) => ctx.db.insert("users", {}));
     const response = await postWebhook(
@@ -97,12 +97,37 @@ describe("Lemon Squeezy Pro trials", () => {
       subscriptionEvent("subscription_created", userId, "on_trial"),
     );
     expect(response.status).toBe(200);
+    await expect(
+      t.run(async (ctx) => ctx.db.query("subscriptions").collect()),
+    ).resolves.toEqual([]);
+    expect(await reviews(t)).toEqual([
+      expect.objectContaining({
+        reviewType: "webhook_event",
+        providerResourceId: "6601",
+        userId,
+        reason:
+          "subscription_created: Pro subscriptions are sold without a trial",
+      }),
+    ]);
+  });
+
+  it("get Pro once Lemon Squeezy reports the subscription active", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+    await postWebhook(
+      t,
+      subscriptionEvent("subscription_created", userId, "on_trial"),
+    );
+    const response = await postWebhook(
+      t,
+      subscriptionEvent("subscription_updated", userId, "active"),
+    );
+    expect(response.status).toBe(200);
     const rows = await t.run(async (ctx) =>
       ctx.db.query("subscriptions").collect(),
     );
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ plan: "pro", status: "canceled" });
-    expect(hasTrustedProEntitlement(rows[0], Date.now())).toBe(false);
+    expect(hasTrustedProEntitlement(rows[0], Date.now())).toBe(true);
   });
 });
 
