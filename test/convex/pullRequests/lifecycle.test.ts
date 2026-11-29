@@ -672,6 +672,112 @@ describe("review commands", () => {
       await settle(f, actionId);
       expect(f.statusComments.update).not.toHaveBeenCalled();
     });
+    // A review that ended with a "Reviewing" comment already on GitHub.
+    async function ended(patch: Partial<Doc<"ticketActions">> = {}) {
+      const f = await fixture();
+      await withAccess(f);
+      const actionId = (await f.observe())!;
+      await f.t.run((ctx) =>
+        ctx.db.patch(actionId, {
+          statusCommentId: 55,
+          status: "failed",
+          errorMessage: "Review exceeded its processing deadline",
+          ...patch,
+        }),
+      );
+      const retries = async () =>
+        (
+          await f.t.run((ctx) =>
+            ctx.db.system.query("_scheduled_functions").collect(),
+          )
+        ).filter(
+          (job) =>
+            job.name.includes("settleStatusComment") &&
+            job.state.kind === "pending",
+        );
+      return { ...f, actionId, retries };
+    }
+    it.each([
+      [
+        "GitHub refuses the edit",
+        (f: Awaited<ReturnType<typeof ended>>) =>
+          f.statusComments.update.mockRejectedValueOnce(
+            new Error("Failed to update issue comment (HTTP 502)"),
+          ),
+      ],
+      [
+        "the repository access cannot be verified",
+        () =>
+          vi
+            .mocked(repositoryIdentity.resolveVerifiedRepositoryAccess)
+            .mockRejectedValueOnce(
+              new Error("Repository installation access is not active"),
+            ),
+      ],
+    ])("settles again later when %s", async (_case, fail) => {
+      const f = await ended();
+      fail(f);
+      await settle(f, f.actionId);
+      expect(await f.retries()).toMatchObject([
+        { args: [{ actionId: f.actionId, attempt: 1 }] },
+      ]);
+      await drainScheduledFunctions(f.t);
+      expect(f.statusComments.update.mock.calls.at(-1)?.[3]).toContain(
+        "**Review not completed**",
+      );
+      expect(await f.retries()).toHaveLength(0);
+    });
+    it("stops settling after a bounded number of retries", async () => {
+      const f = await ended();
+      f.statusComments.update.mockRejectedValue(
+        new Error("Failed to update issue comment (HTTP 502)"),
+      );
+      await settle(f, f.actionId);
+      await drainScheduledFunctions(f.t);
+      // The first attempt and three retries, 30 seconds, 2 and 8 minutes on.
+      expect(f.statusComments.update).toHaveBeenCalledTimes(4);
+      expect(await f.retries()).toHaveLength(0);
+    });
+    it("posts the outcome again when its status comment was deleted", async () => {
+      const f = await ended();
+      f.statusComments.update.mockRejectedValue(
+        new Error("Failed to update issue comment (HTTP 404)"),
+      );
+      await settle(f, f.actionId);
+      expect(f.statusComments.add.mock.calls[0][3]).toContain(
+        "**Review not completed**",
+      );
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.statusCommentId,
+      ).toBe(901);
+      expect(await f.retries()).toHaveLength(0);
+    });
+    it("forgets a deleted status comment nobody waits on", async () => {
+      const f = await ended({ reviewCancelled: true });
+      f.statusComments.update.mockRejectedValue(
+        new Error("Failed to update issue comment (HTTP 404)"),
+      );
+      await settle(f, f.actionId);
+      expect(f.statusComments.add).not.toHaveBeenCalled();
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.statusCommentId,
+      ).toBeUndefined();
+    });
+    it("keeps the day's failure notice for the retry of a post that failed", async () => {
+      const f = await ended({ statusCommentId: undefined });
+      f.statusComments.add.mockRejectedValueOnce(
+        new Error("Failed to add issue comment (HTTP 502)"),
+      );
+      await settle(f, f.actionId);
+      expect(await f.retries()).toMatchObject([
+        { args: [{ attempt: 1, noticeClaimed: true }] },
+      ]);
+      await drainScheduledFunctions(f.t);
+      expect(f.statusComments.add).toHaveBeenCalledTimes(2);
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.statusCommentId,
+      ).toBe(901);
+    });
     it("settles a review that ended before its comment was recorded", async () => {
       const f = await fixture();
       const actionId = (await f.observe())!;

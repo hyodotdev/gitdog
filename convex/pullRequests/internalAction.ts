@@ -1758,6 +1758,13 @@ export const runCommand = internalAction({
   },
 });
 
+// A settle that failed runs again this many times, further apart each time.
+const STATUS_SETTLE_RETRIES = 3;
+
+// GitHub answers 404 for a comment that someone deleted.
+const isMissingComment = (error: unknown) =>
+  error instanceof Error && error.message.endsWith("(HTTP 404)");
+
 /**
  * Bring a review's status comment up to date once its outcome is known: post
  * one for a failure or a no-change follow-up that has none yet, and
@@ -1765,12 +1772,19 @@ export const runCommand = internalAction({
  * already says so.
  */
 export const settleStatusComment = internalAction({
-  args: { actionId: v.id("ticketActions") },
+  args: {
+    actionId: v.id("ticketActions"),
+    attempt: v.optional(v.number()),
+    // An earlier attempt already took the day's automatic failure notice.
+    noticeClaimed: v.optional(v.boolean()),
+  },
   handler: async (ctx, args): Promise<void> => {
     const slug = getConfiguredGitHubAppSlug();
     if (!slug) return;
     const read = () =>
-      ctx.runQuery(internal.pullRequests.internalQuery.get, args);
+      ctx.runQuery(internal.pullRequests.internalQuery.get, {
+        actionId: args.actionId,
+      });
     // Whether this state changes the pull request at all, decided before
     // any GitHub token is fetched.
     type Plan =
@@ -1812,70 +1826,110 @@ export const settleStatusComment = internalAction({
         ? { body, commentId: undefined }
         : null;
     };
-    const first = await read();
-    if (!first || !plan(first)) return;
-    const access = await resolveVerifiedRepositoryAccess(
-      ctx,
-      first.repository._id,
-    );
-    // Re-read right before writing, so a late settle never overwrites a
-    // newer outcome with an older one.
-    const state = await read();
-    const next = state && plan(state);
-    if (!state || !next) return;
-    const { action } = state;
-    // An automatic review that failed counts toward the daily allowance
-    // whether it edits its comment or needs a new one.
-    const automaticFailure =
-      action.reviewRequested !== true &&
-      action.status === "failed" &&
-      !isCancelledReview(action);
-    if (next.remove) {
-      await deleteIssueComment(
+    let noticeClaimed = args.noticeClaimed === true;
+    try {
+      const first = await read();
+      if (!first || !plan(first)) return;
+      const access = await resolveVerifiedRepositoryAccess(
+        ctx,
+        first.repository._id,
+      );
+      // Re-read right before writing, so a late settle never overwrites a
+      // newer outcome with an older one.
+      const state = await read();
+      let next = state && plan(state);
+      if (!state || !next) return;
+      const { action } = state;
+      // An automatic review that failed counts toward the daily allowance
+      // whether it edits its comment or needs a new one.
+      const automaticFailure =
+        action.reviewRequested !== true &&
+        action.status === "failed" &&
+        !isCancelledReview(action);
+      if (next.remove) {
+        await deleteIssueComment(
+          access.owner,
+          access.repo,
+          next.commentId,
+          access.token,
+        );
+        await ctx.runMutation(
+          internal.pullRequests.internalMutation.forgetStatusComment,
+          { actionId: args.actionId, commentId: next.commentId },
+        );
+        return;
+      }
+      if (next.commentId !== undefined) {
+        const commentId = next.commentId;
+        const deleted = await updateIssueComment(
+          access.owner,
+          access.repo,
+          commentId,
+          next.body,
+          access.token,
+        ).then(
+          () => false,
+          (error: unknown) => {
+            if (!isMissingComment(error)) throw error;
+            return true;
+          },
+        );
+        if (!deleted) {
+          if (automaticFailure)
+            await ctx.runMutation(
+              internal.pullRequests.internalMutation.stampAutomaticNotice,
+              { ticketId: state.ticket._id },
+            );
+          return;
+        }
+        // Someone deleted the comment: forget it, and post the outcome
+        // again only when it is one a reader still waits on.
+        await ctx.runMutation(
+          internal.pullRequests.internalMutation.forgetStatusComment,
+          { actionId: args.actionId, commentId },
+        );
+        next = plan({
+          ...state,
+          action: { ...action, statusCommentId: undefined },
+        });
+        if (!next || next.remove) return;
+      }
+      if (automaticFailure && !noticeClaimed) {
+        if (
+          !(await ctx.runMutation(
+            internal.pullRequests.internalMutation.claimAutomaticNotice,
+            { ticketId: state.ticket._id },
+          ))
+        )
+          return;
+        noticeClaimed = true;
+      }
+      const commentId = await addIssueComment(
         access.owner,
         access.repo,
-        next.commentId,
-        access.token,
-      );
-      await ctx.runMutation(
-        internal.pullRequests.internalMutation.forgetStatusComment,
-        { actionId: args.actionId, commentId: next.commentId },
-      );
-      return;
-    }
-    if (next.commentId !== undefined) {
-      await updateIssueComment(
-        access.owner,
-        access.repo,
-        next.commentId,
+        state.ticket.githubNumber,
         next.body,
         access.token,
       );
-      if (automaticFailure)
-        await ctx.runMutation(
-          internal.pullRequests.internalMutation.stampAutomaticNotice,
-          { ticketId: state.ticket._id },
-        );
-      return;
+      await ctx.runMutation(
+        internal.pullRequests.internalMutation.recordStatusComment,
+        { actionId: args.actionId, commentId },
+      );
+    } catch (error) {
+      // GitHub or the installation may be briefly unavailable. Settle again
+      // later, as observe does, so the comment is not left saying
+      // "Reviewing" for good.
+      const attempt = args.attempt ?? 0;
+      if (attempt >= STATUS_SETTLE_RETRIES) throw error;
+      await ctx.scheduler.runAfter(
+        30_000 * 4 ** attempt,
+        internal.pullRequests.internalAction.settleStatusComment,
+        {
+          actionId: args.actionId,
+          attempt: attempt + 1,
+          ...(noticeClaimed ? { noticeClaimed } : {}),
+        },
+      );
     }
-    if (
-      automaticFailure &&
-      !(await ctx.runMutation(
-        internal.pullRequests.internalMutation.claimAutomaticNotice,
-        { ticketId: state.ticket._id },
-      ))
-    )
-      return;
-    const commentId = await addIssueComment(
-      access.owner,
-      access.repo,
-      state.ticket.githubNumber,
-      next.body,
-      access.token,
-    );
-    await ctx.runMutation(
-      internal.pullRequests.internalMutation.recordStatusComment,
-      { actionId: args.actionId, commentId },
-    );
   },
 });
