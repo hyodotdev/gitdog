@@ -5,7 +5,6 @@ import type { ChatMessage } from "../_ai/model";
 import { ChatProviderRequestError } from "../_ai/providerErrors";
 import {
   ReviewResponseFormatError,
-  ReviewContextLimitError,
   ReviewEvidenceError,
   isLifecycleChange,
   isReviewGroupModelFailure,
@@ -33,7 +32,6 @@ import {
   MAX_BATCH_COVERAGE_PASSES,
   MAX_COVERAGE_PASSES,
   MAX_EVIDENCE_CORRECTIONS,
-  MAX_FILE_READS,
   MAX_FORMAT_CORRECTIONS,
   MAX_GUIDES,
   MAX_PATH_QUERY,
@@ -77,6 +75,13 @@ import {
   type Finding,
   type ReadEvidence,
 } from "./review";
+import {
+  knownPaths,
+  missingPath,
+  readCapReached,
+  readOptionalContext,
+  recordRead,
+} from "./sources";
 import {
   beforeOptionalCutoff,
   chat,
@@ -268,9 +273,7 @@ export async function reviewWithContext(
     unreadablePaths,
     incompleteGuides,
     headPaths,
-    basePaths,
     doubtfulPaths,
-    groupSources,
     groupPaths,
     excludedPaths,
     smallChange,
@@ -281,72 +284,6 @@ export async function reviewWithContext(
     findingsPrompt,
     observations,
   } = session;
-  const knownPaths = (ref: "head" | "base") =>
-    ref === "head" ? headPaths : basePaths;
-  const missingPath = (path: string, ref: "head" | "base") => {
-    const filename = path.split("/").at(-1)?.toLowerCase() ?? "";
-    return {
-      path,
-      ref,
-      missing: true,
-      suggestedPaths: [...knownPaths(ref)]
-        .filter((p) => p.split("/").at(-1)?.toLowerCase() === filename)
-        .slice(0, SUGGESTED_PATHS),
-      warning:
-        "This path is absent from the commit file inventory. Discover the actual path with search_paths before reading it. No source was inspected.",
-    };
-  };
-  const readCapReached = (path: string, ref: "head" | "base") => {
-    const key = `${ref}:${path}`;
-    return (
-      !sourceCache.has(key) &&
-      !groupSources.has(key) &&
-      session.cappedReads >= MAX_FILE_READS
-    );
-  };
-  const read = async (path: string, ref: "head" | "base"): Promise<string> => {
-    const key = `${ref}:${path}`;
-    const cached = sourceCache.get(key);
-    if (cached !== undefined) return cached;
-    if (readCapReached(path, ref))
-      throw new Error("Review file-read budget exhausted");
-    await args.guard();
-    const content = await args.read(path, ref);
-    sourceCache.set(key, content);
-    if (!groupSources.has(key)) session.cappedReads++;
-    return content;
-  };
-  // Evidence contains exactly the source shown to the reviewer, not fetched
-  // guide tails or nonmatching search candidates held in the source cache.
-  const recordRead = (path: string, ref: "head" | "base", content: string) => {
-    const existing = reads.find((r) => r.path === path && r.ref === ref);
-    const additional = content.length - (existing?.content.length ?? 0);
-    if (session.readBudget + additional > SOURCE_BUDGET_CHARS)
-      throw new Error("Review source budget exhausted");
-    session.readBudget += additional;
-    if (existing) existing.content = content;
-    else reads.push({ path, ref, content });
-    if (ref === "base" && content === sourceCache.get(`base:${path}`))
-      incompleteGuides.delete(path);
-  };
-  const readOptionalContext = async (path: string, ref: "head" | "base") => {
-    try {
-      return await read(path, ref);
-    } catch (error) {
-      const cause = reviewFailureCause(error);
-      const unsupported =
-        cause instanceof Error &&
-        [
-          "Review context is unavailable, binary or too large",
-          "Review context is binary or too large",
-        ].includes(cause.message);
-      if (!(cause instanceof ReviewContextLimitError) && !unsupported)
-        throw error;
-      unavailablePaths.add(path);
-      unreadablePaths.add(path);
-      return null;
-    }
-  };
   const guides = new Set(["AGENTS.md"]);
   for (const file of args.files) {
     const parts = file.filename.split("/");
@@ -371,7 +308,7 @@ export async function reviewWithContext(
       contextLimit - JSON.stringify([...context, entry]).length,
     );
     if (available <= 0) continue;
-    const content = await readOptionalContext(path, "base");
+    const content = await readOptionalContext(session, path, "base");
     if (content === null) continue;
     let end = 0;
     let upper = Math.min(content.length, available);
@@ -390,7 +327,7 @@ export async function reviewWithContext(
       content: excerpt,
       truncated: end < content.length,
     });
-    recordRead(path, "base", excerpt);
+    recordRead(session, path, "base", excerpt);
   }
   const headContext: ReadEvidence[] = [];
   const preparedReads: ReadEvidence[] = [];
@@ -464,7 +401,7 @@ export async function reviewWithContext(
   // before the shared file-read budget is exhausted.
   const preloadHead = async (path: string, contentLimit?: number) => {
     if (headContext.some((r) => r.path === path)) return false;
-    const content = await readOptionalContext(path, "head");
+    const content = await readOptionalContext(session, path, "head");
     if (content === null) return false;
     if (contentLimit !== undefined && content.length > contentLimit)
       return true;
@@ -512,7 +449,7 @@ export async function reviewWithContext(
         )
         .slice(0, PRELOAD_CALLERS);
       for (const path of callers) {
-        const content = await readOptionalContext(path, "head");
+        const content = await readOptionalContext(session, path, "head");
         if (
           content !== null &&
           content.length <= PRELOAD_CALLER_CHARS &&
@@ -547,7 +484,7 @@ export async function reviewWithContext(
     preparedReads.pop();
   }
   for (const evidence of preparedReads)
-    recordRead(evidence.path, evidence.ref, evidence.content);
+    recordRead(session, evidence.path, evidence.ref, evidence.content);
   // Failed reads do not count toward the preload cap, so every file of a batch
   // group has been tried here; one that cannot be read needs no model call.
   if (
@@ -653,7 +590,7 @@ export async function reviewWithContext(
         session.readBudget + content.length - (shown?.content.length ?? 0) <=
         SOURCE_BUDGET_CHARS;
       if (fits) {
-        recordRead(path, ref, content);
+        recordRead(session, path, ref, content);
         rebuildMessages();
       }
       const limit =
@@ -674,7 +611,7 @@ export async function reviewWithContext(
         return false;
       }
       if (ref === "head") unavailablePaths.delete(path);
-    } else recordRead(path, ref, content);
+    } else recordRead(session, path, ref, content);
     return true;
   };
   const decode = (text: string): unknown => {
@@ -1020,7 +957,7 @@ export async function reviewWithContext(
       let content: string | null;
       for (const file of pending) {
         try {
-          content = await readOptionalContext(file.filename, "head");
+          content = await readOptionalContext(session, file.filename, "head");
         } catch (error) {
           // A GitHub read failure ends the optional passes; the review keeps
           // what it already has.
@@ -1317,11 +1254,11 @@ export async function reviewWithContext(
       if (
         excludedPaths.includes(filename) ||
         unavailablePaths.has(filename) ||
-        readCapReached(filename, "head") ||
+        readCapReached(session, filename, "head") ||
         reads.some((r) => r.ref === "head" && r.path === filename)
       )
         continue;
-      const source = await readOptionalContext(filename, "head");
+      const source = await readOptionalContext(session, filename, "head");
       if (source === null || !showRead(filename, "head", source)) continue;
       shown++;
       addObservation({
@@ -1397,13 +1334,16 @@ export async function reviewWithContext(
           (tool.input.ref === "head" || tool.input.ref === "base")
         ) {
           const { path, ref } = tool.input;
-          if (!knownPaths(ref).has(path)) {
-            addObservation({ tool: tool.name, ...missingPath(path, ref) });
+          if (!knownPaths(session, ref).has(path)) {
+            addObservation({
+              tool: tool.name,
+              ...missingPath(session, path, ref),
+            });
             continue;
           }
           // A read past the cap is refused, not fatal: the review finishes
           // on the source it already has.
-          if (readCapReached(path, ref)) {
+          if (readCapReached(session, path, ref)) {
             addObservation({
               tool: tool.name,
               path,
@@ -1414,7 +1354,7 @@ export async function reviewWithContext(
             });
             continue;
           }
-          const source = await readOptionalContext(path, ref);
+          const source = await readOptionalContext(session, path, ref);
           const before = reads.find((r) => r.path === path && r.ref === ref);
           // Some models ask again for a file they were already shown in part,
           // hoping for the rest, and spend every turn doing so.
@@ -1460,16 +1400,19 @@ export async function reviewWithContext(
           const unavailable: string[] = [];
           const suggestions = new Set<string>();
           for (const path of tool.input.paths as string[]) {
-            if (!knownPaths(tool.input.ref).has(path)) {
+            if (!knownPaths(session, tool.input.ref).has(path)) {
               missingPaths.push(path);
-              for (const suggestion of missingPath(path, tool.input.ref)
-                .suggestedPaths)
+              for (const suggestion of missingPath(
+                session,
+                path,
+                tool.input.ref,
+              ).suggestedPaths)
                 suggestions.add(suggestion);
               continue;
             }
-            const source = readCapReached(path, tool.input.ref)
+            const source = readCapReached(session, path, tool.input.ref)
               ? null
-              : await readOptionalContext(path, tool.input.ref);
+              : await readOptionalContext(session, path, tool.input.ref);
             if (source === null) {
               unavailable.push(path);
               continue;
@@ -1559,7 +1502,7 @@ export async function reviewWithContext(
       if (
         !(error instanceof ReviewEvidenceError) ||
         evidenceCorrections >= MAX_EVIDENCE_CORRECTIONS ||
-        !knownPaths(error.source.ref).has(error.source.path) ||
+        !knownPaths(session, error.source.ref).has(error.source.path) ||
         unavailablePaths.has(error.source.path) ||
         JSON.stringify(value).length > CARRIED_CANDIDATES_CHARS
       )
