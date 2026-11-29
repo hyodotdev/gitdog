@@ -56,7 +56,9 @@ export const MIN_SUGGESTION_CONFIDENCE = 0.95;
 // GitHub requests. Up to 8 guides plus 8 preloaded files leave 8 of the 24
 // file reads for tools.
 export const MAX_FILE_READS = 24;
+// Guides read for an excerpt.
 export const MAX_GUIDES = 8;
+// Changed files read for the first request, unless the change is compact.
 export const PRELOAD_READS = 8;
 // Source the main conversation may show, so its request stays affordable.
 export const SOURCE_BUDGET_CHARS = 100_000;
@@ -82,37 +84,42 @@ export const COMPACT_CHANGE_DIFF_CHARS = 12_000;
 // The first request, with room for its answer: preloading stops before it
 // grows past this. Billing holds up to a quarter more for its cache write.
 export const INITIAL_REQUEST_BYTES = 90_000;
-// Guide excerpts in the first request, in total and for each guide.
+// Guide excerpts in the first request: all of them together, and each one.
 export const GUIDE_CONTEXT_CHARS = 12_000;
 export const GUIDE_EXCERPT_CHARS = 3000;
+// The same two limits for a compact change.
 export const COMPACT_GUIDE_CONTEXT_CHARS = 4000;
 export const COMPACT_GUIDE_EXCERPT_CHARS = 1000;
 // Guide paths the state lists as incomplete; the rest are only counted.
 export const LISTED_GUIDES = 8;
-// Preloaded head source in the first request. A batched group leaves source
-// budget for the reviewer's own tool reads.
+// Preloaded head source in the first request.
 export const HEAD_CONTEXT_CHARS = 60_000;
+// A batched group leaves source budget for the reviewer's own tool reads.
 export const BATCH_HEAD_CONTEXT_CHARS = 40_000;
+// A small change keeps its first request short.
 export const SMALL_CHANGE_HEAD_CONTEXT_CHARS = 12_000;
 // The title and description as requests show them. read_pr_description
 // raises a compact change's excerpt to DESCRIPTION_CHARS.
 export const TITLE_CHARS = 500;
 export const DESCRIPTION_CHARS = 8000;
 export const COMPACT_DESCRIPTION_CHARS = 1200;
-// A compact change also preloads the containers that import its files, each
-// up to this size.
+// A compact change also preloads this many containers that import its
+// files, each up to this size.
 export const PRELOAD_CALLERS = 2;
 export const PRELOAD_CALLER_CHARS = 8000;
 // A changed file larger than this is not searched for its imports.
 export const IMPORT_SCAN_CHARS = 8000;
-// The files a compact change imports are preloaded, each up to this size.
+// This many of the files a compact change imports are preloaded, each up to
+// this size.
 export const PRELOAD_DEPENDENCIES = 4;
 export const PRELOAD_DEPENDENCY_CHARS = 4000;
 
 // What tool calls accept and return, so one result cannot crowd out source.
+// search_code: the pattern's length, and the files one call may search.
 export const MIN_SEARCH_PATTERN = 3;
 export const MAX_SEARCH_PATTERN = 100;
 export const MAX_SEARCH_FILES = 6;
+// search_paths: the query's length, and the paths and characters returned.
 export const MAX_PATH_QUERY = 200;
 export const SEARCH_PATHS_RESULTS = 80;
 export const SEARCH_PATHS_CHARS = 6000;
@@ -127,7 +134,10 @@ export const MAX_REFUTATION_QUOTE = 1500;
 // Changed files the main review never read are reviewed afterwards in fresh
 // requests of their own. Each pass shows up to this much head source.
 export const COVERAGE_PASS_SOURCE = 90_000;
+// A pass's request with room for its answer; its verification, with the
+// candidates beside the source, stays within the same size.
 export const COVERAGE_PASS_REQUEST = 150_000;
+// Passes after the main review of a single review.
 export const MAX_COVERAGE_PASSES = 8;
 // A batch group covers the few files its main review did not read in at most
 // this many passes; the groups themselves cover the rest of a large change.

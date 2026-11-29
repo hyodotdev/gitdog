@@ -91,25 +91,30 @@ export type ReviewResult = {
 export type ReviewSession = {
   readonly args: ReviewArgs;
 
-  // Request timing: when the action started, and when every request must end.
+  // When the action started, and when every request must have ended.
   readonly actionStarted: number;
   readonly endBy: number;
 
-  // Reading source. Fetched sources by `${ref}:${path}`, including guide
-  // tails and nonmatching search candidates the reviewer was never shown.
+  // Every source fetched, by `${ref}:${path}`. It holds more than the
+  // reviewer was shown: guide tails and nonmatching search candidates too.
   readonly sourceCache: Map<string, string>;
+  // The commit's file inventory at head and at base.
   readonly headPaths: Set<string>;
   readonly basePaths: Set<string>;
   // A review's own changed files are bounded by its file count and the source
   // budget, so they do not use up the reads that guides and tools share.
   readonly groupSources: Set<string>;
-  readonly groupPaths: Set<string> | undefined;
+  // Fetches counted against MAX_FILE_READS.
   cappedReads: number;
+  // The files of a batched group, which its findings must stay within.
+  readonly groupPaths: Set<string> | undefined;
 
-  // Evidence contains exactly the source shown to the reviewer.
+  // Evidence: exactly the source shown to the reviewer.
   readonly reads: ReadEvidence[];
-  // The characters of source the main conversation shows.
+  // Characters of source the main conversation shows, up to
+  // SOURCE_BUDGET_CHARS.
   readBudget: number;
+  // Paths the reviewer could not be shown.
   readonly unavailablePaths: Set<string>;
   // Paths whose source cannot be read at all, unlike ones the main
   // conversation had no room left to show.
@@ -122,26 +127,29 @@ export type ReviewSession = {
   // Changed files without a reviewable patch, and later the doubtful ones.
   readonly excludedPaths: string[];
 
-  // What every request of the review is built from.
+  // The change's size class, which sets how much the first request shows.
   readonly smallChange: boolean;
   readonly compactChange: boolean;
-  // The guide excerpts shown at base.
+  // The guide excerpts every request shows, read at base.
   readonly guideContext: Array<ReadEvidence & { truncated: boolean }>;
+  // The description excerpt; read_pr_description replaces it with a longer
+  // one, and is offered only when the first excerpt was cut short.
   description: string;
-  // Whether the first excerpt cut the description short, which is when
-  // read_pr_description is offered.
   readonly descriptionTruncated: boolean;
   readonly reviewTools: ToolDefinition[];
   // Every request that returns findings carries the repository's setting.
   readonly findingsPrompt: string;
 
-  // The main conversation. Each turn is rebuilt from this state, not
-  // appended; messages and task are set once preloading is done.
+  // The main conversation. Each turn is rebuilt from the fields below, not
+  // appended to; messages and task are set once preloading is done.
   messages: ChatMessage[];
+  // What the first request said about the change.
   task: Record<string, unknown>;
+  // Recent tool results, and how many older ones were dropped.
   readonly observations: Array<Record<string, unknown>>;
   omittedObservations: number;
   turnsLeft: number | undefined;
+  // What the next turn is asked to correct or reconsider.
   validationFeedback: Record<string, unknown> | undefined;
   formatCorrections: number;
   // Whether the one-time pass that shows unread changed files has been tried.
@@ -220,6 +228,7 @@ export function createSession(args: ReviewArgs): ReviewSession {
   };
 }
 
+// Whether an optional pass may still start.
 export function beforeOptionalCutoff(session: ReviewSession): boolean {
   return Date.now() - session.actionStarted <= OPTIONAL_PASS_CUTOFF_MS;
 }
@@ -239,6 +248,7 @@ export function slowRequest(
   };
 }
 
+// Timing for a slow request after the main review.
 export function lateRequest(session: ReviewSession) {
   return slowRequest(session, LATE_REQUEST_END_MS, REVIEW_REQUEST_TIMEOUT_MS);
 }
@@ -249,6 +259,7 @@ export function accountLimitReached(error: unknown): boolean {
   return cause instanceof ChatBillingError && cause.reason === "limit_reached";
 }
 
+// Keeps the open requests an answer reports, and passes the answer on.
 export function recordOpenRequests(
   session: ReviewSession,
   answer: unknown,
@@ -287,6 +298,7 @@ export function proposed(
   return value;
 }
 
+// Sends one request of the review, within its size and time limits.
 export async function chat(
   session: ReviewSession,
   messages: ChatMessage[],
