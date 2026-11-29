@@ -189,9 +189,17 @@ describe("project API key lifecycle and isolation", () => {
     const key = await f.create();
     const result = (await f.execute(key.key, "tickets/query:list", {
       limit: 1,
-    })) as { items: Array<{ githubTitle: string }>; total: number };
-    expect(result.total).toBe(2);
-    expect(result.items[0].githubTitle).toBe("Newest ticket");
+    })) as {
+      items: Array<{ githubTitle: string; pendingActionCount: number }>;
+      hasMore: boolean;
+    };
+    expect(result.hasMore).toBe(true);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({
+      githubTitle: "Newest ticket",
+      pendingActionCount: 0,
+    });
+    expect(result.items[0]).not.toHaveProperty("actionCount");
   });
 
   it("pending lists include open tickets and preserve the pendingActions contract", async () => {
@@ -445,7 +453,7 @@ describe("project API key lifecycle and isolation", () => {
     const writer = await f.create(["read", "write"]);
     const args = {
       repositoryId: f.ids.repositoryId,
-      settings: { requireApproval: false },
+      settings: { autoFormatIssue: false },
     };
     await expect(
       f.execute(
@@ -463,7 +471,7 @@ describe("project API key lifecycle and isolation", () => {
     );
     expect(
       (await f.t.run((ctx) => ctx.db.get(f.ids.repositoryId)))?.settings,
-    ).toEqual({ ...settings, requireApproval: false });
+    ).toEqual({ ...settings, autoFormatIssue: false });
     await expect(
       f.execute(
         writer.key,
@@ -472,6 +480,122 @@ describe("project API key lifecycle and isolation", () => {
         "mutation",
       ),
     ).rejects.toThrow();
+  });
+
+  it("leaves approval gates and response styles to a signed-in owner", async () => {
+    const f = await fixture();
+    const writer = await f.create(["read", "write"]);
+    const update = (patch: Record<string, unknown>) =>
+      f.execute(
+        writer.key,
+        "repositories/mutation:updateSettings",
+        { repositoryId: f.ids.repositoryId, settings: patch },
+        "mutation",
+      );
+    for (const patch of [
+      { requireApproval: false },
+      { requireApprovalForDiscussions: false },
+      { requireApprovalForPullRequests: true },
+      { issueResponseStyle: "Promise a fix." },
+      { discussionResponseStyle: "Promise a fix." },
+      { autoFormatIssue: false, requireApproval: false },
+    ])
+      await expect(update(patch)).rejects.toThrow("signed in");
+    const stored = async () =>
+      (await f.t.run((ctx) => ctx.db.get(f.ids.repositoryId)))?.settings;
+    expect(await stored()).toEqual(settings);
+
+    // `config push` resends every current value with its changes.
+    await update({
+      ...settings,
+      requireApprovalForPullRequests: false,
+      autoFormatIssue: false,
+    });
+    expect(await stored()).toEqual({ ...settings, autoFormatIssue: false });
+
+    await f.owner.mutation(api.repositories.mutation.updateSettings, {
+      repositoryId: f.ids.repositoryId,
+      settings: { ...settings, issueResponseStyle: "Be brief." },
+    });
+    await update({ issueResponseStyle: "Be brief." });
+    await expect(
+      f.owner.mutation(api.repositories.mutation.updateSettings, {
+        repositoryId: f.ids.repositoryId,
+        settings: { ...settings, issueResponseStyle: "x".repeat(10_001) },
+      }),
+    ).rejects.toThrow("at most 10000 characters");
+  });
+
+  it("indexes deferred pushes when a project key turns an assistant on", async () => {
+    const f = await fixture();
+    const writer = await f.create(["read", "write"]);
+    await f.t.run((ctx) =>
+      ctx.db.patch(f.ids.repositoryId, {
+        indexSyncDeferred: true,
+        settings: {
+          ...settings,
+          issueAssistantEnabled: false,
+          discussionAssistantEnabled: false,
+        },
+      }),
+    );
+    await f.execute(
+      writer.key,
+      "repositories/mutation:updateSettings",
+      {
+        repositoryId: f.ids.repositoryId,
+        settings: { issueAssistantEnabled: true },
+      },
+      "mutation",
+    );
+    const jobs = await f.t.run(async (ctx) =>
+      (await ctx.db.system.query("_scheduled_functions").collect()).filter(
+        (job) => job.name.includes("prepareIncrementalIndex"),
+      ),
+    );
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].args[0]).toEqual({ repositoryId: f.ids.repositoryId });
+  });
+
+  it("limits each key to 60 requests a minute", async () => {
+    const f = await fixture();
+    const key = await f.create();
+    const other = await f.create();
+    const request = (apiKey: string) =>
+      f.t.fetch("/v1/cli", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Gitdog-Api-Key": apiKey,
+        },
+        body: JSON.stringify({
+          kind: "query",
+          path: "repositories/query:list",
+          args: {},
+        }),
+      });
+    for (let i = 0; i < 60; i++)
+      expect((await request(key.key)).status).toBe(200);
+    const limited = await request(key.key);
+    expect(limited.status).toBe(429);
+    expect((await limited.json()).error).toMatchObject({
+      code: "RATE_LIMITED",
+      message: expect.stringContaining("Too many requests"),
+    });
+    expect((await request(other.key)).status).toBe(200);
+
+    await f.t.run(async (ctx) => {
+      const row = await ctx.db.get(key.keyId);
+      await ctx.db.patch(key.keyId, {
+        requestWindowStartedAt: row!.requestWindowStartedAt! - 60_000,
+      });
+    });
+    expect((await request(key.key)).status).toBe(200);
+    const listed = await f.owner.query(api.apiKeys.query.list, {
+      repositoryId: f.ids.repositoryId,
+      paginationOpts: { numItems: 10, cursor: null },
+    });
+    expect(JSON.stringify(listed)).not.toContain("requestWindow");
   });
 
   it("does not delegate account, billing, key management or arbitrary internal functions", async () => {
@@ -556,9 +680,11 @@ describe("project API key lifecycle and isolation", () => {
         "mutation",
       ),
     ).rejects.toThrow();
-    expect(
-      await f.execute(key.key, "tickets/query:list", { limit: 10 }),
-    ).toMatchObject({ total: 1 });
+    const listed = (await f.execute(key.key, "tickets/query:list", {
+      limit: 10,
+    })) as { items: Array<{ _id: string }>; hasMore: boolean };
+    expect(listed.items.map((ticket) => ticket._id)).toEqual([f.ids.ticketId]);
+    expect(listed.hasMore).toBe(false);
   });
 
   it("serves real HTTP responses, with no caching and structured revocation errors", async () => {

@@ -12,7 +12,11 @@ export type ApiErrorCode =
   | "FORBIDDEN"
   | "BAD_REQUEST"
   | "NOT_FOUND"
+  | "RATE_LIMITED"
   | "UNSUPPORTED_OPERATION";
+
+export const API_KEY_RATE_WINDOW_MS = 60_000;
+export const API_KEY_REQUESTS_PER_WINDOW = 60;
 export function apiError(code: ApiErrorCode, message: string): never {
   throw new ConvexError({ code, message });
 }
@@ -28,9 +32,17 @@ export async function hashApiKey(key: string): Promise<string> {
 }
 
 export function publicKey(key: Doc<"projectApiKeys">) {
-  const { tokenHash, userId, ...metadata } = key;
+  const {
+    tokenHash,
+    userId,
+    requestWindowStartedAt,
+    requestWindowCount,
+    ...metadata
+  } = key;
   void tokenHash;
   void userId;
+  void requestWindowStartedAt;
+  void requestWindowCount;
   return metadata;
 }
 
@@ -78,8 +90,25 @@ export async function authorizeKey(
     .query("projectApiKeys")
     .withIndex("by_hash", (q) => q.eq("tokenHash", tokenHash))
     .unique();
-  if (!key || key.revokedAt !== undefined || key.expiresAt <= Date.now())
+  const now = Date.now();
+  if (!key || key.revokedAt !== undefined || key.expiresAt <= now)
     apiError("UNAUTHORIZED", "Invalid, expired or revoked API key.");
+  // A fixed window counted on the key row, which every request already reads.
+  // A failed request rolls its count back with the rest of the transaction.
+  const windowStartedAt =
+    key.requestWindowStartedAt !== undefined &&
+    now - key.requestWindowStartedAt < API_KEY_RATE_WINDOW_MS
+      ? key.requestWindowStartedAt
+      : now;
+  const requestCount =
+    windowStartedAt === key.requestWindowStartedAt
+      ? (key.requestWindowCount ?? 0)
+      : 0;
+  if (requestCount >= API_KEY_REQUESTS_PER_WINDOW)
+    apiError(
+      "RATE_LIMITED",
+      `Too many requests: a project API key allows ${API_KEY_REQUESTS_PER_WINDOW} requests a minute. Try again shortly.`,
+    );
   const repository = await ctx.db.get(key.repositoryId);
   if (
     !repository ||
@@ -90,7 +119,10 @@ export async function authorizeKey(
   await requireConnectedRepository(ctx, repository);
   if (!key.scopes.includes(scope))
     apiError("FORBIDDEN", "This API key does not grant the required scope.");
-  if (key.lastUsedAt === undefined || key.lastUsedAt < Date.now() - 60_000)
-    await ctx.db.patch(key._id, { lastUsedAt: Date.now() });
+  await ctx.db.patch(key._id, {
+    lastUsedAt: now,
+    requestWindowStartedAt: windowStartedAt,
+    requestWindowCount: requestCount + 1,
+  });
   return { key, repository };
 }

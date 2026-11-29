@@ -360,6 +360,9 @@ export const create = internalMutation({
   },
 });
 
+// Each style is part of the generation prompt.
+const RESPONSE_STYLE_MAX_LENGTH = 10_000;
+
 export const updateSettings = mutation({
   args: {
     repositoryId: v.id("repositories"),
@@ -397,6 +400,16 @@ export const updateSettings = mutation({
     }
     if (repo.disconnectCleanupPending === true) {
       throw new Error("repository disconnect cleanup is still in progress");
+    }
+    if (
+      [
+        args.settings.issueResponseStyle,
+        args.settings.discussionResponseStyle,
+      ].some((style) => (style?.length ?? 0) > RESPONSE_STYLE_MAX_LENGTH)
+    ) {
+      throw new Error(
+        `response styles must contain at most ${RESPONSE_STYLE_MAX_LENGTH} characters`,
+      );
     }
 
     const settings = { ...repo.settings, ...args.settings };

@@ -18,6 +18,9 @@ const applicationTables = {
     expiresAt: v.number(),
     revokedAt: v.optional(v.number()),
     lastUsedAt: v.optional(v.number()),
+    // Requests in the current rate-limit window (see apiKeys/security.ts).
+    requestWindowStartedAt: v.optional(v.number()),
+    requestWindowCount: v.optional(v.number()),
   })
     .index("by_hash", ["tokenHash"])
     .index("by_repository", ["repositoryId"])

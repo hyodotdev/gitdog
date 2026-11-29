@@ -8,10 +8,15 @@ import type { Doc } from "../_generated/dataModel";
 import { v } from "convex/values";
 import { authorizeKey, apiError } from "./security";
 import { toPublicRepository } from "../repositories/query";
-import { toPublicTicket } from "../tickets/query";
+import {
+  listPendingApprovalPage,
+  listTicketPage,
+  toPublicTicket,
+} from "../tickets/query";
 import { toPublicTicketAction } from "../ticketActions/query";
 import {
   getIncrementalIndexStaleAt,
+  indexDeferredPushes,
   INDEXING_STALE_THRESHOLD_MS,
 } from "../repoIndexing/readiness";
 import { getTrustedLearningRepositoryKey } from "../repoLearnings/trust";
@@ -28,18 +33,33 @@ const WRITE_PATHS = new Set([
 const BOOLEAN_SETTINGS = [
   "pullRequestReviewsEnabled",
   "pullRequestSuggestionsEnabled",
-  "requireApprovalForPullRequests",
   "issueAssistantEnabled",
   "autoFormatIssue",
   "autoAnswerQuestions",
   "tagMaintainersForCodeChanges",
-  "requireApproval",
   "discussionAssistantEnabled",
   "autoFormatDiscussion",
   "autoAnswerDiscussionQuestions",
   "tagMaintainersForDiscussionCodeChanges",
-  "requireApprovalForDiscussions",
 ];
+// These decide what Gitdog posts publicly without review, so a leaked key
+// must not change them. A key may resend their current values, as
+// `config push` does.
+const SESSION_ONLY_SETTINGS = [
+  "requireApprovalForPullRequests",
+  "requireApproval",
+  "requireApprovalForDiscussions",
+  "issueResponseStyle",
+  "discussionResponseStyle",
+];
+function currentSetting(
+  settings: Doc<"repositories">["settings"],
+  key: string,
+) {
+  const value: unknown = settings[key as keyof typeof settings];
+  // The CLI reads a missing pull request gate as false.
+  return key === "requireApprovalForPullRequests" ? (value ?? false) : value;
+}
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
     apiError("BAD_REQUEST", "Expected a JSON object.");
@@ -113,21 +133,13 @@ async function ticketActions(
   ctx: MutationCtx,
   ticketId: Doc<"tickets">["_id"],
   budget: ReadBudget,
-  pendingOnly = false,
 ) {
-  const query = pendingOnly
-    ? ctx.db
-        .query("ticketActions")
-        .withIndex("by_ticket_and_status", (q) =>
-          q.eq("ticketId", ticketId).eq("status", "pending_approval"),
-        )
-    : ctx.db
-        .query("ticketActions")
-        .withIndex("by_ticket", (q) => q.eq("ticketId", ticketId));
   const actions = [];
-  for await (const action of query) {
+  for await (const action of ctx.db
+    .query("ticketActions")
+    .withIndex("by_ticket", (q) => q.eq("ticketId", ticketId))) {
     chargeRead(budget, action);
-    if (actions.length >= (pendingOnly ? 100 : 500))
+    if (actions.length >= 500)
       apiError(
         "BAD_REQUEST",
         "This ticket has too many actions for a single API response.",
@@ -199,26 +211,30 @@ export const execute = internalMutation({
         const patch = object(args.settings);
         const settings = { ...repo.settings };
         for (const [key, value] of Object.entries(patch)) {
-          if (BOOLEAN_SETTINGS.includes(key)) {
-            if (typeof value !== "boolean")
-              apiError(
-                "BAD_REQUEST",
-                "Boolean settings require true or false.",
-              );
-          } else if (
-            ["issueResponseStyle", "discussionResponseStyle"].includes(key)
-          ) {
-            if (typeof value !== "string" || value.length > 10_000)
-              apiError(
-                "BAD_REQUEST",
-                "Response styles must contain at most 10000 characters.",
-              );
-          } else apiError("BAD_REQUEST", "Unknown project setting.");
-          Object.assign(settings, { [key]: value });
+          switch (true) {
+            case BOOLEAN_SETTINGS.includes(key):
+              if (typeof value !== "boolean")
+                apiError(
+                  "BAD_REQUEST",
+                  "Boolean settings require true or false.",
+                );
+              Object.assign(settings, { [key]: value });
+              break;
+            case SESSION_ONLY_SETTINGS.includes(key):
+              if (value !== currentSetting(repo.settings, key))
+                apiError(
+                  "FORBIDDEN",
+                  "Approval gates and response styles can only be changed by the owner signed in to Gitdog.",
+                );
+              break;
+            default:
+              apiError("BAD_REQUEST", "Unknown project setting.");
+          }
         }
         await ctx.db.patch(repo._id, { settings, updatedAt: Date.now() });
         if (repo.isActive && turnsReviewsOn(repo.settings, settings))
           await reviewOpenPullRequests(ctx, repo);
+        await indexDeferredPushes(ctx, repo, settings);
         return repo._id;
       }
       case "repoIndexing/query:getIndexingStatus":
@@ -324,85 +340,21 @@ export const execute = internalMutation({
             !["issue", "discussion", "pull_request"].includes(args.ticketType))
         )
           apiError("BAD_REQUEST", "Invalid ticket type.");
-        const search =
-          args.search === undefined
-            ? undefined
-            : string(args.search).toLowerCase();
-        const page = await ctx.db
-          .query("tickets")
-          .withIndex("by_repository", (q) => q.eq("repositoryId", repo._id))
-          .order("desc")
-          .paginate({
-            numItems: 1001,
-            cursor: null,
-            maximumBytesRead: 4_000_000,
-            maximumRowsRead: 1001,
-          });
-        const rows = page.page;
-        if (
-          !page.isDone ||
-          rows.length > 1000 ||
-          new TextEncoder().encode(JSON.stringify(rows)).byteLength > 4_000_000
-        )
-          apiError(
-            "BAD_REQUEST",
-            "Ticket history exceeds the project API aggregation limit.",
-          );
-        const matching = rows.filter(
-          (ticket) =>
-            ticket.userId === repo.userId &&
-            ticket.deletedAt === undefined &&
-            !ticket.githubLifecycleOnly &&
-            (args.status === undefined || ticket.status === args.status) &&
-            (args.ticketType === undefined ||
-              ticket.ticketType === args.ticketType) &&
-            (search === undefined ||
-              `${ticket.githubTitle} ${ticket.githubRepo} ${ticket.githubNumber}`
-                .toLowerCase()
-                .includes(search)),
-        );
-        if (request.path.endsWith("listPendingApproval")) {
-          const pending = [];
-          for (const ticket of matching) {
-            if (ticket.status !== "open") continue;
-            const first = await ctx.db
-              .query("ticketActions")
-              .withIndex("by_ticket_and_status", (q) =>
-                q.eq("ticketId", ticket._id).eq("status", "pending_approval"),
-              )
-              .first();
-            if (first) {
-              chargeRead(actionBudget, first);
-              pending.push(ticket);
-            }
-          }
-          const items = [];
-          for (const ticket of pending.slice(offset, offset + limit)) {
-            const actions = await ticketActions(
-              ctx,
-              ticket._id,
-              actionBudget,
-              true,
-            );
-            items.push({
-              ...toPublicTicket(ticket),
-              pendingActions: actions,
+        const filters = {
+          githubRepo: repo.githubRepo,
+          repositoryId: repo._id,
+          ticketType: args.ticketType as
+            Doc<"tickets">["ticketType"] | undefined,
+          search: args.search === undefined ? undefined : string(args.search),
+          limit,
+          offset,
+        };
+        return request.path.endsWith("listPendingApproval")
+          ? await listPendingApprovalPage(ctx, repo.userId, filters)
+          : await listTicketPage(ctx, repo.userId, {
+              ...filters,
+              status: args.status as Doc<"tickets">["status"] | undefined,
             });
-          }
-          return { items, total: pending.length };
-        }
-        const items = [];
-        for (const ticket of matching.slice(offset, offset + limit)) {
-          const actions = await ticketActions(ctx, ticket._id, actionBudget);
-          items.push({
-            ...toPublicTicket(ticket),
-            actionCount: actions.length,
-            pendingActionCount: actions.filter(
-              (action) => action.status === "pending_approval",
-            ).length,
-          });
-        }
-        return { items, total: matching.length };
       }
       case "tickets/query:getById": {
         only(args, ["id"]);

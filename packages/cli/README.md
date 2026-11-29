@@ -74,8 +74,9 @@ npx gitdog@latest keys revoke KEY_ID --yes
 ```
 
 `keys create` prints the private key file's path. Keys are project-scoped and
-read-only by default; add `--write` for settings and ticket delete/restore. Keep key
-files out of Git.
+read-only by default; add `--write` for settings and ticket delete/restore.
+Approval gates and response styles change only with an owner login, and each key
+allows 60 requests a minute. Keep key files out of Git.
 
 ---
 

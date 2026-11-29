@@ -35,7 +35,7 @@ const PENDING_APPROVAL_TICKET_SCAN_LIMIT = 1000;
 
 /** The user's tickets, newest first, narrowed by index where one exists. */
 function ticketsByNewest(
-  ctx: QueryCtx,
+  ctx: Pick<QueryCtx, "db">,
   userId: Id<"users">,
   filters: { githubRepo?: string; status?: Doc<"tickets">["status"] },
 ) {
@@ -70,12 +70,25 @@ function ticketsByNewest(
     .order("desc");
 }
 
+type TicketListArgs = {
+  githubRepo?: string;
+  // Project API keys also pin the repository row, not only its name.
+  repositoryId?: Id<"repositories">;
+  status?: Doc<"tickets">["status"];
+  ticketType?: Doc<"tickets">["ticketType"];
+  search?: string;
+  limit?: number;
+  offset?: number;
+};
+
 /** The filters no index covers; soft-deleted tickets never match. */
 function matchesTicketFilters(
   ticket: Doc<"tickets">,
-  filters: { ticketType?: Doc<"tickets">["ticketType"]; search?: string },
+  filters: Pick<TicketListArgs, "repositoryId" | "ticketType" | "search">,
 ): boolean {
   if (ticket.deletedAt || ticket.githubLifecycleOnly === true) return false;
+  if (filters.repositoryId && ticket.repositoryId !== filters.repositoryId)
+    return false;
   if (filters.ticketType && ticket.ticketType !== filters.ticketType)
     return false;
   if (!filters.search) return true;
@@ -87,7 +100,10 @@ function matchesTicketFilters(
   );
 }
 
-function pendingApprovalActions(ctx: QueryCtx, ticketId: Id<"tickets">) {
+function pendingApprovalActions(
+  ctx: Pick<QueryCtx, "db">,
+  ticketId: Id<"tickets">,
+) {
   return ctx.db
     .query("ticketActions")
     .withIndex("by_ticket_and_status", (q) =>
@@ -96,10 +112,44 @@ function pendingApprovalActions(ctx: QueryCtx, ticketId: Id<"tickets">) {
 }
 
 /**
- * List tickets for the current user, newest first. Reading stops one match
- * past the requested page, so the result says whether more tickets exist
- * instead of counting them all.
+ * The user's tickets, newest first. Reading stops one match past the
+ * requested page, so the result says whether more tickets exist instead of
+ * counting them all.
  */
+export async function listTicketPage(
+  ctx: Pick<QueryCtx, "db">,
+  userId: Id<"users">,
+  args: TicketListArgs,
+) {
+  const limit = args.limit ?? 20;
+  const offset = args.offset ?? 0;
+
+  const matching: Doc<"tickets">[] = [];
+  let scanned = 0;
+  for await (const ticket of ticketsByNewest(ctx, userId, args)) {
+    if (matchesTicketFilters(ticket, args)) matching.push(ticket);
+    if (matching.length > offset + limit || ++scanned >= MAX_COLLECT_LIMIT)
+      break;
+  }
+
+  // Only pending approvals are counted. Reading every action of a listed
+  // ticket would re-run this query on each progress update of a review.
+  const items = await Promise.all(
+    matching.slice(offset, offset + limit).map(async (ticket) => {
+      const pendingActions = await pendingApprovalActions(ctx, ticket._id).take(
+        PENDING_ACTIONS_PER_TICKET,
+      );
+      return {
+        ...toPublicTicket(ticket),
+        pendingActionCount: pendingActions.length,
+      };
+    }),
+  );
+
+  return { items, hasMore: matching.length > offset + limit };
+}
+
+/** List tickets for the current user (see listTicketPage). */
 export const list = query({
   args: {
     githubRepo: v.optional(v.string()),
@@ -120,34 +170,7 @@ export const list = query({
     if (!userId) {
       return { items: [], hasMore: false };
     }
-
-    const limit = args.limit ?? 20;
-    const offset = args.offset ?? 0;
-
-    const matching: Doc<"tickets">[] = [];
-    let scanned = 0;
-    for await (const ticket of ticketsByNewest(ctx, userId, args)) {
-      if (matchesTicketFilters(ticket, args)) matching.push(ticket);
-      if (matching.length > offset + limit || ++scanned >= MAX_COLLECT_LIMIT)
-        break;
-    }
-
-    // Only pending approvals are counted. Reading every action of a listed
-    // ticket would re-run this query on each progress update of a review.
-    const items = await Promise.all(
-      matching.slice(offset, offset + limit).map(async (ticket) => {
-        const pendingActions = await pendingApprovalActions(
-          ctx,
-          ticket._id,
-        ).take(PENDING_ACTIONS_PER_TICKET);
-        return {
-          ...toPublicTicket(ticket),
-          pendingActionCount: pendingActions.length,
-        };
-      }),
-    );
-
-    return { items, hasMore: matching.length > offset + limit };
+    return await listTicketPage(ctx, userId, args);
   },
 });
 
@@ -188,6 +211,50 @@ export const getById = query({
   },
 });
 
+/** The user's open tickets that wait for an approval, newest first. */
+export async function listPendingApprovalPage(
+  ctx: Pick<QueryCtx, "db">,
+  userId: Id<"users">,
+  args: Omit<TicketListArgs, "status">,
+) {
+  const limit = args.limit ?? 20;
+  const offset = args.offset ?? 0;
+
+  const openTickets = await ticketsByNewest(ctx, userId, {
+    githubRepo: args.githubRepo,
+    status: "open",
+  }).take(PENDING_APPROVAL_TICKET_SCAN_LIMIT);
+  const candidates = openTickets.filter((ticket) =>
+    matchesTicketFilters(ticket, args),
+  );
+
+  // One existence check per open ticket; the pending actions themselves
+  // are only loaded for the requested page.
+  const hasPendingApproval = await Promise.all(
+    candidates.map(
+      async (ticket) =>
+        (await pendingApprovalActions(ctx, ticket._id).first()) !== null,
+    ),
+  );
+  const pendingTickets = candidates.filter(
+    (_, index) => hasPendingApproval[index],
+  );
+
+  const items = await Promise.all(
+    pendingTickets.slice(offset, offset + limit).map(async (ticket) => {
+      const pendingActions = await pendingApprovalActions(ctx, ticket._id).take(
+        PENDING_ACTIONS_PER_TICKET,
+      );
+      return {
+        ...toPublicTicket(ticket),
+        pendingActions: pendingActions.map(toPublicTicketAction),
+      };
+    }),
+  );
+
+  return { items, total: pendingTickets.length };
+}
+
 /**
  * Get open tickets with pending approval actions
  */
@@ -210,43 +277,6 @@ export const listPendingApproval = query({
     if (!userId) {
       return { items: [], total: 0 };
     }
-
-    const limit = args.limit ?? 20;
-    const offset = args.offset ?? 0;
-
-    const openTickets = await ticketsByNewest(ctx, userId, {
-      githubRepo: args.githubRepo,
-      status: "open",
-    }).take(PENDING_APPROVAL_TICKET_SCAN_LIMIT);
-    const candidates = openTickets.filter((ticket) =>
-      matchesTicketFilters(ticket, args),
-    );
-
-    // One existence check per open ticket; the pending actions themselves
-    // are only loaded for the requested page.
-    const hasPendingApproval = await Promise.all(
-      candidates.map(
-        async (ticket) =>
-          (await pendingApprovalActions(ctx, ticket._id).first()) !== null,
-      ),
-    );
-    const pendingTickets = candidates.filter(
-      (_, index) => hasPendingApproval[index],
-    );
-
-    const items = await Promise.all(
-      pendingTickets.slice(offset, offset + limit).map(async (ticket) => {
-        const pendingActions = await pendingApprovalActions(
-          ctx,
-          ticket._id,
-        ).take(PENDING_ACTIONS_PER_TICKET);
-        return {
-          ...toPublicTicket(ticket),
-          pendingActions: pendingActions.map(toPublicTicketAction),
-        };
-      }),
-    );
-
-    return { items, total: pendingTickets.length };
+    return await listPendingApprovalPage(ctx, userId, args);
   },
 });

@@ -90,7 +90,7 @@ gitdog --key-file /private/path/key.json keys check
 gitdog --key-file /private/path/key.json projects list
 gitdog --key-file /private/path/key.json init owner/repo
 gitdog --key-file /private/path/key.json config get --remote
-gitdog --key-file /private/path/key.json config set issueResponseStyle 'Be concise.'
+gitdog --key-file /private/path/key.json config set autoFormatIssue false
 gitdog --key-file /private/path/key.json config push --yes
 gitdog --key-file /private/path/key.json tickets list
 gitdog --key-file /private/path/key.json index files
@@ -99,7 +99,11 @@ gitdog --key-file /private/path/key.json index files
 Default scope is `read`. `--write` adds project settings and ticket
 delete/restore permissions. Keys access only their own project. Project/key
 creation, billing, member management and GitHub write approvals require an owner
-login. Failed key requests never fall back to a saved owner session.
+login, and so do the approval gates (`requireApproval`,
+`requireApprovalForDiscussions`, `requireApprovalForPullRequests`) and response
+styles (`issueResponseStyle`, `discussionResponseStyle`): a key may resend their
+current values, as `config push` does, but not change them. Failed key requests
+never fall back to a saved owner session.
 
 ```sh
 gitdog keys revoke KEY_ID --yes
@@ -122,13 +126,17 @@ in `X-Gitdog-Api-Key` with `Content-Type: application/json` and a body such as
 `{"kind":"query","path":"repositories/query:list","args":{}}`. Responses are
 `{"value":...}` or `{"error":{"code":"UNAUTHORIZED","message":"..."}}` with
 appropriate HTTP status codes. Every request checks the key and runs its
-operation in the same transaction.
+operation in the same transaction. Each key allows 60 requests a minute; more
+fail with HTTP 429 and `{"error":{"code":"RATE_LIMITED","message":"Too many
+requests: ..."}}` until the minute is over.
 
 Key operations cover project list/get/settings, indexing status/logs, cached
 files, learning counts, ticket list/pending/get/delete/restore and action reads.
-Ticket aggregation is bounded to 1,000 tickets per project and 500 actions per
-ticket (100 pending actions), with separate 4 MB ticket and 6 MB action read
-budgets; over-limit requests fail explicitly. Advanced `api call` secret issuance
+They return what the signed-in commands return: `tickets list` gives a page with
+`hasMore` and per-ticket `pendingActionCount`, and `tickets pending` scans up to
+1,000 open tickets and gives `total`. Ticket and action reads are bounded to 500
+actions per ticket and a 6 MB action read budget; over-limit requests fail
+explicitly. Read cached files with `{"kind":"action","path":"repoIndexing/fileContent:getFileContent",...}`. Advanced `api call` secret issuance
 is disabled: use `keys create` for secure file output. Custom backends must include the companion `apiKeys` functions, schema and HTTP route.
 
 ## Your own AI provider keys

@@ -105,14 +105,24 @@ export const projectApi = httpAction(async (ctx, request) => {
         detail && typeof detail === "object" && !Array.isArray(detail)
           ? (detail as { code?: unknown; message?: unknown })
           : {};
-      const status =
-        data.code === "UNAUTHORIZED"
-          ? 401
-          : data.code === "NOT_FOUND"
-            ? 404
-            : ["FORBIDDEN", "UNSUPPORTED_OPERATION"].includes(String(data.code))
-              ? 403
-              : 400;
+      let status: number;
+      switch (data.code) {
+        case "UNAUTHORIZED":
+          status = 401;
+          break;
+        case "NOT_FOUND":
+          status = 404;
+          break;
+        case "FORBIDDEN":
+        case "UNSUPPORTED_OPERATION":
+          status = 403;
+          break;
+        case "RATE_LIMITED":
+          status = 429;
+          break;
+        default:
+          status = 400;
+      }
       if (typeof data.code === "string" && typeof data.message === "string")
         return failure(status, data.code, data.message);
     }
