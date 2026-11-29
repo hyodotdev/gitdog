@@ -63,6 +63,8 @@ export function PricingPage() {
         return t("pricing.checkoutRefused.alreadyPro");
       case "past_due":
         return t("pricing.checkoutRefused.pastDue");
+      case "settlement_pending":
+        return t("pricing.checkoutRefused.settlementPending");
       default:
         return t("pricing.checkoutFailed");
     }

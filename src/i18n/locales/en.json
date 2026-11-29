@@ -733,7 +733,8 @@
     "getStarted": "Get Started",
     "checkoutRefused": {
       "alreadyPro": "You already have an active Pro subscription. A cancelled subscription stays active until its period ends.",
-      "pastDue": "Your Pro subscription has a failed payment. Update your payment method in Lemon Squeezy instead of subscribing again."
+      "pastDue": "Your Pro subscription has a failed payment. Update your payment method in Lemon Squeezy instead of subscribing again.",
+      "settlementPending": "Usage from your ended Pro subscription is still being settled. Try subscribing again later."
     },
     "processing": "Processing...",
     "freeDescription": "100k one-time trial tokens, then bring your own API key",
