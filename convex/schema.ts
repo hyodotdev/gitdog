@@ -1760,6 +1760,23 @@ const applicationTables = {
     .index("by_user", ["userId"])
     .index("by_repository_and_user", ["repositoryId", "userId"]),
 
+  // One row per issue, discussion or follow-up a GitHub user asked Gitdog to
+  // work on, kept to pause a user who asks too often on one repository.
+  assistantTriggers: defineTable({
+    repositoryId: v.id("repositories"),
+    githubUserId: v.number(),
+    source: v.union(
+      v.literal("issue"),
+      v.literal("discussion"),
+      v.literal("follow_up"),
+    ),
+    // "paused" marks the request that paused this user.
+    outcome: v.union(v.literal("accepted"), v.literal("paused")),
+    createdAt: v.number(),
+  })
+    .index("by_repository_user", ["repositoryId", "githubUserId", "createdAt"])
+    .index("by_created", ["createdAt"]),
+
   // GitHub delivery ids seen by the issue and discussion webhooks, kept for a
   // few days so a redelivered or replayed event is not processed again.
   githubWebhookDeliveries: defineTable({

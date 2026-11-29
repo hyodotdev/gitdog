@@ -145,7 +145,11 @@ After that, ask for more in a pull request comment or from the CLI:
   such as Dependabot are not reviewed.
 
 In an issue or discussion, mention `@gitdogai` with a question to get a reply
-grounded in the repository.
+grounded in the repository. Mentions in quoted replies and code are ignored.
+Each new issue or discussion, content edit and mention counts toward the same
+per-person limit as pull request commands (10 an hour or 40 a day per
+repository, then a 24-hour pause). Edits are answered once they settle for 90
+seconds, and content written or edited by bots is ignored.
 
 ## Plans
 

@@ -431,3 +431,66 @@ describe("GitHub webhook payload validation", () => {
     expect(runAfter).not.toHaveBeenCalled();
   });
 });
+
+describe("GitHub webhook bot content", () => {
+  const repository = { id: 789, full_name: "owner/repo" };
+  const installation = { id: 123 };
+  const issue = {
+    number: 16,
+    title: "Dependency dashboard",
+    body: "Body",
+    html_url: "https://github.com/owner/repo/issues/16",
+    user: { login: "octocat", type: "User" },
+  };
+
+  it("ignores issues and discussions written or edited by other bots", async () => {
+    const { ctx, runAfter } = createActionContext();
+    const bot = { id: 9, login: "renovate[bot]", type: "Bot" };
+
+    await handleIssuesEvent(ctx, {
+      action: "opened",
+      issue: { ...issue, user: bot },
+      repository,
+      installation,
+      sender: bot,
+    });
+    await handleIssuesEvent(ctx, {
+      action: "edited",
+      issue,
+      repository,
+      installation,
+      sender: bot,
+    });
+    await handleDiscussionEvent(ctx, {
+      action: "created",
+      discussion: { ...issue, user: bot },
+      repository,
+      installation,
+      sender: bot,
+    });
+
+    expect(runAfter).not.toHaveBeenCalled();
+  });
+
+  it("still forwards Gitdog's own edits and the sender of human edits", async () => {
+    const { ctx, runAfter } = createActionContext();
+
+    await handleIssuesEvent(ctx, {
+      action: "edited",
+      issue,
+      repository,
+      installation,
+      sender: { id: 1, login: "gitdogbot[bot]", type: "Bot" },
+    });
+    await handleIssuesEvent(ctx, {
+      action: "edited",
+      issue,
+      repository,
+      installation,
+      sender: { id: 7, login: "octocat", type: "User" },
+    });
+
+    expect(runAfter).toHaveBeenCalledTimes(2);
+    expect(runAfter.mock.calls[1][2]).toMatchObject({ githubUserId: 7 });
+  });
+});

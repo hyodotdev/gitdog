@@ -6,6 +6,10 @@ import { validateAiResponse } from "../_ai/responseValidation";
 import { getRepositoryAiReadiness } from "../repositories/aiReadiness";
 import { normalizeGitdogMentionBody } from "../github/helpers";
 import {
+  ASSISTANT_TRIGGER_PAUSED_MESSAGE,
+  claimAssistantTrigger,
+} from "../githubTriggers/limits";
+import {
   getExactGitHubInstallation,
   isGitHubInstallationReady,
 } from "../github/installationAccess";
@@ -22,6 +26,7 @@ import {
   CLAIMED_EXECUTION_RECOVERY_TTL_MS,
   stripExecutionMarkers,
 } from "./executionRecovery";
+import { hasAnswerForCurrentContent } from "./internalQuery";
 
 type FollowUpActionCandidate = {
   _id: string;
@@ -1823,6 +1828,7 @@ async function scheduleInitialAnswerInTransaction(
   ctx: MutationCtx,
   workflow: ActiveTicketWorkflow,
 ): Promise<void> {
+  if (await hasAnswerForCurrentContent(ctx, workflow.ticket)) return;
   const readiness = getRepositoryAiReadiness(workflow.repository);
   const now = Date.now();
   const answerActionId = await ctx.db.insert("ticketActions", {
@@ -2036,6 +2042,8 @@ export const createFollowUp = internalMutation({
     ticketId: v.id("tickets"),
     commentId: v.number(),
     requestedByUserId: v.optional(v.id("users")),
+    // The commenter's GitHub user id, counted against their request limit.
+    githubUserId: v.optional(v.number()),
     commentNodeId: v.optional(v.string()), // GraphQL node ID for replying
     commentBody: v.string(),
     commentAuthor: v.string(),
@@ -2089,6 +2097,14 @@ export const createFollowUp = internalMutation({
       now,
     );
 
+    const accepted =
+      args.githubUserId === undefined ||
+      (await claimAssistantTrigger(ctx, {
+        repositoryId: access.workflow.repository._id,
+        githubUserId: args.githubUserId,
+        source: "follow_up",
+      }));
+
     // Create a follow-up action with the chat history
     const actionId = await ctx.db.insert("ticketActions", {
       ticketId: args.ticketId,
@@ -2105,9 +2121,20 @@ export const createFollowUp = internalMutation({
         authorRole: args.commentAuthorRole,
       },
       proposalVersion: 1,
-      status: "pending",
+      ...(accepted
+        ? { status: "pending" as const }
+        : {
+            status: "failed" as const,
+            errorMessage: ASSISTANT_TRIGGER_PAUSED_MESSAGE,
+            completedAt: now,
+          }),
       createdAt: now,
     });
+    // The failed row still drops a redelivery of the same comment.
+    if (!accepted) {
+      console.log("Follow-up requester is paused, skipping AI processing");
+      return null;
+    }
 
     await armPendingGeneration(
       ctx,

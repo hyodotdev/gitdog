@@ -1032,6 +1032,20 @@ To continue using ${getConfiguredGitdogMention() ?? "the Gitdog bot"}, the repos
         return;
       }
 
+      if (
+        !answerActionId &&
+        (await ctx.runQuery(
+          internal.ticketActions.internalQuery.hasAnswerForTicketContent,
+          { ticketId: args.ticketId },
+        ))
+      ) {
+        console.log(
+          "[processNewTicket] An answer for this content already exists",
+        );
+        await clearInitialClaim();
+        return;
+      }
+
       console.log(
         "[processNewTicket] Creating answer action in pending state...",
       );

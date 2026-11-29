@@ -543,6 +543,22 @@ function isTicketPayload(value: unknown): boolean {
   );
 }
 
+/**
+ * Bots open and rewrite issues on their own schedule, such as a dependency
+ * dashboard, so their content never starts assistant work. Gitdog's own
+ * edits still reach the ticket job, which recognizes its formatting marker.
+ */
+function isBotTicketContent(
+  ticket: { user: { type?: unknown } },
+  sender: { login?: unknown; type?: unknown } | undefined,
+): boolean {
+  return (
+    ticket.user.type === "Bot" ||
+    (sender?.type === "Bot" &&
+      !(typeof sender.login === "string" && isGitdogBot(sender.login)))
+  );
+}
+
 function isCommentPayload(value: unknown): boolean {
   return (
     isRecord(value) &&
@@ -878,14 +894,15 @@ export async function handleIssuesEvent(
     title: string;
     body: string | null;
     html_url: string;
-    user: { login: string };
+    user: { login: string; type?: unknown };
     state?: unknown;
     updated_at?: unknown;
   };
   const githubStateUpdatedAt = readGitHubStateUpdatedAt(issue.updated_at);
   const githubState = readGitHubTicketState(issue.state);
   const sender = payload.sender as
-    { login?: unknown; type?: unknown } | undefined;
+    { id?: unknown; login?: unknown; type?: unknown } | undefined;
+  const githubUserId = readPositiveSafeInteger(sender?.id);
   const trustedExecutionKey =
     payload.action === "edited" &&
     typeof sender?.login === "string" &&
@@ -893,6 +910,14 @@ export async function handleIssuesEvent(
     isGitdogBot(sender.login)
       ? extractExecutionMarkerKey(issue.body ?? "")
       : null;
+
+  if (
+    (payload.action === "opened" || payload.action === "edited") &&
+    isBotTicketContent(issue, sender)
+  ) {
+    console.log("Ignoring issue content written by a bot");
+    return;
+  }
 
   if (payload.action === "opened" || payload.action === "edited") {
     // Handle issue with ticket system in background
@@ -915,6 +940,7 @@ export async function handleIssuesEvent(
         issueAuthor: issue.user.login,
         action: payload.action as string,
         ...(delivery ? { deliveryId: delivery } : {}),
+        ...(githubUserId !== undefined ? { githubUserId } : {}),
         ...(trustedExecutionKey ? { trustedExecutionKey } : {}),
         ...(githubState !== undefined ? { githubState } : {}),
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
@@ -1114,6 +1140,7 @@ export async function handleIssueCommentEvent(
       ticketId: existingTicket._id,
       commentId: comment.id,
       requestedByUserId,
+      githubUserId: sender.id,
       commentBody: comment.body,
       commentAuthor: comment.user.login,
       commentAuthorRole: comment.author_association,
@@ -1154,14 +1181,15 @@ export async function handleDiscussionEvent(
     title: string;
     body: string | null;
     html_url: string;
-    user: { login: string };
+    user: { login: string; type?: unknown };
     state?: unknown;
     updated_at?: unknown;
   };
   const githubStateUpdatedAt = readGitHubStateUpdatedAt(discussion.updated_at);
   const githubState = readGitHubTicketState(discussion.state);
   const sender = payload.sender as
-    { login?: unknown; type?: unknown } | undefined;
+    { id?: unknown; login?: unknown; type?: unknown } | undefined;
+  const githubUserId = readPositiveSafeInteger(sender?.id);
   const trustedExecutionKey =
     payload.action === "edited" &&
     typeof sender?.login === "string" &&
@@ -1169,6 +1197,14 @@ export async function handleDiscussionEvent(
     isGitdogBot(sender.login)
       ? extractExecutionMarkerKey(discussion.body ?? "")
       : null;
+
+  if (
+    (payload.action === "created" || payload.action === "edited") &&
+    isBotTicketContent(discussion, sender)
+  ) {
+    console.log("Ignoring discussion content written by a bot");
+    return;
+  }
 
   if (payload.action === "created" || payload.action === "edited") {
     // Handle discussion with ticket system in background
@@ -1191,6 +1227,7 @@ export async function handleDiscussionEvent(
         discussionAuthor: discussion.user.login,
         action: payload.action as string,
         ...(delivery ? { deliveryId: delivery } : {}),
+        ...(githubUserId !== undefined ? { githubUserId } : {}),
         ...(trustedExecutionKey ? { trustedExecutionKey } : {}),
         ...(githubState !== undefined ? { githubState } : {}),
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
@@ -1478,6 +1515,7 @@ export async function handleDiscussionCommentEvent(
       ticketId: existingTicket._id,
       commentId: comment.id,
       requestedByUserId,
+      githubUserId: sender.id,
       commentNodeId: comment.node_id, // GraphQL node ID for replying to this comment
       commentBody: comment.body,
       commentAuthor: comment.user.login,

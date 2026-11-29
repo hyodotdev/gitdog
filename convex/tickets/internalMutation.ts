@@ -14,6 +14,10 @@ import {
 import { buildFormattedGitdogBody } from "../_utils/gitdogFormat";
 import { attachExecutionMarker } from "../ticketActions/executionRecovery";
 import { claimWebhookDelivery } from "../githubTriggers/deliveries";
+import {
+  ASSISTANT_TRIGGER_PAUSED_MESSAGE,
+  claimAssistantTrigger,
+} from "../githubTriggers/limits";
 
 export const INITIAL_TICKET_PROCESSING_LEASE_MS = 10 * 60 * 1_000;
 export const INITIAL_TICKET_PROCESSING_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -764,6 +768,87 @@ async function retireTicketActionsForNewInput(
   return retired;
 }
 
+// Edits wait this long before the assistant runs again, so a burst of edits
+// is answered once, for the latest content.
+export const EDIT_REPROCESS_DELAY_MS = 90_000;
+
+async function getPendingInitialRun(
+  ctx: MutationCtx,
+  ticket: Doc<"tickets">,
+): Promise<Id<"_scheduled_functions"> | undefined> {
+  if (!ticket.githubInitialProcessingScheduleId) return undefined;
+  const scheduled = await ctx.db.system.get(
+    ticket.githubInitialProcessingScheduleId,
+  );
+  return scheduled?.state.kind === "pending" ? scheduled._id : undefined;
+}
+
+/**
+ * Whether new ticket content may start assistant work for the GitHub user
+ * who wrote it. An edit that replaces a run that has not started yet is
+ * not counted again.
+ */
+async function acceptContentTrigger(
+  ctx: MutationCtx,
+  args: {
+    repositoryId: Id<"repositories">;
+    ticket?: Doc<"tickets">;
+    githubUserId?: number;
+    source: "issue" | "discussion";
+  },
+): Promise<boolean> {
+  if (args.githubUserId === undefined) return true;
+  if (args.ticket && (await getPendingInitialRun(ctx, args.ticket))) {
+    return true;
+  }
+  return await claimAssistantTrigger(ctx, {
+    repositoryId: args.repositoryId,
+    githubUserId: args.githubUserId,
+    source: args.source,
+  });
+}
+
+/** Stop initial processing for a paused user and say why on the ticket. */
+async function recordAssistantTriggerPaused(
+  ctx: MutationCtx,
+  ticketId: Id<"tickets">,
+): Promise<void> {
+  const ticket = await ctx.db.get(ticketId);
+  if (!ticket) return;
+  const pendingRun = await getPendingInitialRun(ctx, ticket);
+  if (pendingRun) await ctx.scheduler.cancel(pendingRun);
+  await ctx.db.patch(ticket._id, {
+    githubInitialProcessingPending: undefined,
+    githubInitialProcessingGeneration: undefined,
+    githubInitialProcessingAiInputVersion: undefined,
+    githubInitialProcessingExpiresAt: undefined,
+    githubInitialProcessingLeaseUntil: undefined,
+    githubInitialProcessingScheduleId: undefined,
+  });
+  const latest = await ctx.db
+    .query("ticketActions")
+    .withIndex("by_ticket", (q) => q.eq("ticketId", ticket._id))
+    .order("desc")
+    .first();
+  if (
+    latest?.status === "failed" &&
+    latest.errorMessage === ASSISTANT_TRIGGER_PAUSED_MESSAGE
+  ) {
+    return;
+  }
+  const now = Date.now();
+  await ctx.db.insert("ticketActions", {
+    ticketId: ticket._id,
+    actionType: "answer",
+    chatHistory: [],
+    proposalVersion: 0,
+    status: "failed",
+    errorMessage: ASSISTANT_TRIGGER_PAUSED_MESSAGE,
+    createdAt: now,
+    completedAt: now,
+  });
+}
+
 /**
  * Create a ticket from a GitHub issue (triggered by webhook)
  */
@@ -782,6 +867,8 @@ export const createFromGithubIssue = internalMutation({
     githubState: v.optional(v.union(v.literal("open"), v.literal("closed"))),
     githubStateUpdatedAt: v.optional(v.number()),
     deliveryId: v.optional(v.string()),
+    // The GitHub user whose action sent this event.
+    githubUserId: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     if (!(await claimWebhookDelivery(ctx, args.deliveryId))) {
@@ -895,6 +982,14 @@ export const createFromGithubIssue = internalMutation({
       const contentChanged =
         existing.githubTitle !== args.issueTitle ||
         (existing.githubBody ?? "") !== (args.issueBody ?? "");
+      const triggerAccepted =
+        !(wasLifecycleOnly || contentChanged) ||
+        (await acceptContentTrigger(ctx, {
+          repositoryId: repository._id,
+          ticket: existing,
+          githubUserId: args.githubUserId,
+          source: "issue",
+        }));
       let resultingStatus = existing.status;
       let stateNeedsAttestation = false;
       if (desiredStatus !== undefined) {
@@ -915,7 +1010,8 @@ export const createFromGithubIssue = internalMutation({
             repositoryFullName: args.repositoryFullName,
             githubNumber: args.issueNumber,
             ticketType: "issue",
-            resumeInitialProcessing: wasLifecycleOnly || contentChanged,
+            resumeInitialProcessing:
+              triggerAccepted && (wasLifecycleOnly || contentChanged),
           });
         }
       } else if (args.action === "edited") {
@@ -926,14 +1022,16 @@ export const createFromGithubIssue = internalMutation({
           repositoryFullName: args.repositoryFullName,
           githubNumber: args.issueNumber,
           ticketType: "issue",
-          resumeInitialProcessing: wasLifecycleOnly || contentChanged,
+          resumeInitialProcessing:
+            triggerAccepted && (wasLifecycleOnly || contentChanged),
         });
       }
 
       const initialProcessingPending =
-        existing.githubInitialProcessingPending === true ||
-        wasLifecycleOnly ||
-        contentChanged;
+        triggerAccepted &&
+        (existing.githubInitialProcessingPending === true ||
+          wasLifecycleOnly ||
+          contentChanged);
       if (contentChanged) {
         await retireTicketActionsForNewInput(ctx, existing._id);
       }
@@ -967,7 +1065,14 @@ export const createFromGithubIssue = internalMutation({
           title: args.issueTitle,
           body: args.issueBody,
           label: `issue #${args.issueNumber}`,
+          delayMs:
+            contentChanged && args.action === "edited"
+              ? EDIT_REPROCESS_DELAY_MS
+              : undefined,
         });
+      }
+      if (!triggerAccepted) {
+        await recordAssistantTriggerPaused(ctx, existing._id);
       }
       console.log("Updated existing ticket:", existing._id);
       return existing._id;
@@ -996,6 +1101,11 @@ export const createFromGithubIssue = internalMutation({
     // Create new ticket
     const now = Date.now();
     const initialStatus = desiredStatus ?? "open";
+    const triggerAccepted = await acceptContentTrigger(ctx, {
+      repositoryId: repository._id,
+      githubUserId: args.githubUserId,
+      source: "issue",
+    });
     const ticketId = await ctx.db.insert("tickets", {
       repositoryId: repository._id,
       userId: repository.userId,
@@ -1014,13 +1124,15 @@ export const createFromGithubIssue = internalMutation({
         ? args.githubStateUpdatedAt
         : undefined,
       githubInitialProcessingPending:
-        initialStatus === "closed" ? true : undefined,
+        initialStatus === "closed" && triggerAccepted ? true : undefined,
       createdAt: now,
       closedAt: initialStatus === "closed" ? now : undefined,
     });
 
     console.log("Created new ticket:", ticketId);
-    if (initialStatus === "open") {
+    if (!triggerAccepted) {
+      await recordAssistantTriggerPaused(ctx, ticketId);
+    } else if (initialStatus === "open") {
       await scheduleNewTicketProcessing(ctx, {
         repository,
         ticketId,
@@ -1834,6 +1946,8 @@ export const createFromGithubDiscussion = internalMutation({
     githubState: v.optional(v.union(v.literal("open"), v.literal("closed"))),
     githubStateUpdatedAt: v.optional(v.number()),
     deliveryId: v.optional(v.string()),
+    // The GitHub user whose action sent this event.
+    githubUserId: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     if (!(await claimWebhookDelivery(ctx, args.deliveryId))) {
@@ -1952,6 +2066,14 @@ export const createFromGithubDiscussion = internalMutation({
       const contentChanged =
         existing.githubTitle !== args.discussionTitle ||
         (existing.githubBody ?? "") !== (args.discussionBody ?? "");
+      const triggerAccepted =
+        !(wasLifecycleOnly || contentChanged) ||
+        (await acceptContentTrigger(ctx, {
+          repositoryId: repository._id,
+          ticket: existing,
+          githubUserId: args.githubUserId,
+          source: "discussion",
+        }));
       let resultingStatus = existing.status;
       let stateNeedsAttestation = false;
       if (desiredStatus !== undefined) {
@@ -1972,7 +2094,8 @@ export const createFromGithubDiscussion = internalMutation({
             repositoryFullName: args.repositoryFullName,
             githubNumber: args.discussionNumber,
             ticketType: "discussion",
-            resumeInitialProcessing: wasLifecycleOnly || contentChanged,
+            resumeInitialProcessing:
+              triggerAccepted && (wasLifecycleOnly || contentChanged),
           });
         }
       } else if (args.action === "edited") {
@@ -1983,14 +2106,16 @@ export const createFromGithubDiscussion = internalMutation({
           repositoryFullName: args.repositoryFullName,
           githubNumber: args.discussionNumber,
           ticketType: "discussion",
-          resumeInitialProcessing: wasLifecycleOnly || contentChanged,
+          resumeInitialProcessing:
+            triggerAccepted && (wasLifecycleOnly || contentChanged),
         });
       }
 
       const initialProcessingPending =
-        existing.githubInitialProcessingPending === true ||
-        wasLifecycleOnly ||
-        contentChanged;
+        triggerAccepted &&
+        (existing.githubInitialProcessingPending === true ||
+          wasLifecycleOnly ||
+          contentChanged);
       if (contentChanged) {
         await retireTicketActionsForNewInput(ctx, existing._id);
       }
@@ -2024,7 +2149,14 @@ export const createFromGithubDiscussion = internalMutation({
           title: args.discussionTitle,
           body: args.discussionBody,
           label: `discussion #${args.discussionNumber}`,
+          delayMs:
+            contentChanged && args.action === "edited"
+              ? EDIT_REPROCESS_DELAY_MS
+              : undefined,
         });
+      }
+      if (!triggerAccepted) {
+        await recordAssistantTriggerPaused(ctx, existing._id);
       }
       console.log("Updated existing ticket:", existing._id);
       return existing._id;
@@ -2055,6 +2187,11 @@ export const createFromGithubDiscussion = internalMutation({
     // Create new ticket
     const now = Date.now();
     const initialStatus = desiredStatus ?? "open";
+    const triggerAccepted = await acceptContentTrigger(ctx, {
+      repositoryId: repository._id,
+      githubUserId: args.githubUserId,
+      source: "discussion",
+    });
     const ticketId = await ctx.db.insert("tickets", {
       repositoryId: repository._id,
       userId: repository.userId,
@@ -2073,13 +2210,15 @@ export const createFromGithubDiscussion = internalMutation({
         ? args.githubStateUpdatedAt
         : undefined,
       githubInitialProcessingPending:
-        initialStatus === "closed" ? true : undefined,
+        initialStatus === "closed" && triggerAccepted ? true : undefined,
       createdAt: now,
       closedAt: initialStatus === "closed" ? now : undefined,
     });
 
     console.log("Created new ticket:", ticketId);
-    if (initialStatus === "open") {
+    if (!triggerAccepted) {
+      await recordAssistantTriggerPaused(ctx, ticketId);
+    } else if (initialStatus === "open") {
       await scheduleNewTicketProcessing(ctx, {
         repository,
         ticketId,
