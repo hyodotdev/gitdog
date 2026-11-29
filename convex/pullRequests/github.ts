@@ -379,9 +379,9 @@ export function splitReviewDiff(files: ChangedFile[]): ChangedFile[][] {
   return groups;
 }
 
-// A changed file over the 40 KB limit is fetched up to this size, then shown
-// to the reviewer only around its diff.
-const LARGE_CHANGED_FILE_BYTES = 400_000;
+// A changed file over the 40 KB limit is fetched up to this size, the largest
+// GitHub returns inline, then shown to the reviewer only around its diff.
+const LARGE_CHANGED_FILE_BYTES = 1_000_000;
 const WINDOWED_CHANGED_FILE_BYTES = 24_000;
 
 export async function readFile(

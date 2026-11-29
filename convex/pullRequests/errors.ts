@@ -279,7 +279,7 @@ const fixedFailureReasons = new Map([
   ],
   [
     "Reviewer did not inspect the changed implementation",
-    "The review finished without inspecting a changed file at the reviewed commit. Files over 40 KB, binary files and diffs without reviewable lines cannot be inspected.",
+    "The review finished without inspecting a changed file at the reviewed commit. Binary files, files too large to show around their diff and diffs without reviewable lines cannot be inspected.",
   ],
   [
     "Review requested an unsupported tool",
