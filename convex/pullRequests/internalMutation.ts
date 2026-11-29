@@ -26,7 +26,7 @@ import {
   reviewBatchProgressValidator,
   reviewSummary,
 } from "./review";
-import { isBotPullRequestAuthor, REVIEW_BATCH_TOKEN_ESTIMATE } from "./github";
+import { isBotPullRequestAuthor, reviewBatchTokenEstimate } from "./github";
 import { REVIEW_TRACE_RETENTION_MS, reviewTraceStepValidator } from "./records";
 import {
   openRequestValidator,
@@ -757,7 +757,7 @@ async function checkBatchQuota(
       ? Math.max(0, allowance.tokenLimit - allowance.tokensUsed)
       : 0;
   const available = Math.max(0, remaining - held);
-  const required = batches * REVIEW_BATCH_TOKEN_ESTIMATE;
+  const required = batches * reviewBatchTokenEstimate();
   if (available < required)
     return {
       ok: false,
@@ -840,7 +840,7 @@ export const reserveBatchedReviewQuota = internalMutation({
     if (quota.hold)
       await ctx.db.patch(action._id, {
         reviewQuotaUserId: ticket.userId,
-        reviewQuotaHold: args.batches * REVIEW_BATCH_TOKEN_ESTIMATE,
+        reviewQuotaHold: args.batches * reviewBatchTokenEstimate(),
       });
     return { reserved: true };
   },
@@ -905,7 +905,7 @@ export const propose = internalMutation({
     const batch = args.batchProgress;
     if (batch && args.next) {
       const { page, group } = args.next;
-      const hold = batch.remainingBatches * REVIEW_BATCH_TOKEN_ESTIMATE;
+      const hold = batch.remainingBatches * reviewBatchTokenEstimate();
       // A page that split into more groups than estimated needs more tokens:
       // check again and stop now rather than at the account limit.
       if (action.reviewQuotaUserId && hold > (action.reviewQuotaHold ?? 0)) {

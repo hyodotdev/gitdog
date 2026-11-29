@@ -284,7 +284,7 @@ export const TOKEN_LIMITS = {
   // One-time trial credit granted on sign-in (stored as prepaid tokens).
   // Enough for a few issue and discussion replies and small pull request
   // reviews; Opus 5.5 counts twice. Large PRs are reviewed in batches that
-  // each hold REVIEW_BATCH_TOKEN_ESTIMATE (200K at Opus's weight) up front,
+  // each hold reviewBatchTokenEstimate() (200K at Opus's weight) up front,
   // so a trial alone cannot start one; the owner's own key has no such limit.
   TRIAL_TOKENS: 100_000,
 

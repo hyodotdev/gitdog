@@ -14,8 +14,12 @@ import {
   CURRENT_PRIVACY_POLICY_VERSION,
 } from "../../../convex/users/legal";
 import { drainScheduledFunctions } from "../scheduling";
-import { REVIEW_BATCH_TOKEN_ESTIMATE } from "../../../convex/pullRequests/github";
-import { PRICING, getFreeIncludedTokens } from "../../../convex/_ai/config";
+import { reviewBatchTokenEstimate } from "../../../convex/pullRequests/github";
+import {
+  CLAUDE_API_ENDS_AT,
+  PRICING,
+  getFreeIncludedTokens,
+} from "../../../convex/_ai/config";
 import { encryptProviderKey } from "../../../convex/providerApiKeys/crypto";
 import { asUser } from "../../helpers/auth";
 const modules = import.meta.glob("../../../convex/**/*.ts");
@@ -3437,7 +3441,7 @@ describe("explicit verification of failed reviews", () => {
 describe("batched PR reviews", () => {
   const ASKED_AGAIN = /\/(retry|openai)$/;
   // Holds are in quota tokens, so they scale with the model weight.
-  const BATCH = REVIEW_BATCH_TOKEN_ESTIMATE;
+  const BATCH = reviewBatchTokenEstimate();
   const tokens = (n: number) => n.toLocaleString("en-US");
   async function batchFixture(
     failedPage?: number | number[],
@@ -3760,6 +3764,13 @@ describe("batched PR reviews", () => {
     ).toBeNull();
   });
 
+  it("holds batches at the weight of the models that serve reviews now", async () => {
+    vi.setSystemTime(CLAUDE_API_ENDS_AT);
+    const f = await batchFixture(undefined, 2, 10_000_000, [], 3);
+    await f.generate();
+    // Only the fallback model, at weight 1, serves once the Claude route ends.
+    expect((await f.getAction())?.reviewQuotaHold).toBe(2 * 100_000);
+  });
   it("reviews a 3-file PR over the diff budget in batches and publishes one review", async () => {
     const f = await batchFixture(undefined, 2, 10_000_000, [], 3);
     await f.generate();
