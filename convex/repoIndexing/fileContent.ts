@@ -4,6 +4,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { action, internalQuery, type QueryCtx } from "../_generated/server";
 import { getAuthUserId } from "../_utils/auth";
+import { isCurrentFileMap } from "./fileMaps";
 import { canReadRepositoryFileCache } from "./query";
 
 // Cached file content is returned by value, never as a storage URL: a URL
@@ -38,7 +39,7 @@ export async function findCachedFile(
       q.eq("repositoryId", repositoryId).eq("filePath", filePath),
     )
     .first();
-  if (!fileMap) return null;
+  if (!fileMap || !isCurrentFileMap(fileMap)) return null;
   const blob = await ctx.db
     .query("repoFileBlobs")
     .withIndex("by_sha256", (q) => q.eq("sha256", fileMap.sha256))

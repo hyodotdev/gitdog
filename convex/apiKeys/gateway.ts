@@ -1,3 +1,4 @@
+import { REMOVED_FILE_MAP_VERSION } from "../repoIndexing/fileMaps";
 import {
   reviewOpenPullRequests,
   turnsReviewsOn,
@@ -285,6 +286,9 @@ export const execute = internalMutation({
         return await ctx.db
           .query("repoFileMap")
           .withIndex("by_repository", (q) => q.eq("repositoryId", repo._id))
+          .filter((q) =>
+            q.neq(q.field("indexVersion"), REMOVED_FILE_MAP_VERSION),
+          )
           .take(number(args.limit, 100));
       case FILE_CONTENT_PATH:
         only(args, ["repositoryId", "filePath"]);

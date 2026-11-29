@@ -7,6 +7,7 @@ import {
   hasIncrementalIndexWorkInProgress,
   usesRepositoryIndex,
 } from "./readiness";
+import { isCurrentFileMap, REMOVED_FILE_MAP_VERSION } from "./fileMaps";
 
 interface RepositoryFilePageItem {
   path: string;
@@ -36,6 +37,8 @@ function queryCurrentFileMaps(
         .withIndex("by_repository_and_path", (q) =>
           q.eq("repositoryId", repository._id),
         )
+        // A path that left the tree waits here for the generation's cleanup.
+        .filter((q) => q.neq(q.field("indexVersion"), REMOVED_FILE_MAP_VERSION))
     : ctx.db
         .query("repoFileMap")
         .withIndex("by_index_version", (q) =>
@@ -331,7 +334,9 @@ export const getRepositoryFiles = internalQuery({
                 .first();
         }),
       );
-      fileMaps = results.filter((fm): fm is Doc<"repoFileMap"> => fm !== null);
+      fileMaps = results.filter(
+        (fm): fm is Doc<"repoFileMap"> => fm !== null && isCurrentFileMap(fm),
+      );
     } else {
       // Use .take(limit) so the limit is enforced at the database level
       // rather than collecting all repo files into memory and slicing.
@@ -415,10 +420,10 @@ export const getRepositoryFilesPage = internalQuery({
         .paginate({ numItems: pageSize, cursor: args.cursor ?? null });
       const files = await Promise.all(
         pending.page
-          .filter(
-            (fileMap) =>
-              usesPathFileMapLayout(access.repository) ||
-              fileMap.indexVersion === args.indexVersion,
+          .filter((fileMap) =>
+            usesPathFileMapLayout(access.repository)
+              ? isCurrentFileMap(fileMap)
+              : fileMap.indexVersion === args.indexVersion,
           )
           .map(async (fileMap): Promise<RepositoryFilePageItem> => {
             const blob = fileMap.isText

@@ -15,6 +15,7 @@ import {
   INDEXING_STALE_THRESHOLD_MS,
   usesRepositoryIndex,
 } from "./readiness";
+import { REMOVED_FILE_MAP_VERSION } from "./fileMaps";
 import { armIndexWatchdog, cancelIndexWatchdog } from "./watchdog";
 import {
   getRepositoryTreeSnapshotPagesBytes,
@@ -1727,9 +1728,6 @@ export function isUnchangedFileMap(
 
 export const MAX_UNCHANGED_FILE_MAP_BATCH = 64;
 export const FILE_MAP_RANGE_SCAN_LIMIT = 512;
-// A stored map whose path left the tree keeps its row, marked with this
-// version, until the generation's cleanup deletes it with its chunks.
-export const REMOVED_FILE_MAP_VERSION = -1;
 
 const fileMapBatchArgs = {
   repositoryId: v.id("repositories"),

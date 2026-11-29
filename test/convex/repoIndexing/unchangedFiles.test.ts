@@ -9,8 +9,8 @@ import {
   FILE_MAP_RANGE_SCAN_LIMIT,
   OLD_INDEXING_LOG_CLEANUP_BATCH_SIZE,
   REFERENCED_BLOB_RECHECK_MS,
-  REMOVED_FILE_MAP_VERSION,
 } from "../../../convex/repoIndexing/mutation";
+import { REMOVED_FILE_MAP_VERSION } from "../../../convex/repoIndexing/fileMaps";
 
 const modules = import.meta.glob("../../../convex/**/*.ts");
 type Backend = ReturnType<typeof convexTest>;

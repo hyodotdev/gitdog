@@ -1,3 +1,4 @@
+import { REMOVED_FILE_MAP_VERSION } from "./fileMaps";
 import { query, type QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { getAuthUserId } from "../_utils/auth";
@@ -125,6 +126,7 @@ export const getFileList = query({
       .withIndex("by_repository", (q) =>
         q.eq("repositoryId", args.repositoryId),
       )
+      .filter((q) => q.neq(q.field("indexVersion"), REMOVED_FILE_MAP_VERSION))
       .take(limit);
 
     return files;
