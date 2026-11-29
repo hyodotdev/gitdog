@@ -14,6 +14,7 @@ import {
   isLifecycleChange,
   isReviewGroupModelFailure,
   reviewFailureCause,
+  type ModelFailure,
 } from "./errors";
 import {
   COVERAGE_PASS_REQUEST,
@@ -177,13 +178,16 @@ export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
         },
       );
       if (response.finishReason !== "stop")
-        throw new Error("Review did not finish completely");
+        throw new Error(
+          "Review did not finish completely" satisfies ModelFailure,
+        );
       const items = confidentItems(
         session,
         `coverage/${pass}`,
         response.content,
       );
-      if (items === null) throw new Error("Invalid review result");
+      if (items === null)
+        throw new Error("Invalid review result" satisfies ModelFailure);
       const value = confidentCandidates(
         { findings: items },
         args.allowSuggestions,
@@ -207,7 +211,9 @@ export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
           JSON.stringify(sources).length + JSON.stringify(candidates).length >
             COVERAGE_PASS_REQUEST
         )
-          throw new Error("Review verification did not finish");
+          throw new Error(
+            "Review verification did not finish" satisfies ModelFailure,
+          );
         found.push(
           ...(await verify(
             session,

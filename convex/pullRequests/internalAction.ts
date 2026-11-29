@@ -43,6 +43,7 @@ import { REVIEW_QUOTA_FAILURES } from "./internalMutation";
 import {
   isReviewGroupModelFailure,
   isLifecycleChange,
+  type LifecycleChange,
   isAmbiguousProviderOutcome,
   isReviewRefusal,
   reviewRefusalCategory,
@@ -160,7 +161,9 @@ async function guard(
       state.repository.settings.requireApprovalForPullRequests === true &&
       state.action.proposedChanges?.findings?.length !== 0)
   )
-    throw new Error("Review source, settings or lifecycle changed");
+    throw new Error(
+      "Review source, settings or lifecycle changed" satisfies LifecycleChange,
+    );
   await requireCurrentAiLegalAttestation(ctx, state.repository.userId);
   const access = await runReviewRequest(
     { operation: "Verify GitHub App repository access" },
@@ -405,7 +408,9 @@ export const generate = internalAction({
       if (isBotPullRequestAuthor(live.user))
         throw new Error("Bot-authored pull requests are not reviewed");
       if (!sameSource(live, verificationOnly))
-        throw new Error("Pull request changed before review");
+        throw new Error(
+          "Pull request changed before review" satisfies LifecycleChange,
+        );
       const pr = pinned(live, source);
       const previous = initial.action.reviewBatch?.result;
       // A push after a finished review covers only the files it changed: in
@@ -483,7 +488,9 @@ export const generate = internalAction({
         (previous.changedFiles !== data.changedFiles ||
           previous.mergeBaseSha !== data.baseSha)
       )
-        throw new Error("Pull request changed while reading its diff");
+        throw new Error(
+          "Pull request changed while reading its diff" satisfies LifecycleChange,
+        );
       if (scoped && !hasReviewableDiff(data.files)) {
         // Nothing reviewable changed in this PR's diff, such as a merge of the
         // base branch or a deletion, so no model call is made. A binary or
@@ -849,7 +856,9 @@ export const generate = internalAction({
       if (
         !sameSource(await getPullRequest(access, pr.number), verificationOnly)
       )
-        throw new Error("Pull request changed during review");
+        throw new Error(
+          "Pull request changed during review" satisfies LifecycleChange,
+        );
       await ctx.runMutation(internal.pullRequests.internalMutation.propose, {
         actionId: args.actionId,
         source,
@@ -1117,7 +1126,9 @@ export const publish = internalAction({
       );
       const live = await getPullRequest(access, initial.ticket.githubNumber);
       if (!sameSource(live))
-        throw new Error("Pull request changed after the review was generated");
+        throw new Error(
+          "Pull request changed after the review was generated" satisfies LifecycleChange,
+        );
       // A dropped push is fine, but a force push that removed the reviewed
       // commit would make GitHub refuse the review after it is claimed.
       if (live.head.sha !== source.headSha) {
@@ -1128,7 +1139,7 @@ export const publish = internalAction({
         );
         if (status !== "ahead" && status !== "identical")
           throw new Error(
-            "Pull request changed after the review was generated",
+            "Pull request changed after the review was generated" satisfies LifecycleChange,
           );
       }
       const proposal = initial.action.proposedChanges;
@@ -1311,7 +1322,9 @@ export const publish = internalAction({
       );
       const latest = await getPullRequest(current.access, live.number);
       if (!sameSource(latest))
-        throw new Error("Pull request changed before publication");
+        throw new Error(
+          "Pull request changed before publication" satisfies LifecycleChange,
+        );
       // POST has no automatic retries: an ambiguous external write must never be
       // repeated and spam the PR. Commit ID binds even a last-millisecond push.
       const posted = await runReviewRequest(

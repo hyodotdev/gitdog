@@ -1,4 +1,8 @@
-import { ReviewContextLimitError, reviewFailureCause } from "./errors";
+import {
+  ReviewContextLimitError,
+  reviewFailureCause,
+  type ModelFailure,
+} from "./errors";
 import { MAX_FILE_READS, SOURCE_BUDGET_CHARS, SUGGESTED_PATHS } from "./limits";
 import type { ReviewSession } from "./session";
 
@@ -48,7 +52,7 @@ async function read(
   const cached = sourceCache.get(key);
   if (cached !== undefined) return cached;
   if (readCapReached(session, path, ref))
-    throw new Error("Review file-read budget exhausted");
+    throw new Error("Review file-read budget exhausted" satisfies ModelFailure);
   await args.guard();
   const content = await args.read(path, ref);
   sourceCache.set(key, content);
@@ -68,7 +72,7 @@ export function recordRead(
   const existing = reads.find((r) => r.path === path && r.ref === ref);
   const additional = content.length - (existing?.content.length ?? 0);
   if (session.readBudget + additional > SOURCE_BUDGET_CHARS)
-    throw new Error("Review source budget exhausted");
+    throw new Error("Review source budget exhausted" satisfies ModelFailure);
   session.readBudget += additional;
   if (existing) existing.content = content;
   else reads.push({ path, ref, content });

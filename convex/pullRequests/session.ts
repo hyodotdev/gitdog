@@ -6,7 +6,11 @@ import type {
   ChatCompletionOptions,
   ToolDefinition,
 } from "../_ai/model";
-import { reviewFailureCause, runReviewRequest } from "./errors";
+import {
+  reviewFailureCause,
+  runReviewRequest,
+  type ModelFailure,
+} from "./errors";
 import type { DiscussionEntry } from "./github";
 import {
   COMPACT_CHANGE_DIFF_CHARS,
@@ -305,7 +309,9 @@ export async function chat(
   options: ChatCompletionOptions,
 ) {
   if (chatRequestBytes(messages, options) > CONVERSATION_BYTES)
-    throw new Error("Review conversation exceeds the context budget");
+    throw new Error(
+      "Review conversation exceeds the context budget" satisfies ModelFailure,
+    );
   return await runReviewRequest(
     {
       operation: `Request AI review (${options.billingLabel ?? "generation"})`,

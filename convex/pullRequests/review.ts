@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { ReviewEvidenceError } from "./errors";
+import { ReviewEvidenceError, type ModelFailure } from "./errors";
 
 export const REVIEW_RESPONSE_FORMAT = {
   name: "pull_request_review",
@@ -402,7 +402,7 @@ export function validateFindings(
     !Array.isArray(value.findings) ||
     value.findings.length > MAX_REVIEW_FINDINGS
   )
-    throw new Error("Invalid review result");
+    throw new Error("Invalid review result" satisfies ModelFailure);
   const result: Finding[] = [];
   const identities = new Set<string>();
   for (const raw of value.findings) {
@@ -437,20 +437,24 @@ export function validateFindings(
       item.evidence.length < 1 ||
       item.evidence.length > 6
     )
-      throw new Error("Invalid or low-confidence review finding");
+      throw new Error(
+        "Invalid or low-confidence review finding" satisfies ModelFailure,
+      );
     const file = files.find((f) => f.filename === item.path);
     if (!file?.patch || !addedLines(file.patch).has(item.line as number))
       throw new Error(
-        "Finding must anchor to an added line in the reviewed diff",
+        "Finding must anchor to an added line in the reviewed diff" satisfies ModelFailure,
       );
     const head = reads.find((r) => r.path === item.path && r.ref === "head");
     if (!head)
       throw new ReviewEvidenceError(
-        "Finding target was not read at the head commit",
+        "Finding target was not read at the head commit" satisfies ModelFailure,
         { path: item.path, ref: "head" },
       );
     if ((item.line as number) > head.content.split("\n").length)
-      throw new Error("Finding target was not read at the head commit");
+      throw new Error(
+        "Finding target was not read at the head commit" satisfies ModelFailure,
+      );
     let targetEvidence = false;
     for (const e of item.evidence) {
       if (
@@ -463,19 +467,19 @@ export function validateFindings(
         e.quote.includes(OMITTED_SOURCE_MARKER)
       )
         throw new Error(
-          "Finding evidence was not present in commit-pinned reads",
+          "Finding evidence was not present in commit-pinned reads" satisfies ModelFailure,
         );
       const evidenceRead = reads.find(
         (r) => r.path === e.path && r.ref === e.ref,
       );
       if (!evidenceRead)
         throw new ReviewEvidenceError(
-          "Finding evidence was not present in commit-pinned reads",
+          "Finding evidence was not present in commit-pinned reads" satisfies ModelFailure,
           { path: e.path, ref: e.ref },
         );
       if (!evidenceRead.content.includes(e.quote))
         throw new Error(
-          "Finding evidence was not present in commit-pinned reads",
+          "Finding evidence was not present in commit-pinned reads" satisfies ModelFailure,
         );
       if (
         e.path === item.path &&
@@ -492,9 +496,13 @@ export function validateFindings(
         item.title + item.body,
       )
     )
-      throw new Error("Finding contains unsupported evidence or mentions");
+      throw new Error(
+        "Finding contains unsupported evidence or mentions" satisfies ModelFailure,
+      );
     if (/```suggestion/i.test(item.body))
-      throw new Error("Suggestions must use the validated suggestion field");
+      throw new Error(
+        "Suggestions must use the validated suggestion field" satisfies ModelFailure,
+      );
     if (item.suggestion !== undefined && item.suggestion !== null) {
       const fix = item.suggestion;
       if (
@@ -510,14 +518,16 @@ export function validateFindings(
         fix.replacement.includes("```") ||
         item.confidence < 0.95
       )
-        throw new Error("Unsafe suggestion range or replacement");
+        throw new Error(
+          "Unsafe suggestion range or replacement" satisfies ModelFailure,
+        );
       const original = head.content
         .split("\n")
         .slice((fix.startLine as number) - 1, item.line as number)
         .join("\n");
       if (fix.original !== original || fix.replacement === original)
         throw new Error(
-          "Suggestion original must match the reviewed commit exactly",
+          "Suggestion original must match the reviewed commit exactly" satisfies ModelFailure,
         );
       for (
         let line = fix.startLine as number;
@@ -525,7 +535,9 @@ export function validateFindings(
         line++
       )
         if (!addedLines(file.patch).has(line))
-          throw new Error("Suggestion range must contain only added lines");
+          throw new Error(
+            "Suggestion range must contain only added lines" satisfies ModelFailure,
+          );
       if (
         result.some(
           (f) =>
@@ -535,10 +547,13 @@ export function validateFindings(
             f.line >= (fix.startLine as number),
         )
       )
-        throw new Error("Overlapping commit suggestions");
+        throw new Error(
+          "Overlapping commit suggestions" satisfies ModelFailure,
+        );
     }
     const identity = `${item.path}:${item.line}:${item.title}`;
-    if (identities.has(identity)) throw new Error("Duplicate review finding");
+    if (identities.has(identity))
+      throw new Error("Duplicate review finding" satisfies ModelFailure);
     identities.add(identity);
     const finding = item as Finding;
     result.push({

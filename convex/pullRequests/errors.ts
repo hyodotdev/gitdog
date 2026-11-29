@@ -35,16 +35,49 @@ export function reviewFailureCause(error: unknown): unknown {
   return error instanceof ReviewRequestError ? error.cause : error;
 }
 
-// Thrown when the pull request or its review moved on mid-run: the review
-// was cancelled, not failed.
-const LIFECYCLE_CHANGES = new Set([
+// Messages a plain Error is classified by. Each throw site checks its literal
+// with `satisfies` against these types, so rewording a message on one side
+// fails to compile instead of silently changing how the failure is handled.
+
+// The pull request or its review moved on mid-run: the review was cancelled,
+// not failed.
+const lifecycleChanges = [
   "Review source, settings or lifecycle changed",
   "Pull request changed before review",
   "Pull request changed while reading its diff",
   "Pull request changed during review",
   "Pull request changed after the review was generated",
   "Pull request changed before publication",
-]);
+] as const;
+export type LifecycleChange = (typeof lifecycleChanges)[number];
+const LIFECYCLE_CHANGES = new Set<string>(lifecycleChanges);
+
+// Failures of the model's own output or of a review limit inside one group.
+const modelFailures = [
+  "Commit suggestions are disabled",
+  "Duplicate review finding",
+  "Finding contains unsupported evidence or mentions",
+  "Finding evidence was not present in commit-pinned reads",
+  "Finding must anchor to an added line in the reviewed diff",
+  "Finding target was not read at the head commit",
+  "Invalid or low-confidence review finding",
+  "Invalid review result",
+  "Overlapping commit suggestions",
+  "Review conversation exceeds the context budget",
+  "Review did not finish completely",
+  "Review file-read budget exhausted",
+  "Review final synthesis did not complete",
+  "Review requested an unsupported tool",
+  "Review source budget exhausted",
+  "Review verification did not finish",
+  "Suggestion original must match the reviewed commit exactly",
+  "Suggestion range must contain only added lines",
+  "Suggestions must use the validated suggestion field",
+  "Unsafe suggestion range or replacement",
+  "Verification introduced an unreviewed finding",
+] as const;
+export type ModelFailure = (typeof modelFailures)[number];
+const MODEL_FAILURES = new Set<string>(modelFailures);
 
 export function isLifecycleChange(error: unknown): boolean {
   const cause = reviewFailureCause(error);
@@ -76,31 +109,6 @@ export class ReviewContextLimitError extends Error {
     this.name = "ReviewContextLimitError";
   }
 }
-
-// Failures of the model's own output or of a review limit inside one group.
-const REVIEW_GROUP_MODEL_FAILURES = new Set([
-  "Commit suggestions are disabled",
-  "Duplicate review finding",
-  "Finding contains unsupported evidence or mentions",
-  "Finding evidence was not present in commit-pinned reads",
-  "Finding must anchor to an added line in the reviewed diff",
-  "Finding target was not read at the head commit",
-  "Invalid or low-confidence review finding",
-  "Invalid review result",
-  "Overlapping commit suggestions",
-  "Review conversation exceeds the context budget",
-  "Review did not finish completely",
-  "Review file-read budget exhausted",
-  "Review final synthesis did not complete",
-  "Review requested an unsupported tool",
-  "Review source budget exhausted",
-  "Review verification did not finish",
-  "Suggestion original must match the reviewed commit exactly",
-  "Suggestion range must contain only added lines",
-  "Suggestions must use the validated suggestion field",
-  "Unsafe suggestion range or replacement",
-  "Verification introduced an unreviewed finding",
-]);
 
 /** A safety-classifier decline: specific to the content of one group. */
 export function isReviewRefusal(error: unknown): boolean {
@@ -139,7 +147,7 @@ export function isReviewGroupModelFailure(error: unknown): boolean {
   return (
     cause instanceof ReviewEvidenceError ||
     cause instanceof ReviewResponseFormatError ||
-    (cause instanceof Error && REVIEW_GROUP_MODEL_FAILURES.has(cause.message))
+    (cause instanceof Error && MODEL_FAILURES.has(cause.message))
   );
 }
 
@@ -300,88 +308,78 @@ const REVIEW_LIMIT_MESSAGES = [
   "Review source budget exhausted",
   "Review file-read budget exhausted",
   "Review conversation exceeds the context budget",
-  "Review tool budget exhausted",
   "Repository tree exceeds the review context limit",
   "Pull request diff exceeds the review budget; split this PR",
   "Review requires at least one changed file",
   "Review covers at most 300 changed files; split this PR for complete coverage",
 ];
 
+function providerFailureReason(error: ChatProviderRequestError): string {
+  const status = error.httpStatus;
+  if (
+    status !== undefined &&
+    Number.isInteger(status) &&
+    status >= 400 &&
+    status <= 599
+  )
+    return `The model provider returned HTTP ${status}.`;
+  if (error.refusal !== undefined)
+    return `The model's safety filter declined this content (${error.refusal}).`;
+  switch (error.billingOutcome) {
+    case "ambiguous":
+      return "The model provider's response and usage could not be verified.";
+    case "billed":
+      return "The model provider response could not be processed after usage was recorded.";
+    default:
+      return "The model request could not be prepared.";
+  }
+}
+
 function reviewFailureReason(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   const knownReason = fixedFailureReasons.get(message);
   if (knownReason) return knownReason;
-  let reason = "Review could not establish complete, current code evidence.";
-  if (message === "Bot-authored pull requests are not reviewed") {
-    reason = "Bot-authored pull requests are excluded from AI reviews.";
-  } else if (error instanceof ReviewResponseFormatError) {
-    reason =
-      "The AI review response was not valid JSON after one format correction.";
-  } else if (error instanceof GitHubAppRateLimitError) {
-    reason =
-      "GitHub rate limited review source reads. Wait for the rate limit to reset.";
-  } else if (error instanceof ReviewContextLimitError) {
-    reason = "A required source file exceeded the 40 KB review limit.";
-  } else if (
-    error instanceof ReviewEvidenceError ||
-    [
-      "Finding target was not read at the head commit",
-      "Finding evidence was not present in commit-pinned reads",
-    ].includes(message)
-  ) {
-    reason =
-      "A finding could not be verified against the source read during the review.";
-  } else if (message === "Review source is not valid UTF-8") {
-    reason =
-      "GitHub returned a source file that could not be decoded as UTF-8.";
-  } else if (message === "GitHub review result could not be verified") {
-    reason =
-      "GitHub returned a review result that could not be matched to this commit and request.";
-  } else if (error instanceof AiLegalAttestationRequiredError) {
-    reason = "The account needs to accept the current AI usage terms.";
-  } else if (error instanceof UserApiKeyError) {
-    reason = error.message;
-  } else if (error instanceof ChatProviderRequestError) {
-    const status = error.httpStatus;
-    if (
-      status !== undefined &&
-      Number.isInteger(status) &&
-      status >= 400 &&
-      status <= 599
-    ) {
-      reason = `The model provider returned HTTP ${status}.`;
-    } else if (error.refusal !== undefined) {
-      reason = `The model's safety filter declined this content (${error.refusal}).`;
-    } else {
-      reason =
-        error.billingOutcome === "ambiguous"
-          ? "The model provider's response and usage could not be verified."
-          : error.billingOutcome === "billed"
-            ? "The model provider response could not be processed after usage was recorded."
-            : "The model request could not be prepared.";
-    }
-  } else if (REVIEW_LIMIT_MESSAGES.includes(message)) {
-    reason =
-      "Review exceeded a source or context limit, or encountered an unsupported file. Large source files are limited to 40 KB; use smaller changes where possible.";
-  } else if (
-    /^(Read pull request|Read pull request diff(?: \(page \d+\))?|Read merge base|Read review context|Read review source paths) failed \(HTTP (401|403)\)$/.test(
+  switch (true) {
+    case message === "Bot-authored pull requests are not reviewed":
+      return "Bot-authored pull requests are excluded from AI reviews.";
+    case error instanceof ReviewResponseFormatError:
+      return "The AI review response was not valid JSON after one format correction.";
+    case error instanceof GitHubAppRateLimitError:
+      return "GitHub rate limited review source reads. Wait for the rate limit to reset.";
+    case error instanceof ReviewContextLimitError:
+      return "A required source file exceeded the 40 KB review limit.";
+    case error instanceof ReviewEvidenceError ||
+      [
+        "Finding target was not read at the head commit",
+        "Finding evidence was not present in commit-pinned reads",
+      ].includes(message):
+      return "A finding could not be verified against the source read during the review.";
+    case message === "Review source is not valid UTF-8":
+      return "GitHub returned a source file that could not be decoded as UTF-8.";
+    case message === "GitHub review result could not be verified":
+      return "GitHub returned a review result that could not be matched to this commit and request.";
+    case error instanceof AiLegalAttestationRequiredError:
+      return "The account needs to accept the current AI usage terms.";
+    case error instanceof UserApiKeyError:
+      return error.message;
+    case error instanceof ChatProviderRequestError:
+      return providerFailureReason(error);
+    case REVIEW_LIMIT_MESSAGES.includes(message):
+      return "Review exceeded a source or context limit, or encountered an unsupported file. Large source files are limited to 40 KB; use smaller changes where possible.";
+    case /^(Read pull request|Read pull request diff(?: \(page \d+\))?|Read merge base|Read review context|Read review source paths) failed \(HTTP (401|403)\)$/.test(
       message,
-    )
-  ) {
-    reason =
-      "GitHub denied access to review source. Check the GitHub App installation and its granted permissions.";
-  } else if (
-    [
+    ):
+      return "GitHub denied access to review source. Check the GitHub App installation and its granted permissions.";
+    case [
       "Pull request changed before review",
       "Pull request changed during review",
       "Pull request changed while reading its diff",
       "Review source, settings or lifecycle changed",
-    ].includes(message)
-  ) {
-    reason =
-      "The pull request, repository settings or review lifecycle changed before verification finished.";
+    ].includes(message):
+      return "The pull request, repository settings or review lifecycle changed before verification finished.";
+    default:
+      return "Review could not establish complete, current code evidence.";
   }
-  return reason;
 }
 
 export function reviewGenerationError(error: unknown, stage: string): string {

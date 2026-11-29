@@ -154,12 +154,15 @@ describe("safe PR generation diagnostics", () => {
   });
   it("records which limit a review exceeded", () => {
     expect(
-      reviewFailureDetails(new Error("Review tool budget exhausted"), stage),
+      reviewFailureDetails(
+        new Error("Review file-read budget exhausted"),
+        stage,
+      ),
     ).toBe(
       [
         `Stage · ${stage}`,
         "Reason · Review exceeded a source or context limit, or encountered an unsupported file. Large source files are limited to 40 KB; use smaller changes where possible.",
-        "Limit · Review tool budget exhausted",
+        "Limit · Review file-read budget exhausted",
       ].join("\n"),
     );
     expect(

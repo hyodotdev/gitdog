@@ -15,7 +15,11 @@ import {
   showUninspected,
 } from "./conversation";
 import { coverUnread } from "./coverage";
-import { ReviewEvidenceError, UNINSPECTED_REVIEW } from "./errors";
+import {
+  ReviewEvidenceError,
+  UNINSPECTED_REVIEW,
+  type ModelFailure,
+} from "./errors";
 import {
   CARRIED_CANDIDATES_CHARS,
   CONVERSATION_BYTES,
@@ -150,7 +154,9 @@ async function mainReview(
       continue;
     }
     if (response.finishReason !== "stop")
-      throw new Error("Review did not finish completely");
+      throw new Error(
+        "Review did not finish completely" satisfies ModelFailure,
+      );
     const answer = recordOpenRequests(
       session,
       proposed(session, `main/${turn}`, await parse(session, response.content)),
@@ -254,7 +260,9 @@ async function closingSynthesis(session: ReviewSession): Promise<Finding[]> {
     final = await synthesize();
   }
   if (final.finishReason !== "stop")
-    throw new Error("Review final synthesis did not complete");
+    throw new Error(
+      "Review final synthesis did not complete" satisfies ModelFailure,
+    );
   const synthesized = confidentCandidates(
     recordOpenRequests(
       session,
@@ -312,7 +320,7 @@ async function finalize(
     args.allowSuggestions === false &&
     findings.some((f) => f.suggestion !== undefined)
   )
-    throw new Error("Commit suggestions are disabled");
+    throw new Error("Commit suggestions are disabled" satisfies ModelFailure);
   const verified = await verify(
     session,
     findings,

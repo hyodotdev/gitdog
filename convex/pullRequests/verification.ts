@@ -1,7 +1,7 @@
 import { decode } from "./candidates";
 import { reviewContextMessage } from "./context";
 import { withTruncation } from "./conversation";
-import { isLifecycleChange } from "./errors";
+import { isLifecycleChange, type ModelFailure } from "./errors";
 import {
   MAX_REFUTATION_QUOTE,
   MIN_REFUTATION_QUOTE,
@@ -102,7 +102,9 @@ async function refutedCandidates(
     },
   );
   if (critique.finishReason !== "stop")
-    throw new Error("Review verification did not finish");
+    throw new Error(
+      "Review verification did not finish" satisfies ModelFailure,
+    );
   const selection = decode(critique.content);
   if (
     selection === null ||
@@ -119,13 +121,17 @@ async function refutedCandidates(
       (id: unknown) => !candidates.some((candidate) => candidate.id === id),
     )
   )
-    throw new Error("Verification introduced an unreviewed finding");
+    throw new Error(
+      "Verification introduced an unreviewed finding" satisfies ModelFailure,
+    );
   const refutations =
     "refutations" in selection && Array.isArray(selection.refutations)
       ? (selection.refutations as unknown[])
       : undefined;
   if (request.requireRefutations && !refutations)
-    throw new Error("Verification introduced an unreviewed finding");
+    throw new Error(
+      "Verification introduced an unreviewed finding" satisfies ModelFailure,
+    );
   // A candidate is dropped only on a refutation quoting the shown source;
   // an unsupported "not retained" keeps it, since in practice verification
   // mostly removed real defects it was merely unsure about.

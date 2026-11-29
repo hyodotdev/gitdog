@@ -1,5 +1,6 @@
 import type { ToolDefinition } from "../_ai/model";
 import { addObservation, showRead } from "./conversation";
+import type { ModelFailure } from "./errors";
 import {
   DESCRIPTION_CHARS,
   MAX_PATH_QUERY,
@@ -112,7 +113,9 @@ export async function runTool(
         return searchPaths(session, input.query);
       break;
     default:
-      throw new Error("Review requested an unsupported tool");
+      throw new Error(
+        "Review requested an unsupported tool" satisfies ModelFailure,
+      );
   }
   addObservation(session, {
     tool: tool.name,
