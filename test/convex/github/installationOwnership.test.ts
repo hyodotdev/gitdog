@@ -715,7 +715,12 @@ describe("authenticated installation refresh", () => {
       (await asUser(t, userId)).action(api.github.action.saveInstallation, {
         installationId: 906,
       }),
-    ).rejects.toThrow("GitHub installation owner does not match authorization");
+    ).rejects.toMatchObject({
+      data: {
+        code: "FORBIDDEN",
+        message: "GitHub installation owner does not match authorization",
+      },
+    });
     const stored = await t.run(async (ctx) =>
       ctx.db
         .query("githubInstallations")
@@ -1892,7 +1897,14 @@ describe("invalid installation cleanup", () => {
         api.github.action.listUserRepositories,
         {},
       ),
-    ).rejects.toThrow("Unable to load repositories from GitHub");
+    ).rejects.toMatchObject({
+      data: {
+        code: "INSTALLATION_NOT_READY",
+        message: expect.stringContaining(
+          "Unable to load repositories from GitHub",
+        ),
+      },
+    });
     const state = await t.run(async (ctx) => ({
       installation: await ctx.db
         .query("githubInstallations")

@@ -1,5 +1,6 @@
 import { action, internalAction, type ActionCtx } from "../_generated/server";
 import { getAuthUserId } from "../_utils/auth";
+import { userError } from "../_utils/userError";
 import { api, internal } from "../_generated/api";
 import { v } from "convex/values";
 import {
@@ -769,7 +770,7 @@ function parseUserRepositoryListCursor(
       page: parsed.page,
     };
   } catch {
-    throw new Error("Invalid repository list cursor");
+    userError("BAD_REQUEST", "Invalid repository list cursor");
   }
 }
 
@@ -788,7 +789,7 @@ async function listUserRepositoriesPage(
 }> {
   const userId = await getAuthUserId(ctx);
   if (!userId) {
-    throw new Error("Not authenticated");
+    userError("UNAUTHORIZED", "Not authenticated");
   }
 
   const reconnectTarget = args.reconnectRepositoryId
@@ -797,7 +798,7 @@ async function listUserRepositoriesPage(
       })
     : undefined;
   if (args.reconnectRepositoryId !== undefined && !reconnectTarget) {
-    throw new Error("Reconnect target is unavailable");
+    userError("REPOSITORY_UNAVAILABLE", "Reconnect target is unavailable");
   }
 
   // Check if user has GitHub App installed (get ALL installations)
@@ -880,9 +881,11 @@ async function listUserRepositoriesPage(
         continueCursor: getNextInstallationCursor(),
       };
     }
-    throw new Error("Unable to load repositories from GitHub", {
-      cause: error,
-    });
+    console.error("GitHub installation token request failed", { status });
+    userError(
+      "INSTALLATION_NOT_READY",
+      "Unable to load repositories from GitHub",
+    );
   }
 
   const response = await fetch(
@@ -913,7 +916,8 @@ async function listUserRepositoriesPage(
         continueCursor: getNextInstallationCursor(),
       };
     }
-    throw new Error(
+    userError(
+      "INSTALLATION_NOT_READY",
       `Unable to load repositories from GitHub (${response.status})`,
     );
   }
@@ -1001,11 +1005,11 @@ async function refreshInstallationBinding(
 ): Promise<InstallationRefreshResult> {
   const userId = await getAuthUserId(ctx);
   if (!userId) {
-    throw new Error("Not authenticated");
+    userError("UNAUTHORIZED", "Not authenticated");
   }
 
   if (!Number.isSafeInteger(args.installationId) || args.installationId <= 0) {
-    throw new Error("Installation not available");
+    userError("INSTALLATION_NOT_READY", "Installation not available");
   }
 
   const existing = await ctx.runQuery(
@@ -1016,7 +1020,10 @@ async function refreshInstallationBinding(
     return { status: "not_bound_yet" as const };
   }
   if (existing?.accessSuspendedAt !== undefined) {
-    throw new Error("GitHub installation access is unavailable");
+    userError(
+      "INSTALLATION_NOT_READY",
+      "GitHub installation access is unavailable",
+    );
   }
 
   const oauthAttestation = existing
@@ -1109,7 +1116,10 @@ async function refreshInstallationBinding(
     (accountRecord.id as number).toString() !==
       oauthAttestation!.githubAccountId
   ) {
-    throw new Error("GitHub installation owner does not match authorization");
+    userError(
+      "FORBIDDEN",
+      "GitHub installation owner does not match authorization",
+    );
   }
 
   const result = await ctx.runMutation(
@@ -1136,7 +1146,7 @@ async function refreshInstallationBinding(
     (existing && result.status !== "updated") ||
     (!existing && result.status !== "created" && result.status !== "updated")
   ) {
-    throw new Error("Installation not available");
+    userError("INSTALLATION_NOT_READY", "Installation not available");
   }
 
   return { status: "bound" as const, installationId: args.installationId };
