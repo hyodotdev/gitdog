@@ -200,3 +200,12 @@ export const getProCheckoutRefusal = internalQuery({
     return null;
   },
 });
+
+/** Whether a webhook's bound user id names an existing account. */
+export const paymentUserExists = internalQuery({
+  args: { userId: v.string() },
+  handler: async (ctx, args) => {
+    const userId = ctx.db.normalizeId("users", args.userId);
+    return Boolean(userId && (await ctx.db.get(userId)));
+  },
+});
