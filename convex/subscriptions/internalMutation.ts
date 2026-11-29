@@ -1210,6 +1210,18 @@ export const recordWebhookEventManualReview = internalMutation({
       ) {
         throw new Error("Webhook event replay does not match manual review");
       }
+      // The same event failing again after an admin resolved it needs a look.
+      if (existing.status === "resolved") {
+        await ctx.db.patch(existing._id, {
+          status: "open",
+          reason: `${args.eventName}: ${args.reason}`.slice(0, 300),
+          updatedAt: Date.now(),
+        });
+        console.error("Resolved payment webhook event needs review again:", {
+          eventName: args.eventName,
+          reason: args.reason,
+        });
+      }
       return { outcome: "manual_review" as const };
     }
     const normalizedUserId = args.userId

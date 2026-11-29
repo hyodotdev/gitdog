@@ -229,6 +229,25 @@ describe("open payment reviews", () => {
     expect(await report(t)).toEqual({ open: 0 });
   });
 
+  it("reopen when the same event fails again after being resolved", async () => {
+    const t = convexTest(schema, modules);
+    const review = await openReview(t);
+    await (
+      await asUser(t, await insertAdmin(t))
+    ).mutation(api.admin.paymentMutation.resolveSettlementReview, {
+      manualReviewId: review._id,
+      note: "Handled",
+    });
+    const response = await postWebhook(
+      t,
+      subscriptionEvent("subscription_created", undefined, "active"),
+    );
+    expect(response.status).toBe(200);
+    expect(await reviews(t)).toEqual([
+      expect.objectContaining({ _id: review._id, status: "open" }),
+    ]);
+  });
+
   it("are resolved only by an admin", async () => {
     const t = convexTest(schema, modules);
     const review = await openReview(t);
