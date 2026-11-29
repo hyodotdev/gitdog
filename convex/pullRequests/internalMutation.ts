@@ -1497,6 +1497,7 @@ export const recordStatusComment = internalMutation({
 export const recordReview = internalMutation({
   args: {
     actionId: v.id("ticketActions"),
+    repositoryId: v.id("repositories"),
     page: v.optional(v.number()),
     group: v.optional(v.number()),
     kind: v.union(
@@ -1531,16 +1532,12 @@ export const recordReview = internalMutation({
     openRequests: v.number(),
     trace: v.array(reviewTraceStepValidator),
   },
+  // Reads nothing, so it never conflicts with the review it records.
   handler: async (ctx, args) => {
-    const action = await ctx.db.get(args.actionId);
-    if (!action || action.actionType !== "review") return;
-    const ticket = await ctx.db.get(action.ticketId);
-    if (!ticket?.repositoryId) return;
     const now = Date.now();
     const { trace, ...counts } = args;
     await ctx.db.insert("reviewRecords", {
       ...counts,
-      repositoryId: ticket.repositoryId,
       ...(trace.length
         ? { trace, traceExpiresAt: now + REVIEW_TRACE_RETENTION_MS }
         : {}),

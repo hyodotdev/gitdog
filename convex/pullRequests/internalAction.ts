@@ -353,6 +353,7 @@ export const generate = internalAction({
     let runRefusal: string | undefined;
     let run:
       | {
+          repositoryId: Id<"repositories">;
           kind: "full" | "scoped" | "verification";
           keySource: "gitdog" | "user";
           changedFiles: number;
@@ -569,6 +570,7 @@ export const generate = internalAction({
       });
       runProvider = rawAiProvider;
       run = {
+        repositoryId: initial.repository._id,
         kind: verificationOnly
           ? "verification"
           : scoped || batchScope
