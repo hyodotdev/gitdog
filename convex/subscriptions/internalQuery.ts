@@ -8,7 +8,11 @@ import {
   readHeldReservationTokens,
   readQuotaTokenUsage,
 } from "../tokenUsage/quota";
-import { getSubscriptionForEntitlement } from "./entitlement";
+import {
+  getSubscriptionForEntitlement,
+  hasTrustedProEntitlement,
+} from "./entitlement";
+import { getUserWalletRows } from "./wallet";
 import { readEffectiveSubscriptionQuota } from "./quotaEntitlement";
 
 /**
@@ -155,3 +159,27 @@ export async function checkAccountTokenAllowance(
     tokenLimit: totalTokenLimit,
   };
 }
+
+/** Why the caller must not start another Pro checkout, if they must not. */
+export const getProCheckoutRefusal = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const rows = await getUserWalletRows(ctx, args.userId);
+    if (rows.some((row) => hasTrustedProEntitlement(row, now))) {
+      return {
+        reason: "already_pro" as const,
+        message:
+          "You already have an active Pro subscription. A cancelled subscription stays active until its period ends.",
+      };
+    }
+    if (rows.some((row) => row.plan === "pro" && row.providerPastDue)) {
+      return {
+        reason: "past_due" as const,
+        message:
+          "Your Pro subscription has a failed payment. Update your payment method in Lemon Squeezy instead of subscribing again.",
+      };
+    }
+    return null;
+  },
+});

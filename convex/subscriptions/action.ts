@@ -3,7 +3,8 @@ import {
   createCheckout,
   lemonSqueezySetup,
 } from "@lemonsqueezy/lemonsqueezy.js";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
+import { internal } from "../_generated/api";
 import { action } from "../_generated/server";
 
 function initLemonSqueezy() {
@@ -22,6 +23,14 @@ export const createCheckoutUrl = action({
     const userId = await getAuthUserId(ctx);
     if (!userId) {
       throw new Error("Not authenticated");
+    }
+    // A second subscription would be charged and then rejected by the webhook.
+    const refusal = await ctx.runQuery(
+      internal.subscriptions.internalQuery.getProCheckoutRefusal,
+      { userId },
+    );
+    if (refusal) {
+      throw new ConvexError({ code: "checkout_refused", ...refusal });
     }
 
     initLemonSqueezy();

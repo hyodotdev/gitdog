@@ -1,4 +1,5 @@
 import { useQuery, useAction } from "convex/react";
+import { ConvexError } from "convex/values";
 import { useState } from "react";
 import { api } from "../../../convex/_generated/api";
 import { SEO } from "../../components/SEO";
@@ -59,6 +60,21 @@ export function PricingPage() {
 
   const currentPlan = subscription?.plan || "free";
 
+  const checkoutErrorMessage = (error: unknown) => {
+    const reason =
+      error instanceof ConvexError
+        ? (error.data as { reason?: unknown }).reason
+        : undefined;
+    switch (reason) {
+      case "already_pro":
+        return t("pricing.checkoutRefused.alreadyPro");
+      case "past_due":
+        return t("pricing.checkoutRefused.pastDue");
+      default:
+        return "Failed to start checkout. Please try again.";
+    }
+  };
+
   const handleUpgrade = async () => {
     if (!isLoggedIn) {
       window.location.href = "/";
@@ -70,7 +86,7 @@ export function PricingPage() {
       window.location.href = result.checkoutUrl;
     } catch (error) {
       console.error("Failed to create checkout URL:", error);
-      alert("Failed to start checkout. Please try again.");
+      alert(checkoutErrorMessage(error));
       setIsUpgrading(false);
     }
   };

@@ -127,6 +127,8 @@ const applicationTables = {
     lemonSqueezyVariantId: v.optional(v.string()),
     providerCreatedAt: v.optional(v.number()),
     providerUpdatedAt: v.optional(v.number()),
+    // Lemon Squeezy is retrying a failed renewal (past_due).
+    providerPastDue: v.optional(v.boolean()),
     billingBoundaryReconciliationRequired: v.optional(v.boolean()),
     billingBoundaryManualReviewReason: v.optional(v.string()),
     proEntitlementProvenance: v.optional(
@@ -1661,6 +1663,8 @@ const applicationTables = {
       v.literal("invoice_processing"),
       v.literal("order_refund"),
       v.literal("invoice_refund"),
+      // A paid webhook event that could not be applied, kept as a trace.
+      v.literal("webhook_event"),
     ),
     providerResourceId: v.string(),
     invoiceInboxId: v.optional(v.id("lemonSqueezyInvoiceInbox")),

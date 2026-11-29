@@ -708,6 +708,10 @@
     "downgrade": "Downgrade",
     "upgradeToPro": "Upgrade to Pro",
     "getStarted": "Get Started",
+    "checkoutRefused": {
+      "alreadyPro": "You already have an active Pro subscription. A cancelled subscription stays active until its period ends.",
+      "pastDue": "Your Pro subscription has a failed payment. Update your payment method in Lemon Squeezy instead of subscribing again."
+    },
     "processing": "Processing...",
     "freeDescription": "100k one-time trial tokens, then bring your own API key",
     "proDescription": "2.4M tokens included each month; additional usage requires prepaid token packs",

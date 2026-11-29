@@ -69,6 +69,7 @@ type LemonSubscriptionState = {
   providerCreatedAt: number;
   providerUpdatedAt: number;
   periodEnd: number;
+  providerPastDue?: boolean;
 };
 
 async function scheduleTerminalQuotaSettlement(
@@ -331,6 +332,7 @@ async function enforceTrustedSubscriptionReplacementPolicy(
       subscriptionId: Id<"subscriptions">;
       outcome: "manual_review";
     }
+  | { outcome: "rejected"; reason: string }
   | undefined
 > {
   const rows = await getUserWalletRows(ctx, args.userId);
@@ -342,8 +344,13 @@ async function enforceTrustedSubscriptionReplacementPolicy(
     ) {
       continue;
     }
-    if (row.status === "active" || row.periodEnd > args.now) {
-      throw new Error("User already has an active trusted subscription");
+    // Only the period decides: an admin-reactivated row keeps "active" after
+    // its period ends, and then it only needs settling.
+    if (row.periodEnd > args.now) {
+      return {
+        outcome: "rejected",
+        reason: "User already has an active trusted subscription",
+      };
     }
     const settlement = await settleEndedTrustedProSubscriptionQuota(
       ctx,
@@ -354,7 +361,10 @@ async function enforceTrustedSubscriptionReplacementPolicy(
       return { subscriptionId: row._id, outcome: "manual_review" };
     }
     if (settlement.status !== "settled") {
-      throw new Error("Ended Pro subscription quota is not settled");
+      return {
+        outcome: "rejected",
+        reason: "Ended Pro subscription quota is not settled",
+      };
     }
     await ctx.db.patch(row._id, {
       status: "expired",
@@ -481,8 +491,9 @@ async function syncLemonSubscriptionInTransaction(
   ctx: MutationCtx,
   args: LemonSubscriptionState,
 ): Promise<{
-  subscriptionId: Id<"subscriptions">;
-  outcome: "applied" | "duplicate" | "stale" | "manual_review";
+  subscriptionId?: Id<"subscriptions">;
+  outcome: "applied" | "duplicate" | "stale" | "manual_review" | "rejected";
+  reason?: string;
 }> {
   validateLemonSubscriptionState(args);
   const [trustedWebhook, trustedAdminOverride] = await Promise.all([
@@ -532,6 +543,7 @@ async function syncLemonSubscriptionInTransaction(
       lemonSqueezyVariantId: args.lemonSqueezyVariantId,
       providerCreatedAt: args.providerCreatedAt,
       providerUpdatedAt: args.providerUpdatedAt,
+      ...(args.providerPastDue ? { providerPastDue: true } : {}),
       proEntitlementProvenance: {
         source: "lemon_squeezy_webhook",
         verifiedAt: now,
@@ -630,6 +642,9 @@ async function syncLemonSubscriptionInTransaction(
       now,
     },
   );
+  if (replacementBlock?.outcome === "rejected") {
+    throw new Error(replacementBlock.reason);
+  }
   if (replacementBlock) return replacementBlock;
   const reconciliationRequired = await synchronizeBillingBoundaryQueue(
     ctx,
@@ -642,6 +657,7 @@ async function syncLemonSubscriptionInTransaction(
     lemonSqueezyVariantId: args.lemonSqueezyVariantId,
     providerCreatedAt: args.providerCreatedAt,
     providerUpdatedAt: args.providerUpdatedAt,
+    providerPastDue: args.providerPastDue || undefined,
     proEntitlementProvenance: {
       source: "lemon_squeezy_webhook",
       verifiedAt: now,
@@ -692,6 +708,7 @@ export const syncLemonSqueezySubscription = internalMutation({
     providerCreatedAt: v.number(),
     providerUpdatedAt: v.number(),
     periodEnd: v.number(),
+    providerPastDue: v.optional(v.boolean()),
   },
   handler: syncLemonSubscriptionInTransaction,
 });
@@ -1151,6 +1168,73 @@ export const recordSubscriptionInvoiceRefundManualReview = internalMutation({
       expiresAt: getFiveYearExpiration(now),
       createdAt: now,
       updatedAt: now,
+    });
+    return { outcome: "manual_review" as const };
+  },
+});
+
+/**
+ * Keep a durable trace of a signed payment event that cannot be applied, so
+ * the webhook can acknowledge it without losing a charged customer.
+ */
+export const recordWebhookEventManualReview = internalMutation({
+  args: {
+    eventName: v.string(),
+    providerResourceId: v.string(),
+    userId: v.optional(v.string()),
+    lemonSqueezySubscriptionId: v.optional(v.string()),
+    amountCents: v.optional(v.number()),
+    currency: v.optional(v.string()),
+    reason: v.string(),
+    fingerprintKeyAttestation: v.string(),
+    settlementKeyFingerprint: v.string(),
+    identityFingerprint: v.string(),
+  },
+  handler: async (ctx, args) => {
+    await assertAndPinSettlementConfiguration(ctx, args);
+    assertSettlementFingerprint(
+      args.settlementKeyFingerprint,
+      "webhook event settlement key fingerprint",
+    );
+    assertSettlementFingerprint(
+      args.identityFingerprint,
+      "webhook event identity fingerprint",
+    );
+    const existing = await getSettlementManualReview(
+      ctx,
+      args.settlementKeyFingerprint,
+    );
+    if (existing) {
+      if (
+        existing.reviewType !== "webhook_event" ||
+        existing.identityFingerprint !== args.identityFingerprint
+      ) {
+        throw new Error("Webhook event replay does not match manual review");
+      }
+      return { outcome: "manual_review" as const };
+    }
+    const normalizedUserId = args.userId
+      ? ctx.db.normalizeId("users", args.userId)
+      : null;
+    const user = normalizedUserId ? await ctx.db.get(normalizedUserId) : null;
+    const now = Date.now();
+    await createSettlementManualReview(ctx, {
+      settlementKeyFingerprint: args.settlementKeyFingerprint,
+      identityFingerprint: args.identityFingerprint,
+      reviewType: "webhook_event",
+      providerResourceId: args.providerResourceId,
+      ...(user ? { userId: user._id } : {}),
+      lemonSqueezySubscriptionId: args.lemonSqueezySubscriptionId,
+      amountCents: args.amountCents,
+      currency: args.currency,
+      reason: `${args.eventName}: ${args.reason}`.slice(0, 300),
+      expiresAt: getFiveYearExpiration(now),
+      createdAt: now,
+      updatedAt: now,
+    });
+    console.error("Payment webhook event needs manual review:", {
+      eventName: args.eventName,
+      reason: args.reason,
     });
     return { outcome: "manual_review" as const };
   },

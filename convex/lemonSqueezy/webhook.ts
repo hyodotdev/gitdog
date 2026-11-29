@@ -56,6 +56,7 @@ export type ParsedSubscriptionState = {
   providerCreatedAt: number;
   providerUpdatedAt: number;
   periodEnd: number;
+  providerPastDue: boolean;
 };
 
 export type ParsedPaidSubscriptionInvoice = {
@@ -417,6 +418,7 @@ export function parseSubscriptionState(
     providerCreatedAt,
     providerUpdatedAt,
     periodEnd,
+    providerPastDue: providerStatus === "past_due",
   };
 }
 
@@ -634,7 +636,8 @@ export async function createSettlementIdentityFingerprint(
 
 /** Hash the provider identifier before retaining an idempotency tombstone. */
 export async function createSettlementKeyFingerprint(
-  settlementType: "order" | "invoice" | "order_refund" | "invoice_refund",
+  settlementType:
+    "order" | "invoice" | "order_refund" | "invoice_refund" | "webhook_event",
   providerId: string,
 ): Promise<string> {
   return await hmacSha256Hex(
@@ -717,6 +720,41 @@ export function resolveConfiguredOrderProductType(
   return productType;
 }
 
+/** Acknowledge a signed event that cannot be applied, leaving a durable trace. */
+async function recordUnappliedEvent(
+  ctx: GenericActionCtx<DataModel>,
+  envelope: WebhookEnvelope,
+  reason: string,
+  details: {
+    lemonSqueezySubscriptionId?: string;
+    amountCents?: number;
+    currency?: string;
+  } = {},
+): Promise<void> {
+  const eventKey = `${envelope.eventName}:${envelope.dataId}`;
+  await ctx.runMutation(
+    internal.subscriptions.internalMutation.recordWebhookEventManualReview,
+    {
+      eventName: envelope.eventName,
+      providerResourceId: envelope.dataId,
+      ...(envelope.userId ? { userId: envelope.userId } : {}),
+      ...details,
+      reason,
+      fingerprintKeyAttestation:
+        await createSettlementFingerprintKeyAttestation(),
+      settlementKeyFingerprint: await createSettlementKeyFingerprint(
+        "webhook_event",
+        eventKey,
+      ),
+      identityFingerprint: await createSettlementIdentityFingerprint([
+        "webhook_event",
+        eventKey,
+        envelope.userId ?? "",
+      ]),
+    },
+  );
+}
+
 async function handleSubscriptionStateEvent(
   ctx: GenericActionCtx<DataModel>,
   envelope: WebhookEnvelope,
@@ -737,8 +775,26 @@ async function handleSubscriptionStateEvent(
       providerCreatedAt: state.providerCreatedAt,
       providerUpdatedAt: state.providerUpdatedAt,
       periodEnd: state.periodEnd,
+      ...(state.providerPastDue ? { providerPastDue: true } : {}),
     },
   );
+  if (
+    state.eventName === "subscription_created" &&
+    (result.outcome === "rejected" || result.outcome === "manual_review")
+  ) {
+    // The customer has been charged for a subscription Gitdog cannot apply.
+    await recordUnappliedEvent(
+      ctx,
+      envelope,
+      result.reason ??
+        "An earlier Pro subscription requires manual billing review",
+      { lemonSqueezySubscriptionId: state.subscriptionId },
+    );
+    return;
+  }
+  if (result.outcome === "rejected") {
+    throw new Error(result.reason ?? "Subscription state was rejected");
+  }
   if (result.outcome === "manual_review") {
     throw new Error("Subscription state requires manual billing review");
   }

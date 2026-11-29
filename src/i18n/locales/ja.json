@@ -705,6 +705,10 @@
     "downgrade": "ダウングレード",
     "upgradeToPro": "Proにアップグレード",
     "getStarted": "始める",
+    "checkoutRefused": {
+      "alreadyPro": "すでに有効なProサブスクリプションがあります。キャンセルしたサブスクリプションも期間終了まで有効です。",
+      "pastDue": "Proサブスクリプションの支払いに失敗しています。再度購読せず、Lemon Squeezyで支払い方法を更新してください。"
+    },
     "processing": "処理中...",
     "freeDescription": "1回限りの100k体験トークン、その後は自分のAPIキー",
     "proDescription": "毎月2.4Mトークン込み、追加利用にはプリペイドトークンパックが必要",
