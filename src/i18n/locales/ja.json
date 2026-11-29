@@ -2,14 +2,8 @@
   "common": {
     "loading": "読み込み中...",
     "error": "エラー",
-    "success": "成功",
     "cancel": "キャンセル",
-    "save": "保存",
-    "delete": "削除",
-    "edit": "編集",
     "close": "閉じる",
-    "search": "検索",
-    "filter": "フィルター",
     "back": "戻る",
     "goBack": "戻る",
     "viewAll": "すべて表示",
@@ -17,9 +11,6 @@
     "minutesAgo": "{{count}}分前",
     "hoursAgo": "{{count}}時間前",
     "daysAgo": "{{count}}日前",
-    "project": "プロジェクト",
-    "projects": "プロジェクト",
-    "requests": "リクエスト",
     "loadMore": "さらに{{count}}件を読み込む",
     "you": "あなた",
     "sending": "送信中..."
@@ -174,8 +165,6 @@
       "title": "ワークスペース",
       "description": "AI自動化されたリポジトリ管理",
       "plan": "プラン：",
-      "actionsPerMonth": "月{{count}}アクション",
-      "tokenLimit": "含まれるトークンとプリペイド残高の上限",
       "connectedRepositories": "接続されたリポジトリ",
       "connectRepository": "リポジトリを接続",
       "noRepositories": {
@@ -413,10 +402,6 @@
       "closed": "クローズ",
       "pending": "承認待ち"
     },
-    "repoFilter": {
-      "showingFor": "表示中のチケット：",
-      "clearFilter": "フィルタークリア"
-    },
     "pendingApprovals": "承認待ち",
     "pendingActionsCount": "{{count}}件の待機中アクション",
     "noTickets": {
@@ -447,17 +432,11 @@
       "originalContent": "元のコンテンツ",
       "actions": "アクション",
       "noActions": "このチケットに対するアクションはまだありません",
-      "chatHistory": "チャット履歴",
       "chatHistoryCount_other": "チャット履歴（{{count}}件のメッセージ）",
       "noActionDetails": "このアクションの詳細はありません",
       "proposedChanges": "提案された変更",
       "changesSummary": "変更概要",
-      "originalTitle": "元のタイトル",
-      "suggestedTitle": "提案されたタイトル",
-      "originalBody": "元の本文",
-      "suggestedBody": "提案された本文",
       "reasoning": "分析",
-      "maintainers": "メンテナー",
       "maintainerTagged": "コード変更リクエストにメンテナーがタグされます",
       "proposedComment": "提案されたコメント",
       "applyFormatting": "形式を適用",
@@ -476,7 +455,6 @@
       "rejectFailed": "アクションの拒否に失敗しました",
       "requestChangesFailed": "変更のリクエストに失敗しました",
       "executionCompleted": "正常に実行されました",
-      "generating": "AIが応答を生成中...",
       "analyzingIssue": "AIがイシューを分析し、コードベースを探索しています...",
       "processingStep": "AIは次の作業を実行中です:",
       "stepExploring": "リポジトリ構造の探索",
@@ -523,9 +501,7 @@
     "subtitle": "AIトークン使用量とプリペイド残高を追跡",
     "stats": {
       "totalTokens": "合計トークン",
-      "ofTokens": "{{count}}無料中",
       "estimatedCost": "自動超過課金",
-      "coveredByTokens": "含まれるトークンと購入済みトークンで充当",
       "prepaidOnly": "自動課金はありません。追加利用にはプリペイドトークンパックが必要です。",
       "includedAllowance": "{{included}}を含む",
       "allowanceWithPurchased": "{{included}}を含む + 体験・プリペイド残り{{remaining}}",
@@ -548,16 +524,9 @@
     "noFeaturesEnabled": "有効な機能なし",
     "featureLabels": {
       "issueAssistant": "Issueアシスタント",
-      "autoFormat": "自動フォーマット",
-      "autoAnswer": "自動回答",
-      "tagMaintainers": "メンテナーをタグ",
-      "discussionAssistant": "ディスカッションアシスタント",
-      "autoFormatDiscussion": "自動フォーマット",
-      "autoAnswerDiscussion": "自動回答"
+      "discussionAssistant": "ディスカッションアシスタント"
     },
     "upgrade": {
-      "title": "Proにアップグレード",
-      "description": "月額$9.99のProサブスクリプションで2.4Mトークン含むと優先処理を獲得",
       "button": "プランを見る",
       "inlineTitle": "体験トークンでは足りませんか？",
       "inlineDescription": "Proには毎月2.4Mトークンが含まれます。追加利用にはプリペイドトークンパックが必要です。"
@@ -599,17 +568,9 @@
       "title": "サブスクリプション",
       "currentPlan": "現在のプラン",
       "active": "アクティブ",
-      "thisMonth": "今月",
       "currentBillingPeriod": "現在の請求期間",
-      "actions": "{{count}}アクション",
-      "of": "/ {{count}}",
       "billingPeriod": "請求期間",
-      "to": "〜 {{date}}",
-      "upgrade": {
-        "title": "プランをアップグレード",
-        "description": "Proでは毎月2.4Mトークンとチームコラボレーションを利用できます。追加利用にはプリペイドトークンパックが必要です。",
-        "button": "プランを見る"
-      }
+      "to": "〜 {{date}}"
     },
     "repositories": {
       "title": "接続されたリポジトリ",
@@ -623,8 +584,6 @@
       "replace": "キーを置き換え",
       "remove": "削除",
       "checkAgain": "再確認",
-      "savedKey": "末尾 {{last4}} のキー",
-      "lastChecked": "最終確認 {{date}}",
       "status": {
         "active": "有効",
         "invalid": "拒否",
@@ -686,16 +645,11 @@
   },
   "footer": {
     "copyright": "© {{year}} Gitdog. AI GitHubアシスタント。",
-    "product": "製品",
     "pricing": "料金",
-    "company": "会社",
     "about": "概要",
     "contact": "お問い合わせ",
-    "legal": "法的情報",
     "termsOfService": "利用規約",
-    "privacyPolicy": "プライバシーポリシー",
-    "support": "サポート",
-    "slack": "Slackに参加"
+    "privacyPolicy": "プライバシーポリシー"
   },
   "contact": {
     "title": "お問い合わせ - Gitdog",
@@ -736,57 +690,8 @@
       "action": "プロフィールで修正"
     }
   },
-  "billing": {
-    "title": "請求 - Gitdog",
-    "description": "サブスクリプションと請求の管理",
-    "heading": "プラン＆請求",
-    "subtitle": "1回限りの体験トークンでGitdogを試し、その後は自分のAPIキー、トークンパックの購入、またはProへのアップグレードをご利用ください。",
-    "month": "月",
-    "currentPlan": "現在のプラン",
-    "recommended": "おすすめ",
-    "downgrade": "ダウングレード",
-    "upgradeToPro": "Proにアップグレード",
-    "freeDescription": "1回限りの100k体験トークン、その後は自分のAPIキー",
-    "proDescription": "毎月2.4Mトークン込み、必要に応じてプリペイドトークンパックを購入可能",
-    "currentUsage": "現在の使用量",
-    "usage": {
-      "plan": "プラン",
-      "tokensThisMonth": "現在の請求期間のトークン",
-      "actionsThisMonth": "現在の請求期間のアクション",
-      "estimatedCost": "自動超過課金"
-    },
-    "tokenPricing": "トークン価格",
-    "model": "AIモデル",
-    "inputTokens": "入力トークン",
-    "outputTokens": "出力トークン",
-    "freeTokens": "体験トークン",
-    "platformFee": "プリペイドトークンパック",
-    "proDiscount": "自動超過課金はありません。必要なときにプリペイドトークンパックを購入してください",
-    "needHelp": "請求についてご質問がありますか？",
-    "contactUs": "お問い合わせ"
-  },
   "upgrade": {
-    "title": "プランをアップグレード",
-    "message": "Proで毎月2.4Mトークンと優先処理を利用",
-    "limitReached": {
-      "title": "体験トークンを使い切りました",
-      "message": "利用可能なトークンを使い切りました。続けるには、プロフィールで自分のAPIキーを追加するか、トークンパックを購入するか、Proにアップグレードしてください。"
-    },
-    "approachingLimit": {
-      "title": "制限に近づいています",
-      "message": "トークン上限に近づいています。中断を避けるには、トークンパックを購入するかアップグレードしてください。"
-    },
-    "featureLocked": {
-      "title": "Pro専用機能",
-      "message": "この機能はProプランでのみ利用可能です。高度な自動化を利用するにはアップグレードしてください。"
-    },
-    "recommended": "おすすめ",
-    "prepaidTokenPack": "プリペイドトークンパック",
-    "prepaidTokenPackDescription": "一度購入すると有効期限はありません。利用可能なトークン残高を使い切ると自動化は停止します。",
-    "maybeLater": "後で",
-    "viewPlans": "プランを見る",
-    "currentlyOnFree": "現在Freeプランをご利用中（1回限りの体験トークン、または自分のAPIキー）",
-    "highPerformanceNote": "最高品質の結果を提供するために高性能AIモデルを使用しています。"
+    "viewPlans": "プランを見る"
   },
   "pricing": {
     "title": "料金 - Gitdog",
@@ -814,10 +719,7 @@
     "features": {
       "freeTokens": "サインイン時に100k体験トークンを1回付与",
       "includedTokens": "毎月2.4Mトークン込み",
-      "basicSupport": "コミュニティサポート",
-      "prioritySupport": "優先サポート",
       "issueAssistant": "Issueアシスタント",
-      "discussionAssistant": "Discussionアシスタント",
       "noAutomaticOverage": "自動超過課金なし",
       "allFeatures": "すべての機能を含む",
       "prepaidTokens": "追加利用向けプリペイドトークンパック",
@@ -832,12 +734,6 @@
       "bestValue": "最もお得",
       "purchase": "購入"
     },
-    "tokenPricing": "トークン価格",
-    "tokenPricingDescription": "Freeは1回限りの100k体験トークンから始まり、Proには毎月2.4Mトークンが含まれます。どちらも利用可能な上限で停止し、プリペイドトークンパックで追加できます。GitdogはClaude Opus 5.5で動作し、OpusのトークンはフォールバックのGPT-6.2 Solの2倍のコストがかかるため、1トークンをGitdogトークン2つとして数えます。自分のAPIキーで実行される処理はGitdogのトークンを使いません。",
-    "freeTokensLabel": "体験トークン（1回限り）",
-    "platformFeeLabel": "プリペイドトークンパック",
-    "billingLabel": "課金",
-    "prepaidTokensLabel": "プリペイドトークンパック",
     "needHelp": "ご質問がありますか？",
     "contactUs": "お問い合わせ"
   },
@@ -860,7 +756,6 @@
     "proRequired": "Pro登録が必要です",
     "proRequiredDescription": "メンバーの招待はProプランの機能です。チームコラボレーションを有効にするにはアップグレードしてください。",
     "viewPricing": "料金プランを見る",
-    "roleUpdated": "役割を更新しました",
     "memberRemoved": "メンバーを削除しました",
     "leftRepository": "リポジトリから退出しました",
     "invitationCancelled": "招待をキャンセルしました",
@@ -877,7 +772,6 @@
       "viewer": "閲覧者"
     },
     "roleDescriptions": {
-      "editor": "閲覧のみ",
       "viewer": "閲覧のみ"
     },
     "inviteModal": {
@@ -972,7 +866,6 @@
       "tokensSoldThisMonth": "今月販売トークン",
       "totalTokensSold": "累計販売トークン",
       "totalTransactions": "取引",
-      "total": "合計:",
       "months": {
         "jan": "1月",
         "feb": "2月",
@@ -1013,10 +906,8 @@
       },
       "actions": {
         "addTokens": "トークン追加",
-        "refundTokens": "トークン返金",
         "cancelSubscription": "サブスクリプション解約",
         "reactivateSubscription": "サブスクリプション再有効化",
-        "refund": "返金",
         "add": "トークン追加",
         "cancel": "キャンセル",
         "reactivate": "再有効化"

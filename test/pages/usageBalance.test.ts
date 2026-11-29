@@ -45,10 +45,6 @@ describe("usage token availability", () => {
         locale.home.landing.ctaBottomSubtitle,
         locale.usage.approachingFreeLimit,
         locale.usage.freeLimitReached,
-        locale.billing.subtitle,
-        locale.billing.freeDescription,
-        locale.upgrade.limitReached.message,
-        locale.upgrade.currentlyOnFree,
       ].join(" ");
 
       expect(locale.usage.approachingFreeLimit).toContain("{{limit}}");

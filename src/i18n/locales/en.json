@@ -2,14 +2,8 @@
   "common": {
     "loading": "Loading...",
     "error": "Error",
-    "success": "Success",
     "cancel": "Cancel",
-    "save": "Save",
-    "delete": "Delete",
-    "edit": "Edit",
     "close": "Close",
-    "search": "Search",
-    "filter": "Filter",
     "back": "Back",
     "goBack": "Go back",
     "viewAll": "View all",
@@ -17,9 +11,6 @@
     "minutesAgo": "{{count}}m ago",
     "hoursAgo": "{{count}}h ago",
     "daysAgo": "{{count}}d ago",
-    "project": "project",
-    "projects": "projects",
-    "requests": "requests",
     "loadMore": "Load {{count}} more",
     "you": "You",
     "sending": "Sending..."
@@ -174,8 +165,6 @@
       "title": "Workspace",
       "description": "Manage your AI-automated repositories",
       "plan": "Plan:",
-      "actionsPerMonth": "{{count}} actions/month",
-      "tokenLimit": "Included and prepaid token limit",
       "connectedRepositories": "Connected repositories",
       "connectRepository": "Connect repository",
       "noRepositories": {
@@ -413,10 +402,6 @@
       "closed": "Closed",
       "pending": "Pending Approval"
     },
-    "repoFilter": {
-      "showingFor": "Showing tickets for:",
-      "clearFilter": "Clear Filter"
-    },
     "pendingApprovals": "Pending Approvals",
     "pendingActionsCount": "{{count}} pending actions",
     "noTickets": {
@@ -447,18 +432,12 @@
       "originalContent": "Original Content",
       "actions": "Actions",
       "noActions": "No actions have been taken on this ticket yet",
-      "chatHistory": "Chat History",
       "chatHistoryCount_one": "Chat History ({{count}} message)",
       "chatHistoryCount_other": "Chat History ({{count}} messages)",
       "noActionDetails": "No details available for this action",
       "proposedChanges": "Proposed Changes",
       "changesSummary": "Changes Summary",
-      "originalTitle": "Original Title",
-      "suggestedTitle": "Suggested Title",
-      "originalBody": "Original Body",
-      "suggestedBody": "Suggested Body",
       "reasoning": "Reasoning",
-      "maintainers": "Maintainers",
       "maintainerTagged": "Maintainers will be tagged for this code change request",
       "proposedComment": "Proposed Comment",
       "applyFormatting": "Apply Formatting",
@@ -477,7 +456,6 @@
       "rejectFailed": "Failed to reject action",
       "requestChangesFailed": "Failed to request changes",
       "executionCompleted": "Successfully executed",
-      "generating": "AI is generating response...",
       "analyzingIssue": "AI is analyzing the issue and exploring the codebase...",
       "processingStep": "This may take a moment as the AI:",
       "stepExploring": "Explores the repository structure",
@@ -525,9 +503,7 @@
     "subtitle": "Track your AI token usage and prepaid balance",
     "stats": {
       "totalTokens": "Total tokens",
-      "ofTokens": "of {{count}} free",
       "estimatedCost": "Automatic overage charges",
-      "coveredByTokens": "Covered by included and purchased tokens",
       "prepaidOnly": "No automatic charges. Additional usage requires prepaid token packs.",
       "includedAllowance": "{{included}} included",
       "allowanceWithPurchased": "{{included}} included + {{remaining}} trial and prepaid remaining",
@@ -550,16 +526,9 @@
     "noFeaturesEnabled": "No features enabled",
     "featureLabels": {
       "issueAssistant": "Issue Assistant",
-      "autoFormat": "Auto Format",
-      "autoAnswer": "Auto Answer",
-      "tagMaintainers": "Tag Maintainers",
-      "discussionAssistant": "Discussion Assistant",
-      "autoFormatDiscussion": "Auto Format",
-      "autoAnswerDiscussion": "Auto Answer"
+      "discussionAssistant": "Discussion Assistant"
     },
     "upgrade": {
-      "title": "Upgrade to Pro",
-      "description": "Get 2.4M tokens included and priority processing with Pro subscription at $9.99/month",
       "button": "View plans",
       "inlineTitle": "Need more than your trial?",
       "inlineDescription": "Pro includes 2.4M tokens each month. Additional usage still requires prepaid token packs."
@@ -602,17 +571,9 @@
       "title": "Subscription",
       "currentPlan": "Current plan",
       "active": "active",
-      "thisMonth": "This month",
       "currentBillingPeriod": "Current billing period",
-      "actions": "{{count}} actions",
-      "of": "of {{count}}",
       "billingPeriod": "Billing period",
-      "to": "To {{date}}",
-      "upgrade": {
-        "title": "Upgrade your plan",
-        "description": "Get 2.4M included tokens each month and team collaboration with Pro. Additional usage requires prepaid token packs.",
-        "button": "View plans"
-      }
+      "to": "To {{date}}"
     },
     "repositories": {
       "title": "Connected repositories",
@@ -626,8 +587,6 @@
       "replace": "Replace key",
       "remove": "Remove",
       "checkAgain": "Check again",
-      "savedKey": "Key ending in {{last4}}",
-      "lastChecked": "Last checked {{date}}",
       "status": {
         "active": "Active",
         "invalid": "Rejected",
@@ -689,16 +648,11 @@
   },
   "footer": {
     "copyright": "© {{year}} Gitdog. AI GitHub Assistant.",
-    "product": "Product",
     "pricing": "Pricing",
-    "company": "Company",
     "about": "About",
     "contact": "Contact",
-    "legal": "Legal",
     "termsOfService": "Terms of Service",
-    "privacyPolicy": "Privacy Policy",
-    "support": "Support",
-    "slack": "Join Slack"
+    "privacyPolicy": "Privacy Policy"
   },
   "contact": {
     "title": "Contact - Gitdog",
@@ -739,57 +693,8 @@
       "action": "Fix in profile"
     }
   },
-  "billing": {
-    "title": "Billing - Gitdog",
-    "description": "Manage your subscription and billing",
-    "heading": "Plans & Billing",
-    "subtitle": "Try Gitdog with one-time trial tokens, then use your own API key, buy token packs or upgrade to Pro.",
-    "month": "month",
-    "currentPlan": "Current Plan",
-    "recommended": "Recommended",
-    "downgrade": "Downgrade",
-    "upgradeToPro": "Upgrade to Pro",
-    "freeDescription": "100k one-time trial tokens, then your own API key",
-    "proDescription": "2.4M tokens included each month, with prepaid token packs available when needed",
-    "currentUsage": "Current Usage",
-    "usage": {
-      "plan": "Plan",
-      "tokensThisMonth": "Tokens this billing period",
-      "actionsThisMonth": "Actions this billing period",
-      "estimatedCost": "Automatic overage charges"
-    },
-    "tokenPricing": "Token Pricing",
-    "model": "AI Model",
-    "inputTokens": "Input tokens",
-    "outputTokens": "Output tokens",
-    "freeTokens": "Trial tokens",
-    "platformFee": "Prepaid token packs",
-    "proDiscount": "No automatic overage charges; buy prepaid token packs when you need more",
-    "needHelp": "Have questions about billing?",
-    "contactUs": "Contact us"
-  },
   "upgrade": {
-    "title": "Upgrade Your Plan",
-    "message": "Get 2.4M included tokens each month and priority processing with Pro",
-    "limitReached": {
-      "title": "Trial tokens used up",
-      "message": "You've used your available tokens. Add your own API key in your profile, buy a token pack or upgrade to Pro to continue."
-    },
-    "approachingLimit": {
-      "title": "Approaching Limit",
-      "message": "You're approaching your token limit. Buy a token pack or upgrade to avoid interruptions."
-    },
-    "featureLocked": {
-      "title": "Pro Feature",
-      "message": "This feature is only available on Pro plan. Upgrade to unlock advanced automation."
-    },
-    "recommended": "Recommended",
-    "prepaidTokenPack": "Prepaid token packs",
-    "prepaidTokenPackDescription": "One-time purchases that never expire. Usage stops when your available token balance is exhausted.",
-    "maybeLater": "Maybe later",
-    "viewPlans": "View Plans",
-    "currentlyOnFree": "You're currently on the Free plan (one-time trial tokens, or your own API key)",
-    "highPerformanceNote": "We use high-performance AI models to ensure the best quality results."
+    "viewPlans": "View Plans"
   },
   "pricing": {
     "title": "Pricing - Gitdog",
@@ -817,10 +722,7 @@
     "features": {
       "freeTokens": "100k trial tokens once, on sign-in",
       "includedTokens": "2.4M tokens included each month",
-      "basicSupport": "Community support",
-      "prioritySupport": "Priority support",
       "issueAssistant": "Issue Assistant",
-      "discussionAssistant": "Discussion Assistant",
       "noAutomaticOverage": "No automatic overage charges",
       "allFeatures": "All features included",
       "prepaidTokens": "Prepaid token packs for additional usage",
@@ -835,12 +737,6 @@
       "bestValue": "Best Value",
       "purchase": "Purchase"
     },
-    "tokenPricing": "Token Pricing",
-    "tokenPricingDescription": "Free starts with 100k one-time trial tokens and Pro includes 2.4M each month. Both stop at the available limit, which prepaid token packs can extend. Gitdog runs on Claude Opus 5.5, and each Opus token counts as 2 Gitdog tokens because it costs twice as much as the GPT-6.2 Sol fallback. Work that runs on your own API key never uses Gitdog tokens.",
-    "freeTokensLabel": "Trial tokens (one-time)",
-    "platformFeeLabel": "Prepaid token packs",
-    "billingLabel": "Billing",
-    "prepaidTokensLabel": "Prepaid token packs",
     "needHelp": "Have questions?",
     "contactUs": "Contact us"
   },
@@ -863,7 +759,6 @@
     "proRequired": "Pro Subscription Required",
     "proRequiredDescription": "Team collaboration is available for Pro subscribers. Upgrade your plan to invite team members and manage repositories together.",
     "viewPricing": "View Pricing",
-    "roleUpdated": "Role updated",
     "memberRemoved": "Member removed",
     "leftRepository": "You have left the repository",
     "invitationCancelled": "Invitation cancelled",
@@ -880,7 +775,6 @@
       "viewer": "Viewer"
     },
     "roleDescriptions": {
-      "editor": "Can view only",
       "viewer": "Can view only"
     },
     "inviteModal": {
@@ -975,7 +869,6 @@
       "tokensSoldThisMonth": "tokens sold this month",
       "totalTokensSold": "total tokens sold",
       "totalTransactions": "transactions",
-      "total": "Total:",
       "months": {
         "jan": "Jan",
         "feb": "Feb",
@@ -1016,10 +909,8 @@
       },
       "actions": {
         "addTokens": "Add Tokens",
-        "refundTokens": "Refund Tokens",
         "cancelSubscription": "Cancel Subscription",
         "reactivateSubscription": "Reactivate Subscription",
-        "refund": "Refund",
         "add": "Add Tokens",
         "cancel": "Cancel",
         "reactivate": "Reactivate"
