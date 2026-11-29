@@ -17,7 +17,7 @@ import { hasCurrentLegalAttestation } from "../users/legal";
 import { checkAccountTokenAllowance } from "../subscriptions/internalQuery";
 import { isUsableProviderKey } from "../providerApiKeys/usability";
 import { settleThenGrantTrialCredit } from "../subscriptions/credit";
-import type { ReviewQuotaRefusal } from "./errors";
+import { REVIEW_QUOTA_FAILURES, type ReviewQuotaRefusal } from "./errors";
 import {
   MAX_OPEN_REQUESTS,
   findingBody,
@@ -67,14 +67,6 @@ const ENDED_BATCH = {
   reviewQuotaHold: undefined,
 };
 const MAX_QUOTA_HOLDS = 50;
-// User-facing failure for each quota refusal, shared with generation.
-export const REVIEW_QUOTA_FAILURES: Record<ReviewQuotaRefusal, string> = {
-  insufficient:
-    "Not enough tokens remain for this pull request review. No review was published.",
-  unverified:
-    "The token balance could not be verified for this pull request review. No review was published.",
-  busy: "Too many batched reviews are in progress for this account. No review was published.",
-};
 
 // Title and description edits do not change what a review of a commit covers.
 function sameCommit(

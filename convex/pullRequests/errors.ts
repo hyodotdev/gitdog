@@ -4,6 +4,7 @@ import { UserApiKeyError } from "../_ai/providerResolution";
 import { AiLegalAttestationRequiredError } from "../_ai/legalAttestation";
 import { ChatBillingError } from "../_ai/chatBilling";
 import { QUOTA_FAILURE_KINDS, type ReviewFailureKind } from "./commands";
+import { PullRequestSizeLimitError } from "./github";
 
 type ReviewRequest = {
   operation: string;
@@ -102,6 +103,15 @@ export class ReviewQuotaError extends Error {
     this.name = "ReviewQuotaError";
   }
 }
+
+// User-facing failure for each quota refusal, shared with generation.
+export const REVIEW_QUOTA_FAILURES: Record<ReviewQuotaRefusal, string> = {
+  insufficient:
+    "Not enough tokens remain for this pull request review. No review was published.",
+  unverified:
+    "The token balance could not be verified for this pull request review. No review was published.",
+  busy: "Too many batched reviews are in progress for this account. No review was published.",
+};
 
 export class ReviewContextLimitError extends Error {
   constructor() {
@@ -384,6 +394,69 @@ function reviewFailureReason(error: unknown): string {
 
 export function reviewGenerationError(error: unknown, stage: string): string {
   return `${stage}: ${reviewFailureReason(reviewFailureCause(error))} No review was published.`;
+}
+
+function billingFailureMessage(reason: ChatBillingError["reason"]): string {
+  switch (reason) {
+    case "limit_reached":
+      return "Token limit reached before review could complete. No review was published.";
+    case "provider_attempt_in_progress":
+      return "Other AI work for this account did not finish in time. No review was published.";
+    default:
+      return "Review billing could not proceed safely; inspect pending provider usage before retrying.";
+  }
+}
+
+function generationFailureMessage(error: unknown, stage: string): string {
+  const cause = reviewFailureCause(error);
+  switch (true) {
+    case cause instanceof ReviewQuotaError:
+      return REVIEW_QUOTA_FAILURES[cause.reason];
+    case cause instanceof ChatBillingError:
+      return billingFailureMessage(cause.reason);
+    case cause instanceof PullRequestSizeLimitError ||
+      cause instanceof UserApiKeyError:
+      return cause.message;
+    default:
+      return reviewGenerationError(error, stage);
+  }
+}
+
+function generationFailureKind(error: unknown): ReviewFailureKind | undefined {
+  const cause = reviewFailureCause(error);
+  // A size limit asks for a smaller pull request, except the one for a pull
+  // request without any changed file.
+  if (cause instanceof PullRequestSizeLimitError)
+    return /split this PR/.test(cause.message) ? "too_large" : "unreadable";
+  return reviewFailureKind(error);
+}
+
+/**
+ * What a failed generation stores: the owner's message, what its status
+ * comment can say, and details safe to record. Provider bodies, source
+ * snippets and credentials never reach any of them.
+ */
+export function generationFailure(error: unknown, stage: string) {
+  const cause = reviewFailureCause(error);
+  const billingReason =
+    cause instanceof ChatBillingError
+      ? cause.reason === "limit_reached"
+        ? "The account token limit cannot cover this review."
+        : `Usage accounting stopped the model request (${cause.reason}).`
+      : undefined;
+  return {
+    error: generationFailureMessage(error, stage),
+    reviewFailureKind: generationFailureKind(error),
+    reviewFailureDetails: reviewFailureDetails(
+      error,
+      stage,
+      billingReason ??
+        (cause instanceof PullRequestSizeLimitError ||
+        cause instanceof ReviewQuotaError
+          ? cause.message
+          : undefined),
+    ),
+  };
 }
 
 function reviewRequestReason(cause: unknown): string {

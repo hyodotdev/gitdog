@@ -8,7 +8,7 @@ import {
   type VerifiedRepositoryAccess,
 } from "../github/repositoryIdentity";
 import { requireCurrentAiLegalAttestation } from "../_ai/legalAttestation";
-import { createMeteredProvider, ChatBillingError } from "../_ai/chatBilling";
+import { createMeteredProvider } from "../_ai/chatBilling";
 import {
   declineFallback,
   resolveGenerationProvider,
@@ -27,7 +27,6 @@ import {
   isBotPullRequestAuthor,
   minimumReviewBatches,
   PullRequestDiffBudgetError,
-  PullRequestSizeLimitError,
   REVIEW_DIFF_BUDGET,
   root,
   readReviewJson,
@@ -39,8 +38,8 @@ import {
 } from "./github";
 import { reviewWithContext, type ReviewTraceEvent } from "./workflow";
 import { summarizeReviewTrace } from "./records";
-import { REVIEW_QUOTA_FAILURES } from "./internalMutation";
 import {
+  generationFailure,
   isReviewGroupModelFailure,
   isLifecycleChange,
   type LifecycleChange,
@@ -48,10 +47,7 @@ import {
   isReviewRefusal,
   reviewRefusalCategory,
   ReviewQuotaError,
-  reviewGenerationError,
-  reviewFailureCause,
   reviewFailureDetails,
-  reviewFailureKind,
   runReviewRequest,
   UNINSPECTED_REVIEW,
 } from "./errors";
@@ -938,51 +934,13 @@ export const generate = internalAction({
       // Do not persist provider bodies, source snippets or credentials in errors.
       if (batched)
         stage = `${stage} (review batch ${page}${group ? `, part ${group + 1}` : ""})`;
-      const cause = reviewFailureCause(error);
-      const billingReason =
-        cause instanceof ChatBillingError
-          ? cause.reason === "limit_reached"
-            ? "The account token limit cannot cover this review."
-            : `Usage accounting stopped the model request (${cause.reason}).`
-          : undefined;
-      // A size limit asks for a smaller pull request, except the one for a
-      // pull request without any changed file.
-      const tooLarge =
-        cause instanceof PullRequestSizeLimitError &&
-        /split this PR/.test(cause.message);
       await ctx.runMutation(internal.pullRequests.internalMutation.finish, {
         actionId: args.actionId,
         stage: "generation",
         cancelled: isLifecycleChange(error),
         page: args.page,
         group: args.group,
-        error:
-          cause instanceof ReviewQuotaError
-            ? REVIEW_QUOTA_FAILURES[cause.reason]
-            : cause instanceof ChatBillingError
-              ? cause.reason === "limit_reached"
-                ? "Token limit reached before review could complete. No review was published."
-                : cause.reason === "provider_attempt_in_progress"
-                  ? "Other AI work for this account did not finish in time. No review was published."
-                  : "Review billing could not proceed safely; inspect pending provider usage before retrying."
-              : cause instanceof PullRequestSizeLimitError ||
-                  cause instanceof UserApiKeyError
-                ? cause.message
-                : reviewGenerationError(error, stage),
-        reviewFailureKind: tooLarge
-          ? "too_large"
-          : cause instanceof PullRequestSizeLimitError
-            ? "unreadable"
-            : reviewFailureKind(error),
-        reviewFailureDetails: reviewFailureDetails(
-          error,
-          stage,
-          billingReason ??
-            (cause instanceof PullRequestSizeLimitError ||
-            cause instanceof ReviewQuotaError
-              ? cause.message
-              : undefined),
-        ),
+        ...generationFailure(error, stage),
       });
     }
   },
