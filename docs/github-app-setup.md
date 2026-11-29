@@ -84,14 +84,14 @@ The `Push` event keeps the index current after default-branch commits.
 
 With the issue or discussion assistant on, new issues and discussions, and
 comments that mention the app, start assistant work. Content written by a bot
-is skipped. An edit is answered again after a
-90-second wait, so a burst of edits is answered once, for the latest content.
-A GitHub user who opens more than 10 issues, discussions or follow-up
-mentions an hour, or 40 a day, on one repository (counted together, with the
-same limits as pull request commands) is paused there and accepted again
-within 24 hours. Edits are not counted, and the repository owner and authors
-GitHub reports as the owner, an organization member or a collaborator are not
-limited. When the connected account runs out of tokens, Gitdog posts at most
+is skipped. An edit is answered again after a 90-second wait, so a burst of
+edits is answered once, for the latest content. A GitHub user who starts more
+than 10 answers an hour, or 40 a day, on one repository (new issues,
+discussions, edits and follow-up mentions counted together, with the same
+limits as pull request commands) is paused there and accepted again within 24
+hours. An edit that only replaces an answer that has not started yet is not
+counted again. The repository owner and authors GitHub reports as the owner,
+an organization member or a collaborator are not limited. When the connected account runs out of tokens, Gitdog posts at most
 one notice a day per repository saying so.
 
 PR reviews are opt-in per repository. Enable **Pull request reviews** and retain

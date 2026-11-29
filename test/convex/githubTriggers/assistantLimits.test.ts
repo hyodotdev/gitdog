@@ -187,15 +187,16 @@ describe("assistant work limits for GitHub users", () => {
     expect(runs[0].scheduledTime).toBeGreaterThanOrEqual(
       Date.now() + EDIT_REPROCESS_DELAY_MS - 1_000,
     );
-    // Only the new issue counts; edits are not limited.
+    // The new issue and the first edit count; the second edit only replaces
+    // the run the first one scheduled.
     const triggers = await t.run(async (ctx) =>
       ctx.db.query("assistantTriggers").collect(),
     );
-    expect(triggers).toHaveLength(1);
+    expect(triggers).toHaveLength(2);
     await cancelScheduledFunctions(t);
   });
 
-  it("answers an edit after the author used up the hourly limit", async () => {
+  it("does not answer an edit once the author used up the hourly limit", async () => {
     const t = convexTest(schema, modules);
     await insertRepository(t);
     for (let number = 1; number <= 10; number += 1) {
@@ -213,9 +214,8 @@ describe("assistant work limits for GitHub users", () => {
       githubStateUpdatedAt: 5_000,
     });
 
-    const runs = await pendingRuns(t);
-    expect(runs).toHaveLength(1);
-    expect(runs[0].args[0]).toMatchObject({ issueTitle: "Retitled" });
+    // Editing would otherwise start an uncounted answer after every pause.
+    expect(await pendingRuns(t)).toHaveLength(0);
     await cancelScheduledFunctions(t);
   });
 

@@ -785,28 +785,22 @@ async function getPendingInitialRun(
 
 /**
  * Whether new ticket content may start assistant work for the GitHub user
- * who wrote it. Only a new issue or discussion counts against the user's
- * limit: an edit waits and replaces the pending run instead, and an opening
- * event that replaces a run that has not started yet is not counted again.
+ * who wrote it. Content that replaces a run that has not started yet, such as
+ * a burst of edits, is not counted again; anything else counts.
  */
 async function acceptContentTrigger(
   ctx: MutationCtx,
   args: {
     repository: Doc<"repositories">;
     ticket?: Doc<"tickets">;
-    action: string;
     githubUserId?: number;
     authorAssociation?: string;
     source: "issue" | "discussion";
   },
 ): Promise<boolean> {
   if (args.githubUserId === undefined) return true;
-  if (
-    args.ticket &&
-    (args.action === "edited" || (await getPendingInitialRun(ctx, args.ticket)))
-  ) {
+  if (args.ticket && (await getPendingInitialRun(ctx, args.ticket)))
     return true;
-  }
   return await claimAssistantTrigger(ctx, {
     repository: args.repository,
     githubUserId: args.githubUserId,
@@ -994,7 +988,6 @@ export const createFromGithubIssue = internalMutation({
         (await acceptContentTrigger(ctx, {
           repository,
           ticket: existing,
-          action: args.action,
           githubUserId: args.githubUserId,
           authorAssociation: args.authorAssociation,
           source: "issue",
@@ -1113,7 +1106,6 @@ export const createFromGithubIssue = internalMutation({
     const initialStatus = desiredStatus ?? "open";
     const triggerAccepted = await acceptContentTrigger(ctx, {
       repository,
-      action: args.action,
       githubUserId: args.githubUserId,
       authorAssociation: args.authorAssociation,
       source: "issue",
@@ -2085,7 +2077,6 @@ export const createFromGithubDiscussion = internalMutation({
         (await acceptContentTrigger(ctx, {
           repository,
           ticket: existing,
-          action: args.action,
           githubUserId: args.githubUserId,
           authorAssociation: args.authorAssociation,
           source: "discussion",
@@ -2206,7 +2197,6 @@ export const createFromGithubDiscussion = internalMutation({
     const initialStatus = desiredStatus ?? "open";
     const triggerAccepted = await acceptContentTrigger(ctx, {
       repository,
-      action: args.action,
       githubUserId: args.githubUserId,
       authorAssociation: args.authorAssociation,
       source: "discussion",
