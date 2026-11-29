@@ -10,6 +10,8 @@ const modules = {
     import("../../../convex/_generated/api"),
   "../../../convex/repoIndexing/query.ts": () =>
     import("../../../convex/repoIndexing/query"),
+  "../../../convex/repoIndexing/fileContent.ts": () =>
+    import("../../../convex/repoIndexing/fileContent"),
   "../../../convex/repoIndexing/internalAction.ts": () =>
     import("../../../convex/repoIndexing/internalAction"),
   "../../../convex/repoIndexing/internalQuery.ts": () =>
@@ -184,11 +186,26 @@ describe("repository query bounds", () => {
     const authenticated = await asUser(t, fixture.userId);
 
     await expect(
-      authenticated.query(api.repoIndexing.query.getFileContent, {
+      authenticated.action(api.repoIndexing.fileContent.getFileContent, {
         repositoryId: fixture.repositoryId,
         filePath: "src/private.ts",
       }),
-    ).resolves.toMatchObject({ filePath: "src/private.ts" });
+    ).resolves.toEqual({
+      filePath: "src/private.ts",
+      sha256: "private-sha",
+      language: "TypeScript",
+      size: 14,
+      isText: true,
+      content: "private source",
+      truncated: false,
+    });
+    const stranger = await t.run((ctx) => ctx.db.insert("users", {}));
+    await expect(
+      (await asUser(t, stranger)).action(
+        api.repoIndexing.fileContent.getFileContent,
+        { repositoryId: fixture.repositoryId, filePath: "src/private.ts" },
+      ),
+    ).resolves.toBeNull();
 
     await t.run(async (ctx) => {
       await ctx.db.patch(fixture.installationId, {
@@ -198,7 +215,7 @@ describe("repository query bounds", () => {
       });
     });
     await expect(
-      authenticated.query(api.repoIndexing.query.getFileContent, {
+      authenticated.action(api.repoIndexing.fileContent.getFileContent, {
         repositoryId: fixture.repositoryId,
         filePath: "src/private.ts",
       }),
@@ -220,7 +237,7 @@ describe("repository query bounds", () => {
       });
     });
     await expect(
-      authenticated.query(api.repoIndexing.query.getFileContent, {
+      authenticated.action(api.repoIndexing.fileContent.getFileContent, {
         repositoryId: fixture.repositoryId,
         filePath: "src/private.ts",
       }),

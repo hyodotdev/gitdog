@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { api, internal } from "../../../convex/_generated/api";
 import schema from "../../../convex/schema";
 import { hashApiKey } from "../../../convex/apiKeys/security";
+import { FILE_CONTENT_MAX_BYTES } from "../../../convex/repoIndexing/fileContent";
 import { asUser } from "../../helpers/auth";
 
 const modules = {
@@ -21,6 +22,8 @@ const modules = {
   "../../../convex/http.ts": () => import("../../../convex/http"),
   "../../../convex/repositories/mutation.ts": () =>
     import("../../../convex/repositories/mutation"),
+  "../../../convex/repoIndexing/fileContent.ts": () =>
+    import("../../../convex/repoIndexing/fileContent"),
 };
 const settings = {
   issueAssistantEnabled: true,
@@ -582,6 +585,70 @@ describe("project API key lifecycle and isolation", () => {
     const revoked = await request();
     expect(revoked.status).toBe(401);
     expect((await revoked.json()).error.code).toBe("UNAUTHORIZED");
+  });
+
+  it("returns cached file content by value and re-checks the key on every read", async () => {
+    const f = await fixture();
+    await f.t.run(async (ctx) => {
+      const now = Date.now();
+      for (const [filePath, content] of [
+        ["src/small.ts", "export const a = 1;"],
+        ["src/large.ts", "x".repeat(FILE_CONTENT_MAX_BYTES + 10)],
+      ]) {
+        const storageId = await ctx.storage.store(new Blob([content]));
+        await ctx.db.insert("repoFileBlobs", {
+          sha256: filePath,
+          storageId,
+          size: content.length,
+          createdAt: now,
+          lastAccessedAt: now,
+          accessCount: 1,
+        });
+        await ctx.db.insert("repoFileMap", {
+          repositoryId: f.ids.repositoryId,
+          filePath,
+          sha256: filePath,
+          size: content.length,
+          isText: true,
+          indexVersion: 1,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    });
+    const key = await f.create();
+    const read = (filePath: string, kind = "action") =>
+      f.t.fetch("/v1/cli", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Gitdog-Api-Key": key.key,
+        },
+        body: JSON.stringify({
+          kind,
+          path: "repoIndexing/fileContent:getFileContent",
+          args: { repositoryId: f.ids.repositoryId, filePath },
+        }),
+      });
+
+    const small = await read("src/small.ts");
+    expect(small.status).toBe(200);
+    const { value } = await small.json();
+    expect(value).toMatchObject({
+      filePath: "src/small.ts",
+      content: "export const a = 1;",
+      truncated: false,
+    });
+    expect(value).not.toHaveProperty("url");
+    expect(value).not.toHaveProperty("storageId");
+
+    const large = (await (await read("src/large.ts")).json()).value;
+    expect(large.content).toHaveLength(FILE_CONTENT_MAX_BYTES);
+    expect(large.truncated).toBe(true);
+    expect((await read("src/small.ts", "query")).status).toBe(403);
+
+    await f.owner.mutation(api.apiKeys.mutation.revoke, { keyId: key.keyId });
+    expect((await read("src/small.ts")).status).toBe(401);
   });
 
   it("bounds request bodies and rejects malformed requests without leaking secrets", async () => {

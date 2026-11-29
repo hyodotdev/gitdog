@@ -183,6 +183,31 @@ test("key-only HTTP calls work without a login session or bearer token", async (
   ]);
 });
 
+test("keys read cached files through the gateway's one action", async (t) => {
+  const url = await server(t, (_req, body) => {
+    assert.deepEqual(body, {
+      kind: "action",
+      path: "repoIndexing/fileContent:getFileContent",
+      args: { repositoryId: repository._id, filePath: "src/a.ts" },
+    });
+    return { body: { value: { filePath: "src/a.ts", content: "a" } } };
+  });
+  const file = join(await fixture(t), "key.json");
+  await saveProjectKey(file, key(url));
+  assert.deepEqual(
+    await callWithProjectKey(
+      url,
+      file,
+      undefined,
+      "action",
+      "repoIndexing/fileContent:getFileContent",
+      { repositoryId: repository._id, filePath: "src/a.ts" },
+      1000,
+    ),
+    { filePath: "src/a.ts", content: "a" },
+  );
+});
+
 test("revoked keys fail without falling back to an available owner session", async (t) => {
   const url = await server(t, () => ({
     status: 401,

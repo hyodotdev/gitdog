@@ -1063,7 +1063,7 @@ export function createProgram(
     "Read a cached repository file",
     async ({ api, project, ui }, args) =>
       ui.output(
-        await api.call("query", "repoIndexing/query:getFileContent", {
+        await api.call("action", "repoIndexing/fileContent:getFileContent", {
           repositoryId: (await project.repository())._id,
           filePath: args[0],
         }),

@@ -122,6 +122,7 @@ import type * as ragV2_internalMutation from "../ragV2/internalMutation.js";
 import type * as ragV2_internalQuery from "../ragV2/internalQuery.js";
 import type * as ragV2_parser from "../ragV2/parser.js";
 import type * as repoIndexing_action from "../repoIndexing/action.js";
+import type * as repoIndexing_fileContent from "../repoIndexing/fileContent.js";
 import type * as repoIndexing_internalAction from "../repoIndexing/internalAction.js";
 import type * as repoIndexing_internalQuery from "../repoIndexing/internalQuery.js";
 import type * as repoIndexing_mutation from "../repoIndexing/mutation.js";
@@ -305,6 +306,7 @@ declare const fullApi: ApiFromModules<{
   "ragV2/internalQuery": typeof ragV2_internalQuery;
   "ragV2/parser": typeof ragV2_parser;
   "repoIndexing/action": typeof repoIndexing_action;
+  "repoIndexing/fileContent": typeof repoIndexing_fileContent;
   "repoIndexing/internalAction": typeof repoIndexing_internalAction;
   "repoIndexing/internalQuery": typeof repoIndexing_internalQuery;
   "repoIndexing/mutation": typeof repoIndexing_mutation;

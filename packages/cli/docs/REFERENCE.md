@@ -265,8 +265,9 @@ gitdog billing checkout small
 
 Approval executes the approved action on GitHub. Project deletion disconnects
 the Gitdog project and removes cached Gitdog data; the GitHub repository is
-preserved. Team features and ownership restrictions follow the web app's plan
-and access rules. Checkout returns a secure link; purchasing requires completing
+preserved. `index file` prints the cached file's text in `content` (null for
+binary files); text past 1 MiB is cut and `truncated` is true. Team features and
+ownership restrictions follow the web app's plan and access rules. Checkout returns a secure link; purchasing requires completing
 the provider's checkout. In `usage summary`, `totalTokens` is the quota used:
 Claude Opus 5.5 counts each provider token twice, so it is larger than
 `totalInputTokens` plus `totalOutputTokens`, which are raw provider counts.

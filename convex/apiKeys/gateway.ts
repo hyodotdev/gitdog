@@ -15,6 +15,10 @@ import {
   INDEXING_STALE_THRESHOLD_MS,
 } from "../repoIndexing/readiness";
 import { getTrustedLearningRepositoryKey } from "../repoLearnings/trust";
+import { findCachedFile } from "../repoIndexing/fileContent";
+
+// The only read that is an action: projectApi reads the file this returns.
+export const FILE_CONTENT_PATH = "repoIndexing/fileContent:getFileContent";
 
 const WRITE_PATHS = new Set([
   "repositories/mutation:updateSettings",
@@ -136,7 +140,11 @@ async function ticketActions(
 export const execute = internalMutation({
   args: {
     tokenHash: v.string(),
-    kind: v.union(v.literal("query"), v.literal("mutation")),
+    kind: v.union(
+      v.literal("query"),
+      v.literal("mutation"),
+      v.literal("action"),
+    ),
     path: v.string(),
     argsJson: v.string(),
   },
@@ -148,7 +156,12 @@ export const execute = internalMutation({
       request.tokenHash,
       write ? "write" : "read",
     );
-    if (request.kind !== (write ? "mutation" : "query"))
+    const kind = write
+      ? "mutation"
+      : request.path === FILE_CONTENT_PATH
+        ? "action"
+        : "query";
+    if (request.kind !== kind)
       apiError(
         "FORBIDDEN",
         "This operation is unavailable to project API keys.",
@@ -256,39 +269,14 @@ export const execute = internalMutation({
           .query("repoFileMap")
           .withIndex("by_repository", (q) => q.eq("repositoryId", repo._id))
           .take(number(args.limit, 100));
-      case "repoIndexing/query:getFileContent": {
+      case FILE_CONTENT_PATH:
         only(args, ["repositoryId", "filePath"]);
         if (!repo.isActive)
           apiError(
             "FORBIDDEN",
             "Cached files are unavailable while the project is paused.",
           );
-        const file = await ctx.db
-          .query("repoFileMap")
-          .withIndex("by_repository_and_path", (q) =>
-            q
-              .eq("repositoryId", repo._id)
-              .eq("filePath", string(args.filePath)),
-          )
-          .first();
-        if (!file) return null;
-        const blob = await ctx.db
-          .query("repoFileBlobs")
-          .withIndex("by_sha256", (q) => q.eq("sha256", file.sha256))
-          .first();
-        if (!blob) return null;
-        const url = await ctx.storage.getUrl(blob.storageId);
-        return url
-          ? {
-              filePath: file.filePath,
-              sha256: file.sha256,
-              language: file.language,
-              size: file.size,
-              isText: file.isText,
-              url,
-            }
-          : null;
-      }
+        return await findCachedFile(ctx, repo._id, string(args.filePath));
       case "repoLearnings/query:countByRepository": {
         only(args, ["repositoryId"]);
         const page = await ctx.db

@@ -12,7 +12,7 @@ import {
   INDEXING_STALE_THRESHOLD_MS,
 } from "./readiness";
 
-async function canReadRepositoryFileCache(
+export async function canReadRepositoryFileCache(
   ctx: QueryCtx,
   repository: Doc<"repositories">,
   userId: Id<"users">,
@@ -92,64 +92,6 @@ export const getIndexingStatus = query({
       canReconnect: requiresReconnect && repo.userId === userId,
       canRetry:
         !requiresReconnect && repo.userId === userId && !githubAccessRevoked,
-    };
-  },
-});
-
-/**
- * Get file content from cache
- */
-export const getFileContent = query({
-  args: {
-    repositoryId: v.id("repositories"),
-    filePath: v.string(),
-  },
-  handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) {
-      return null;
-    }
-
-    const repo = await ctx.db.get(args.repositoryId);
-    if (!repo || !(await canReadRepositoryFileCache(ctx, repo, userId))) {
-      return null;
-    }
-
-    // Get file mapping
-    const fileMap = await ctx.db
-      .query("repoFileMap")
-      .withIndex("by_repository_and_path", (q) =>
-        q.eq("repositoryId", args.repositoryId).eq("filePath", args.filePath),
-      )
-      .first();
-
-    if (!fileMap) {
-      return null;
-    }
-
-    // Get blob
-    const blob = await ctx.db
-      .query("repoFileBlobs")
-      .withIndex("by_sha256", (q) => q.eq("sha256", fileMap.sha256))
-      .first();
-
-    if (!blob) {
-      return null;
-    }
-
-    // Return storage URL for fetching
-    const url = await ctx.storage.getUrl(blob.storageId);
-    if (!url) {
-      return null;
-    }
-
-    return {
-      filePath: fileMap.filePath,
-      sha256: fileMap.sha256,
-      language: fileMap.language,
-      size: fileMap.size,
-      isText: fileMap.isText,
-      url,
     };
   },
 });

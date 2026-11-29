@@ -86,8 +86,8 @@ const scenarios = [
   ],
   [
     "index file src/index.ts",
-    "query",
-    "repoIndexing/query:getFileContent",
+    "action",
+    "repoIndexing/fileContent:getFileContent",
     { repositoryId: repository._id, filePath: "src/index.ts" },
   ],
   [

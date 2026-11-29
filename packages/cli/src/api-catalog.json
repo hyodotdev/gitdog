@@ -265,14 +265,14 @@
     "args": "{ actionId: v.id(\"ticketActions\") }"
   },
   {
+    "path": "repoIndexing/fileContent:getFileContent",
+    "kind": "action",
+    "args": "{\n    repositoryId: v.id(\"repositories\"),\n    filePath: v.string(),\n  }"
+  },
+  {
     "path": "repoIndexing/mutation:initializeIndexing",
     "kind": "mutation",
     "args": "{\n    repositoryId: v.id(\"repositories\"),\n  }"
-  },
-  {
-    "path": "repoIndexing/query:getFileContent",
-    "kind": "query",
-    "args": "{\n    repositoryId: v.id(\"repositories\"),\n    filePath: v.string(),\n  }"
   },
   {
     "path": "repoIndexing/query:getFileList",

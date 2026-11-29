@@ -161,7 +161,8 @@ export async function callWithProjectKey<T>(
   const key = credential?.apiKey ?? rawKey;
   if (!key || !/^gdk_[a-f0-9]{64}$/.test(key))
     throw new Error("Invalid Gitdog project API key.");
-  if (kind === "action")
+  // Reading a cached file is the one action a project key may call.
+  if (kind === "action" && path !== "repoIndexing/fileContent:getFileContent")
     throw new Error(
       "This command requires an owner login. Project API keys cannot manage accounts, keys, billing or GitHub actions.",
     );
