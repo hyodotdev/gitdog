@@ -13,10 +13,11 @@ production. Local Convex CLI and GitHub CLI authentication are required.
 
 The runner creates a detached temporary worktree, temporarily deploys internal
 fixture helpers, and exercises the real repository connection action, GitHub
-source indexing, OpenAI vector generation, semantic search and daily-sync handler.
-It verifies that unchanged content reuses cached vectors without a second
-embedding bill. The synthetic fixture uses the authenticated deployment-admin
-CLI identity; it does not exercise browser OAuth or accept terms for a real user.
+source indexing into keyword chunks, BM25 keyword search and the daily-sync
+handler. It verifies that no embedding provider is called and that unchanged
+content keeps the stored chunks. The synthetic fixture uses the authenticated
+deployment-admin CLI identity; it does not exercise browser OAuth or accept
+terms for a real user.
 Issue and discussion automation stays approval-gated and is disabled for the
 fixture. No GitHub repository content or permissions are changed.
 

@@ -96,11 +96,9 @@ type Progress = {
   indexStatus: string | null;
   ragStatus: string | null;
   indexVersion: number | null;
-  mode: string | null;
   chunks: number;
-  vectors: number;
+  chunkIds: string[];
   embeddingUsageRows: number;
-  usageProviders: string[];
   blobIds: string[];
   foreignActive: boolean;
   error: string | null;
@@ -131,7 +129,6 @@ async function waitFor(
           rag: p.ragStatus,
           version: p.indexVersion,
           chunks: p.chunks,
-          vectors: p.vectors,
         }),
       );
       lastReport = Date.now();
@@ -247,51 +244,52 @@ try {
     true,
   );
   const first = await waitFor(
-    "Initial OpenAI index",
+    "Initial keyword index",
     (p) => p.indexStatus === "completed" && p.ragStatus === "completed",
   );
-  assert.equal(first.mode, "openai");
-  assert(first.chunks > 0 && first.vectors > 0);
-  assert(first.usageProviders.includes("openai"));
-  assert(!first.usageProviders.includes("google"));
-  report.initial = first;
+  assert(first.chunks > 0, "Indexing must store keyword chunks");
+  assert.equal(
+    first.embeddingUsageRows,
+    0,
+    "Indexing must not call an embedding provider",
+  );
+  report.initial = { ...first, chunkIds: undefined };
   const results = call<unknown[]>("ragV2/action:hybridSearch", {
     repositoryId,
     query: "application user interface entry point",
     requestedByUserId: userId,
     topK: 5,
   });
-  assert(results.length > 0);
+  assert(results.length > 0, "Keyword search must return stored chunks");
   report.searchResults = results.length;
   const beforeSync = progress();
   assert.equal(
     beforeSync.embeddingUsageRows,
-    first.embeddingUsageRows + 1,
-    "Semantic search must perform and meter an actual OpenAI query embedding",
+    0,
+    "Keyword search must not call an embedding provider",
   );
   assert.equal(
     beforeSync.foreignActive,
     false,
     "Periodic E2E must not schedule another user's repository",
   );
-  call("repoIndexing/internalAction:dailySyncAllRepositories", {});
+  report.periodicSync = call(
+    "repoIndexing/internalAction:dailySyncAllRepositories",
+    {},
+  );
   const second = await waitFor(
-    "Periodic OpenAI index",
-    (p) =>
-      (p.indexVersion ?? 0) > (first.indexVersion ?? 0) &&
-      p.indexStatus === "completed" &&
-      p.ragStatus === "completed",
+    "Periodic sync",
+    (p) => p.indexStatus === "completed" && p.ragStatus === "completed",
   );
-  assert.equal(second.mode, "openai");
-  assert(second.vectors > 0);
-  report.periodic = second;
-  assert.equal(
-    second.embeddingUsageRows,
-    beforeSync.embeddingUsageRows,
-    "Unchanged content must reuse cached vectors without another embedding bill",
+  report.periodic = { ...second, chunkIds: undefined };
+  assert.deepEqual(
+    second.chunkIds,
+    first.chunkIds,
+    "Unchanged content must keep the stored keyword chunks",
   );
+  assert.equal(second.embeddingUsageRows, 0);
   console.log(
-    "Live development indexing, search and periodic cache reuse passed",
+    "Live development indexing, keyword search and periodic chunk reuse passed",
   );
 } catch (error) {
   failure = error;
@@ -353,7 +351,7 @@ try {
     }
   }
   writeFileSync(
-    path.join(logRoot, `openai-indexing-${runId}.json`),
+    path.join(logRoot, `keyword-indexing-${runId}.json`),
     JSON.stringify(report, null, 2),
   );
 }

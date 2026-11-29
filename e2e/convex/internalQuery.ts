@@ -48,14 +48,12 @@ export const progress = internalQuery({
       .query("tokenUsage")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
       .take(500);
+    // Chunks are kept per path, so a pass over unchanged content keeps the
+    // chunks (and index version) of the pass that stored them.
     const chunks = repo
       ? await ctx.db
           .query("repoChunks")
-          .withIndex("by_index_version", (q) =>
-            q
-              .eq("repositoryId", repo._id)
-              .eq("indexVersion", repo.indexVersion),
-          )
+          .withIndex("by_repository", (q) => q.eq("repositoryId", repo._id))
           .take(500)
       : [];
     const blobs = [];
@@ -85,14 +83,11 @@ export const progress = internalQuery({
       indexStatus: repo?.indexStatus ?? null,
       ragStatus: repo?.ragStatus ?? null,
       indexVersion: repo?.indexVersion ?? null,
-      mode: repo?.ragEmbeddingMode ?? null,
-      error: repo?.ragEmbeddingError ?? null,
+      error: repo?.ragError ?? repo?.indexError ?? null,
       chunks: chunks.length,
-      vectors: chunks.filter((c) => c.embeddingKey?.startsWith("openai:"))
-        .length,
+      chunkIds: chunks.map((c) => c._id).sort(),
       embeddingUsageRows: usage.filter((u) => u.usageType === "embedding")
         .length,
-      usageProviders: [...new Set(usage.map((u) => u.provider))],
       blobIds: [...new Set(blobs)],
       foreignActive,
     };
@@ -136,10 +131,6 @@ export const verifyCleanup = internalQuery({
         .query("chatUsageReservations")
         .withIndex("by_user_and_status", (q) => q.eq("userId", args.userId))
         .first()),
-      embeddingReservationExists: !!(await ctx.db
-        .query("embeddingUsageReservations")
-        .withIndex("by_user_and_status", (q) => q.eq("userId", args.userId))
-        .first()),
       chunksExist: args.repositoryId
         ? !!(await ctx.db
             .query("repoChunks")
@@ -151,14 +142,6 @@ export const verifyCleanup = internalQuery({
       fileMapsExist: args.repositoryId
         ? !!(await ctx.db
             .query("repoFileMap")
-            .withIndex("by_repository", (q) =>
-              q.eq("repositoryId", args.repositoryId!),
-            )
-            .first())
-        : false,
-      embeddingCacheExists: args.repositoryId
-        ? !!(await ctx.db
-            .query("ragEmbeddingBatches")
             .withIndex("by_repository", (q) =>
               q.eq("repositoryId", args.repositoryId!),
             )

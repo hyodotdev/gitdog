@@ -95,19 +95,15 @@ export const cleanup = internalMutation({
       await ctx.db.delete(row._id);
       removed++;
     }
-    for (const table of [
-      "embeddingUsageReservations",
-      "chatUsageReservations",
-    ] as const) {
-      const rows = await ctx.db
-        .query(table)
-        .withIndex("by_user_and_status", (q) => q.eq("userId", args.userId))
-        .take(501);
-      if (rows.length > 500) throw new Error("Fixture cleanup limit exceeded");
-      for (const row of rows) {
-        await ctx.db.delete(row._id);
-        removed++;
-      }
+    const reservations = await ctx.db
+      .query("chatUsageReservations")
+      .withIndex("by_user_and_status", (q) => q.eq("userId", args.userId))
+      .take(501);
+    if (reservations.length > 500)
+      throw new Error("Fixture cleanup limit exceeded");
+    for (const row of reservations) {
+      await ctx.db.delete(row._id);
+      removed++;
     }
     for (const row of await ctx.db
       .query("subscriptions")
