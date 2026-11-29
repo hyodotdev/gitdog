@@ -112,8 +112,6 @@ async function mainReview(
       session.turnsLeft = REVIEW_TURNS - turn;
       rebuildWithinBudget(session);
     }
-    if (JSON.stringify(session.messages).length > CONVERSATION_BYTES)
-      throw new Error("Review conversation exceeds the context budget");
     let response: Awaited<ReturnType<typeof chat>>;
     try {
       response = await chat(session, session.messages, {
