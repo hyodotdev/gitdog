@@ -826,9 +826,7 @@ async function dismissApprovals(
  */
 function hasTrustedAuthor(pr: PullRequest): boolean {
   // GitHub sends the association with the pull request itself.
-  return isTrustedAssociation(
-    (pr as PullRequest & { author_association?: unknown }).author_association,
-  );
+  return isTrustedAssociation(pr.author_association);
 }
 export const publish = internalAction({
   args: { actionId: v.id("ticketActions"), manual: v.boolean() },

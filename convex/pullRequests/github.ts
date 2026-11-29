@@ -23,6 +23,8 @@ export type PullRequest = {
   changed_files: number;
   // Conversation comments, for reading the newest page of them.
   comments?: number;
+  // The author's relationship to the repository, such as "MEMBER".
+  author_association?: string;
 };
 export class PullRequestSizeLimitError extends Error {}
 /** The whole diff is too large for one review; batches may still cover it. */
