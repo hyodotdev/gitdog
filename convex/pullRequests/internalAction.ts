@@ -841,7 +841,7 @@ function hasTrustedAuthor(pr: PullRequest): boolean {
 /**
  * Whether a trusted author may also push to this repository: an
  * organization member or collaborator association alone does not say so.
- * Asked right before approving; a failed check means no.
+ * Asked before the review is claimed; a failed check means no.
  */
 async function authorCanPush(
   access: VerifiedRepositoryAccess,
@@ -921,15 +921,17 @@ export const publish = internalAction({
       // A failed read is no reason to fail a review that is ready.
       // Another reviewer's open thread or standing request for changes also
       // keeps a clean review from approving. A review that cannot approve
-      // anyway skips the read.
-      const threadsOpen =
+      // anyway skips the reads.
+      const mayApprove =
         hasTrustedAuthor(live) &&
         findings.length === 0 &&
         openRequests.length === 0 &&
-        canApproveReview(0, proposal.coverageComplete)
-          ? changesRequested ||
-            (await hasUnresolvedThreads(access, live.number).catch(() => true))
-          : true;
+        canApproveReview(0, proposal.coverageComplete);
+      const threadsOpen = mayApprove
+        ? changesRequested ||
+          (await hasUnresolvedThreads(access, live.number).catch(() => true))
+        : true;
+      const authorMayPush = !threadsOpen && (await authorCanPush(access, live));
       if (
         isNoChangeFollowUp(proposal, findings.length) &&
         (threadsOpen ||
@@ -1020,7 +1022,7 @@ export const publish = internalAction({
             openRequests.length === 0 &&
             latest.head.sha === source.headSha &&
             current.state.ticket.pullRequestDroppedAt === undefined &&
-            (await authorCanPush(current.access, latest));
+            authorMayPush;
           // Recorded before posting, so an approval whose outcome is unclear
           // is still withdrawn after a later push.
           if (approve)
