@@ -3,27 +3,17 @@ import { ReviewEvidenceError, reviewFailureCause } from "./errors";
 import {
   CARRIED_CANDIDATES_CHARS,
   CONVERSATION_BYTES,
-  DESCRIPTION_CHARS,
   FINAL_REQUEST_END_MS,
   FINAL_TIMEOUT_MS,
   MAX_EVIDENCE_CORRECTIONS,
-  MAX_PATH_QUERY,
-  MAX_SEARCH_FILES,
-  MAX_SEARCH_PATTERN,
   MAX_TOOL_CALLS,
-  MIN_SEARCH_PATTERN,
   REVIEW_OUTPUT_TOKENS,
   REVIEW_TURNS,
-  SEARCH_PATHS_CHARS,
-  SEARCH_PATHS_RESULTS,
-  SUGGESTED_PATHS,
   TOOL_CALLS_PER_TURN,
 } from "./limits";
 import {
   validOpenRequests,
-  OMITTED_SOURCE_MARKER,
   REVIEW_RESPONSE_FORMAT,
-  safePath,
   validateFindings,
   type Finding,
 } from "./review";
@@ -42,16 +32,11 @@ import {
   rebuildMessages,
   rebuildWithinBudget,
   requestBytes,
-  showRead,
   showUninspected,
 } from "./conversation";
-import {
-  knownPaths,
-  missingPath,
-  readCapReached,
-  readOptionalContext,
-} from "./sources";
+import { knownPaths } from "./sources";
 import { preloadContext } from "./preload";
+import { runTool } from "./tools";
 import { verify } from "./verification";
 import { secondLooks } from "./secondLooks";
 import {
@@ -77,7 +62,6 @@ export async function reviewWithContext(
     doubtfulPaths,
     groupPaths,
     excludedPaths,
-    descriptionTruncated,
     reviewTools,
     findingsPrompt,
   } = session;
@@ -211,157 +195,7 @@ export async function reviewWithContext(
         });
       for (const tool of allowed) {
         calls++;
-        if (
-          tool.name === "read_file" &&
-          typeof tool.input.path === "string" &&
-          safePath(tool.input.path) &&
-          (tool.input.ref === "head" || tool.input.ref === "base")
-        ) {
-          const { path, ref } = tool.input;
-          if (!knownPaths(session, ref).has(path)) {
-            addObservation(session, {
-              tool: tool.name,
-              ...missingPath(session, path, ref),
-            });
-            continue;
-          }
-          // A read past the cap is refused, not fatal: the review finishes
-          // on the source it already has.
-          if (readCapReached(session, path, ref)) {
-            addObservation(session, {
-              tool: tool.name,
-              path,
-              ref,
-              status: "unavailable",
-              warning:
-                "The file-read budget is used up, so this source was not read. Do not infer its contents; finish with the source already shown.",
-            });
-            continue;
-          }
-          const source = await readOptionalContext(session, path, ref);
-          const before = reads.find((r) => r.path === path && r.ref === ref);
-          // Some models ask again for a file they were already shown in part,
-          // hoping for the rest, and spend every turn doing so.
-          if (source !== null && before?.content === source) {
-            addObservation(session, {
-              tool: tool.name,
-              path,
-              ref,
-              status: "already shown in SOURCE blocks; nothing more to show",
-              note: source.includes(OMITTED_SOURCE_MARKER)
-                ? "This is all of this file that can be shown at head: lines far from the diff are blank after the omitted-lines marker. Do not request it again. Read the file at base for the code around the change, read other files, or answer from what is shown."
-                : "This file is shown in full already. Do not request it again; read other files or answer.",
-            });
-            continue;
-          }
-          const shown = source !== null && showRead(session, path, ref, source);
-          addObservation(session, {
-            tool: tool.name,
-            path,
-            ref,
-            status: shown ? "source shown in SOURCE blocks" : "unavailable",
-            ...(shown
-              ? {}
-              : {
-                  warning:
-                    source === null
-                      ? "This source is unsupported or exceeds the 40 KB limit. Do not infer its contents; it will be excluded."
-                      : "The review context budget is used up, so this source was not shown. Do not infer its contents; finish with the source already shown.",
-                }),
-          });
-        } else if (
-          tool.name === "search_code" &&
-          typeof tool.input.pattern === "string" &&
-          tool.input.pattern.length >= MIN_SEARCH_PATTERN &&
-          tool.input.pattern.length <= MAX_SEARCH_PATTERN &&
-          Array.isArray(tool.input.paths) &&
-          tool.input.paths.length <= MAX_SEARCH_FILES &&
-          tool.input.paths.every((p) => typeof p === "string" && safePath(p)) &&
-          (tool.input.ref === "head" || tool.input.ref === "base")
-        ) {
-          const matchedPaths: string[] = [];
-          const missingPaths: string[] = [];
-          const unavailable: string[] = [];
-          const suggestions = new Set<string>();
-          for (const path of tool.input.paths as string[]) {
-            if (!knownPaths(session, tool.input.ref).has(path)) {
-              missingPaths.push(path);
-              for (const suggestion of missingPath(
-                session,
-                path,
-                tool.input.ref,
-              ).suggestedPaths)
-                suggestions.add(suggestion);
-              continue;
-            }
-            const source = readCapReached(session, path, tool.input.ref)
-              ? null
-              : await readOptionalContext(session, path, tool.input.ref);
-            if (source === null) {
-              unavailable.push(path);
-              continue;
-            }
-            if (source.includes(tool.input.pattern)) {
-              if (showRead(session, path, tool.input.ref, source))
-                matchedPaths.push(path);
-              else unavailable.push(path);
-            }
-          }
-          addObservation(session, {
-            tool: tool.name,
-            pattern: tool.input.pattern,
-            ref: tool.input.ref,
-            matchedPaths,
-            missingPaths,
-            unavailablePaths: unavailable,
-            suggestedPaths: [...suggestions].slice(0, SUGGESTED_PATHS),
-            warning:
-              "Only matching source in SOURCE blocks was inspected. Missing paths were not fetched; use search_paths for actual filenames. Do not infer unavailable contents.",
-          });
-        } else if (
-          tool.name === "read_pr_description" &&
-          descriptionTruncated &&
-          Object.keys(tool.input).length === 0
-        ) {
-          session.description = args.body.slice(0, DESCRIPTION_CHARS);
-          addObservation(session, {
-            tool: tool.name,
-            truncated: args.body.length > DESCRIPTION_CHARS,
-          });
-        } else if (
-          tool.name === "search_paths" &&
-          typeof tool.input.query === "string" &&
-          tool.input.query.length <= MAX_PATH_QUERY
-        ) {
-          const requested = tool.input.query.trim().toLowerCase();
-          const q = requested === "*" || requested === "." ? "" : requested;
-          const paths = args.paths.filter((p) => p.toLowerCase().includes(q));
-          const visible: string[] = [];
-          for (const path of paths.slice(0, SEARCH_PATHS_RESULTS)) {
-            if (JSON.stringify([...visible, path]).length > SEARCH_PATHS_CHARS)
-              break;
-            visible.push(path);
-          }
-          addObservation(session, {
-            tool: tool.name,
-            query: requested,
-            paths: visible,
-            truncated: visible.length < paths.length,
-          });
-        } else if (
-          [
-            "read_file",
-            "search_code",
-            "search_paths",
-            "read_pr_description",
-          ].includes(tool.name)
-        ) {
-          addObservation(session, {
-            tool: tool.name,
-            error:
-              "Invalid tool arguments. Use safe repository paths and the exact tool schema. read_pr_description takes no arguments and requires a truncated description.",
-          });
-        } else throw new Error("Review requested an unsupported tool");
+        await runTool(session, tool);
       }
       rebuildWithinBudget(session);
       continue;
