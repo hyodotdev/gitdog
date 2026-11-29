@@ -1,4 +1,3 @@
-import { ChatBillingError } from "../_ai/chatBilling";
 import {
   confidentCandidates,
   findingPath,
@@ -16,7 +15,7 @@ import {
   showUninspected,
 } from "./conversation";
 import { coverUnread } from "./coverage";
-import { ReviewEvidenceError, reviewFailureCause } from "./errors";
+import { ReviewEvidenceError } from "./errors";
 import {
   CARRIED_CANDIDATES_CHARS,
   CONVERSATION_BYTES,
@@ -31,12 +30,12 @@ import {
 import { preloadContext } from "./preload";
 import {
   REVIEW_RESPONSE_FORMAT,
-  validOpenRequests,
   validateFindings,
   type Finding,
 } from "./review";
 import { secondLooks } from "./secondLooks";
 import {
+  accountLimitReached,
   chat,
   createSession,
   proposed,
@@ -124,13 +123,7 @@ async function mainReview(
         responseFormat: REVIEW_RESPONSE_FORMAT,
       });
     } catch (error) {
-      const cause = reviewFailureCause(error);
-      if (
-        !beforeSourcePass ||
-        !(cause instanceof ChatBillingError) ||
-        cause.reason !== "limit_reached"
-      )
-        throw error;
+      if (!beforeSourcePass || !accountLimitReached(error)) throw error;
       // Finish on the earlier answer; the files the pass would have shown
       // are reported as not reviewed.
       session.accountLimited = true;
@@ -160,12 +153,10 @@ async function mainReview(
     }
     if (response.finishReason !== "stop")
       throw new Error("Review did not finish completely");
-    const answer = proposed(
+    const answer = recordOpenRequests(
       session,
-      `main/${turn}`,
-      await parse(session, response.content),
+      proposed(session, `main/${turn}`, await parse(session, response.content)),
     );
-    session.openRequests = validOpenRequests(answer, args.discussion ?? []);
     const value = confidentCandidates(
       answer,
       args.allowSuggestions,
@@ -256,13 +247,7 @@ async function closingSynthesis(session: ReviewSession): Promise<Finding[]> {
   try {
     final = await synthesize();
   } catch (error) {
-    const cause = reviewFailureCause(error);
-    if (
-      !passShown ||
-      !(cause instanceof ChatBillingError) ||
-      cause.reason !== "limit_reached"
-    )
-      throw error;
+    if (!passShown || !accountLimitReached(error)) throw error;
     // Synthesize from the source read before the pass; the files it added
     // are reported as not reviewed.
     session.accountLimited = true;

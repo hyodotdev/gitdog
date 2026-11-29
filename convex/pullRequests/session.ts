@@ -1,3 +1,4 @@
+import { ChatBillingError } from "../_ai/chatBilling";
 import { chatRequestBytes } from "../_ai/requestSize";
 import type {
   AiProvider,
@@ -5,7 +6,7 @@ import type {
   ChatCompletionOptions,
   ToolDefinition,
 } from "../_ai/model";
-import { runReviewRequest } from "./errors";
+import { reviewFailureCause, runReviewRequest } from "./errors";
 import type { DiscussionEntry } from "./github";
 import {
   COMPACT_CHANGE_DIFF_CHARS,
@@ -240,6 +241,12 @@ export function slowRequest(
 
 export function lateRequest(session: ReviewSession) {
   return slowRequest(session, LATE_REQUEST_END_MS, REVIEW_REQUEST_TIMEOUT_MS);
+}
+
+// Whether a request failed because the account cannot afford it.
+export function accountLimitReached(error: unknown): boolean {
+  const cause = reviewFailureCause(error);
+  return cause instanceof ChatBillingError && cause.reason === "limit_reached";
 }
 
 export function recordOpenRequests(

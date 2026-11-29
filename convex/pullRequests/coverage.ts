@@ -31,6 +31,7 @@ import {
   type ReadEvidence,
 } from "./review";
 import {
+  accountLimitReached,
   beforeOptionalCutoff,
   chat,
   lateRequest,
@@ -221,7 +222,7 @@ export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
       if (isLifecycleChange(error)) throw error;
       const cause = reviewFailureCause(error);
       if (cause instanceof ChatBillingError) {
-        session.accountLimited ||= cause.reason === "limit_reached";
+        session.accountLimited ||= accountLimitReached(error);
         break;
       }
       // A timeout or provider outage ends the optional passes; the review

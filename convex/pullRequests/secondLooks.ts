@@ -1,14 +1,9 @@
-import { ChatBillingError } from "../_ai/chatBilling";
 import {
   confidentCandidates,
   confidentItems,
   validateEach,
 } from "./candidates";
-import {
-  isLifecycleChange,
-  isReviewGroupModelFailure,
-  reviewFailureCause,
-} from "./errors";
+import { isLifecycleChange, isReviewGroupModelFailure } from "./errors";
 import { REVIEW_OUTPUT_TOKENS } from "./limits";
 import {
   REVIEW_RESPONSE_FORMAT,
@@ -16,6 +11,7 @@ import {
   type ReadEvidence,
 } from "./review";
 import {
+  accountLimitReached,
   beforeOptionalCutoff,
   chat,
   lateRequest,
@@ -149,9 +145,7 @@ export async function secondLooks(
       );
     } catch (error) {
       if (isLifecycleChange(error)) throw error;
-      const cause = reviewFailureCause(error);
-      if (cause instanceof ChatBillingError)
-        session.accountLimited ||= cause.reason === "limit_reached";
+      session.accountLimited ||= accountLimitReached(error);
       // A second look is optional: an answer that cannot be used skips it,
       // and any other failure ends the looks with what the review has.
       if (isReviewGroupModelFailure(error)) continue;
