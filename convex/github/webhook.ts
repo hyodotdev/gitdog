@@ -16,6 +16,7 @@ import {
   type VerifiedRepositoryAccess,
 } from "./repositoryIdentity";
 import { extractExecutionMarkerKey } from "../ticketActions/executionRecovery";
+import { readDeliveryId } from "../githubTriggers/deliveries";
 import { handlePullRequestCommentEvent } from "../pullRequests/webhook";
 
 const REMOVAL_JOB_MAX_REPOSITORIES = 5_000;
@@ -498,6 +499,60 @@ function readPositiveSafeInteger(value: unknown): number | undefined {
     : undefined;
 }
 
+type TicketEventTarget = {
+  installation: { id: number };
+  repository: { id: number; full_name: string };
+};
+
+/**
+ * The installation and repository of an issue or discussion event. A signed
+ * event can still lack them, such as one sent to a repository webhook.
+ */
+function readTicketEventTarget(
+  payload: Record<string, unknown>,
+): TicketEventTarget | null {
+  const installationId = isRecord(payload.installation)
+    ? readPositiveSafeInteger(payload.installation.id)
+    : undefined;
+  const repository = isRecord(payload.repository)
+    ? payload.repository
+    : undefined;
+  const repositoryId = readPositiveSafeInteger(repository?.id);
+  const fullName = readNonEmptyString(repository?.full_name);
+  return installationId !== undefined &&
+    repositoryId !== undefined &&
+    fullName !== undefined
+    ? {
+        installation: { id: installationId },
+        repository: { id: repositoryId, full_name: fullName },
+      }
+    : null;
+}
+
+function isTicketPayload(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    readPositiveSafeInteger(value.number) !== undefined &&
+    typeof value.title === "string" &&
+    typeof value.html_url === "string" &&
+    (value.body === null ||
+      value.body === undefined ||
+      typeof value.body === "string") &&
+    isRecord(value.user) &&
+    typeof value.user.login === "string"
+  );
+}
+
+function isCommentPayload(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    readPositiveSafeInteger(value.id) !== undefined &&
+    typeof value.body === "string" &&
+    isRecord(value.user) &&
+    typeof value.user.login === "string"
+  );
+}
+
 type DirectGitHubUser = {
   id: number;
   login: string;
@@ -807,9 +862,17 @@ export async function handleRepositoryEvent(
 export async function handleIssuesEvent(
   ctx: ActionCtx,
   payload: Record<string, unknown>,
+  deliveryId?: string | null,
 ): Promise<void> {
   console.log("Issues event:", payload.action);
 
+  const target = readTicketEventTarget(payload);
+  if (!target || !isTicketPayload(payload.issue)) {
+    console.log("Ignoring issues event without an installation or issue");
+    return;
+  }
+  const { installation, repository } = target;
+  const delivery = readDeliveryId(deliveryId);
   const issue = payload.issue as {
     number: number;
     title: string;
@@ -818,13 +881,6 @@ export async function handleIssuesEvent(
     user: { login: string };
     state?: unknown;
     updated_at?: unknown;
-  };
-  const repository = payload.repository as {
-    id: number;
-    full_name: string;
-  };
-  const installation = payload.installation as {
-    id: number;
   };
   const githubStateUpdatedAt = readGitHubStateUpdatedAt(issue.updated_at);
   const githubState = readGitHubTicketState(issue.state);
@@ -858,6 +914,7 @@ export async function handleIssuesEvent(
         issueUrl: issue.html_url,
         issueAuthor: issue.user.login,
         action: payload.action as string,
+        ...(delivery ? { deliveryId: delivery } : {}),
         ...(trustedExecutionKey ? { trustedExecutionKey } : {}),
         ...(githubState !== undefined ? { githubState } : {}),
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
@@ -927,6 +984,17 @@ export async function handleIssueCommentEvent(
     return;
   }
 
+  const target = readTicketEventTarget(payload);
+  if (
+    !target ||
+    !isCommentPayload(payload.comment) ||
+    !isRecord(payload.issue) ||
+    readPositiveSafeInteger(payload.issue.number) === undefined
+  ) {
+    console.log("Ignoring issue comment without an installation or comment");
+    return;
+  }
+  const { installation, repository } = target;
   const comment = payload.comment as {
     id: number;
     body: string;
@@ -939,11 +1007,6 @@ export async function handleIssueCommentEvent(
     body: string | null;
     html_url: string;
   };
-  const repository = payload.repository as {
-    id: number;
-    full_name: string;
-  };
-  const installation = payload.installation as { id: number };
 
   // Ignore comments from bots (including our own)
   if (comment.user.type === "Bot") {
@@ -1073,9 +1136,19 @@ export async function handleIssueCommentEvent(
 export async function handleDiscussionEvent(
   ctx: ActionCtx,
   payload: Record<string, unknown>,
+  deliveryId?: string | null,
 ): Promise<void> {
   console.log("Discussion event:", payload.action);
 
+  const target = readTicketEventTarget(payload);
+  if (!target || !isTicketPayload(payload.discussion)) {
+    console.log(
+      "Ignoring discussion event without an installation or discussion",
+    );
+    return;
+  }
+  const { installation, repository } = target;
+  const delivery = readDeliveryId(deliveryId);
   const discussion = payload.discussion as {
     number: number;
     title: string;
@@ -1084,13 +1157,6 @@ export async function handleDiscussionEvent(
     user: { login: string };
     state?: unknown;
     updated_at?: unknown;
-  };
-  const repository = payload.repository as {
-    id: number;
-    full_name: string;
-  };
-  const installation = payload.installation as {
-    id: number;
   };
   const githubStateUpdatedAt = readGitHubStateUpdatedAt(discussion.updated_at);
   const githubState = readGitHubTicketState(discussion.state);
@@ -1124,6 +1190,7 @@ export async function handleDiscussionEvent(
         discussionUrl: discussion.html_url,
         discussionAuthor: discussion.user.login,
         action: payload.action as string,
+        ...(delivery ? { deliveryId: delivery } : {}),
         ...(trustedExecutionKey ? { trustedExecutionKey } : {}),
         ...(githubState !== undefined ? { githubState } : {}),
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
@@ -1270,6 +1337,19 @@ export async function handleDiscussionCommentEvent(
     return;
   }
 
+  const target = readTicketEventTarget(payload);
+  if (
+    !target ||
+    !isCommentPayload(payload.comment) ||
+    !isRecord(payload.discussion) ||
+    readPositiveSafeInteger(payload.discussion.number) === undefined
+  ) {
+    console.log(
+      "Ignoring discussion comment without an installation or comment",
+    );
+    return;
+  }
+  const { installation, repository } = target;
   const comment = payload.comment as {
     id: number;
     body: string;
@@ -1282,13 +1362,6 @@ export async function handleDiscussionCommentEvent(
     title: string;
     body: string | null;
     html_url: string;
-  };
-  const repository = payload.repository as {
-    id: number;
-    full_name: string;
-  };
-  const installation = payload.installation as {
-    id: number;
   };
 
   // Ignore comments from bots (including our own)

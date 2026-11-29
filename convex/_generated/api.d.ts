@@ -70,6 +70,8 @@ import type * as github_repositoryAccessReconciliation from "../github/repositor
 import type * as github_repositoryIdentity from "../github/repositoryIdentity.js";
 import type * as github_webhook from "../github/webhook.js";
 import type * as github_webhookAccessStateAttestation from "../github/webhookAccessStateAttestation.js";
+import type * as githubTriggers_deliveries from "../githubTriggers/deliveries.js";
+import type * as githubTriggers_internalMutation from "../githubTriggers/internalMutation.js";
 import type * as http from "../http.js";
 import type * as invitations_action from "../invitations/action.js";
 import type * as invitations_availability from "../invitations/availability.js";
@@ -254,6 +256,8 @@ declare const fullApi: ApiFromModules<{
   "github/repositoryIdentity": typeof github_repositoryIdentity;
   "github/webhook": typeof github_webhook;
   "github/webhookAccessStateAttestation": typeof github_webhookAccessStateAttestation;
+  "githubTriggers/deliveries": typeof githubTriggers_deliveries;
+  "githubTriggers/internalMutation": typeof githubTriggers_internalMutation;
   http: typeof http;
   "invitations/action": typeof invitations_action;
   "invitations/availability": typeof invitations_availability;

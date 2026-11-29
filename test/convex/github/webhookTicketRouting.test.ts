@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ActionCtx } from "../../../convex/_generated/server";
 import {
+  handleDiscussionCommentEvent,
   handleDiscussionEvent,
+  handleIssueCommentEvent,
   handleIssuesEvent,
   handlePushEvent,
 } from "../../../convex/github/webhook";
@@ -351,6 +353,79 @@ describe("GitHub webhook repository indexing routing", () => {
         default_branch: "main",
       },
       installation: { id: 456 },
+    });
+
+    expect(runAfter).not.toHaveBeenCalled();
+  });
+});
+
+describe("GitHub webhook payload validation", () => {
+  const issue = {
+    number: 15,
+    title: "Issue title",
+    body: "Body",
+    html_url: "https://github.com/owner/repo/issues/15",
+    user: { login: "octocat", type: "User" },
+  };
+
+  it("forwards the delivery id to the ticket job", async () => {
+    const { ctx, runAfter } = createActionContext();
+
+    await handleIssuesEvent(
+      ctx,
+      {
+        action: "opened",
+        issue,
+        repository: { id: 789, full_name: "owner/repo" },
+        installation: { id: 123 },
+      },
+      "delivery-1",
+    );
+
+    expect(runAfter.mock.calls[0][2]).toMatchObject({
+      deliveryId: "delivery-1",
+    });
+  });
+
+  it("ignores signed ticket events without an installation", async () => {
+    const { ctx, runAfter } = createActionContext();
+    const repository = { id: 789, full_name: "owner/repo" };
+    const comment = {
+      id: 5,
+      body: "@gitdogbot help",
+      user: { id: 7, login: "octocat", type: "User" },
+      author_association: "NONE",
+    };
+
+    await handleIssuesEvent(ctx, { action: "opened", issue, repository });
+    await handleDiscussionEvent(ctx, {
+      action: "created",
+      discussion: issue,
+      repository,
+      installation: {},
+    });
+    await expect(
+      handleIssueCommentEvent(ctx, {
+        action: "created",
+        issue,
+        comment,
+        repository,
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      handleDiscussionCommentEvent(ctx, {
+        action: "created",
+        discussion: issue,
+        comment,
+        repository,
+        installation: { id: "123" },
+      }),
+    ).resolves.toBeUndefined();
+    await handleIssuesEvent(ctx, {
+      action: "opened",
+      issue: { ...issue, number: undefined },
+      repository,
+      installation: { id: 123 },
     });
 
     expect(runAfter).not.toHaveBeenCalled();

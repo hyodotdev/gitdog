@@ -172,4 +172,11 @@ crons.interval(
   {},
 );
 
+crons.daily(
+  "cleanup-github-trigger-records",
+  { hourUTC: 4, minuteUTC: 0 },
+  internal.githubTriggers.internalMutation.cleanupExpired,
+  {},
+);
+
 export default crons;

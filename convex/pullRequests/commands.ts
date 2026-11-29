@@ -81,7 +81,7 @@ const CODE_SPAN = /(?<![`\\])(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)/g;
  * A comment without its quoted replies, code blocks and code spans. Each
  * dropped line stays as an empty one, so a code span never reaches across it.
  */
-function withoutQuotesAndCode(body: string): string {
+export function withoutQuotesAndCode(body: string): string {
   // The open fence. Only a fence of the same character and at least the
   // same length closes it, so a longer fence can show a shorter one.
   let fence: string | undefined;

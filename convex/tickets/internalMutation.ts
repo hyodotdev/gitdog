@@ -13,6 +13,7 @@ import {
 } from "../repositories/immutableIdentity";
 import { buildFormattedGitdogBody } from "../_utils/gitdogFormat";
 import { attachExecutionMarker } from "../ticketActions/executionRecovery";
+import { claimWebhookDelivery } from "../githubTriggers/deliveries";
 
 export const INITIAL_TICKET_PROCESSING_LEASE_MS = 10 * 60 * 1_000;
 export const INITIAL_TICKET_PROCESSING_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -780,8 +781,13 @@ export const createFromGithubIssue = internalMutation({
     trustedExecutionKey: v.optional(v.string()),
     githubState: v.optional(v.union(v.literal("open"), v.literal("closed"))),
     githubStateUpdatedAt: v.optional(v.number()),
+    deliveryId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    if (!(await claimWebhookDelivery(ctx, args.deliveryId))) {
+      console.log("Ignored a redelivered issue webhook");
+      return null;
+    }
     console.log("Creating or updating a GitHub issue ticket", {
       githubRepositoryId: args.githubRepositoryId,
       issueNumber: args.issueNumber,
@@ -842,6 +848,19 @@ export const createFromGithubIssue = internalMutation({
         console.log("Ignored stale issue content webhook");
         return existing._id;
       }
+      const contentRevision = isValidGitHubStateRevision(
+        args.githubStateUpdatedAt,
+      )
+        ? args.githubStateUpdatedAt
+        : undefined;
+      if (
+        contentRevision !== undefined &&
+        existing.githubContentUpdatedAt !== undefined &&
+        contentRevision < existing.githubContentUpdatedAt
+      ) {
+        console.log("Ignored an older issue edit delivered late");
+        return existing._id;
+      }
       if (args.trustedExecutionKey) {
         if (desiredStatus !== undefined) {
           await applyMonotonicGitHubTicketState(
@@ -861,6 +880,11 @@ export const createFromGithubIssue = internalMutation({
           githubRepo: repository.githubRepo,
         });
         if (applied) {
+          if (contentRevision !== undefined) {
+            await ctx.db.patch(existing._id, {
+              githubContentUpdatedAt: contentRevision,
+            });
+          }
           console.log("Applied trusted Gitdog issue formatting edit");
           return existing._id;
         }
@@ -921,6 +945,9 @@ export const createFromGithubIssue = internalMutation({
         aiInputVersion: contentChanged
           ? existing.aiInputVersion + 1
           : existing.aiInputVersion,
+        ...(contentRevision !== undefined
+          ? { githubContentUpdatedAt: contentRevision }
+          : {}),
         ...(wasLifecycleOnly
           ? { githubLifecycleOnly: undefined, deletedAt: undefined }
           : {}),
@@ -981,6 +1008,11 @@ export const createFromGithubIssue = internalMutation({
       aiInputVersion: 1,
       status: initialStatus,
       githubStateUpdatedAt: args.githubStateUpdatedAt,
+      githubContentUpdatedAt: isValidGitHubStateRevision(
+        args.githubStateUpdatedAt,
+      )
+        ? args.githubStateUpdatedAt
+        : undefined,
       githubInitialProcessingPending:
         initialStatus === "closed" ? true : undefined,
       createdAt: now,
@@ -1801,8 +1833,13 @@ export const createFromGithubDiscussion = internalMutation({
     trustedExecutionKey: v.optional(v.string()),
     githubState: v.optional(v.union(v.literal("open"), v.literal("closed"))),
     githubStateUpdatedAt: v.optional(v.number()),
+    deliveryId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    if (!(await claimWebhookDelivery(ctx, args.deliveryId))) {
+      console.log("Ignored a redelivered discussion webhook");
+      return null;
+    }
     console.log("Creating or updating a GitHub discussion ticket", {
       githubRepositoryId: args.githubRepositoryId,
       discussionNumber: args.discussionNumber,
@@ -1866,6 +1903,19 @@ export const createFromGithubDiscussion = internalMutation({
         console.log("Ignored stale discussion content webhook");
         return existing._id;
       }
+      const contentRevision = isValidGitHubStateRevision(
+        args.githubStateUpdatedAt,
+      )
+        ? args.githubStateUpdatedAt
+        : undefined;
+      if (
+        contentRevision !== undefined &&
+        existing.githubContentUpdatedAt !== undefined &&
+        contentRevision < existing.githubContentUpdatedAt
+      ) {
+        console.log("Ignored an older discussion edit delivered late");
+        return existing._id;
+      }
       if (args.trustedExecutionKey) {
         if (desiredStatus !== undefined) {
           await applyMonotonicGitHubTicketState(
@@ -1885,6 +1935,11 @@ export const createFromGithubDiscussion = internalMutation({
           githubRepo: repository.githubRepo,
         });
         if (applied) {
+          if (contentRevision !== undefined) {
+            await ctx.db.patch(existing._id, {
+              githubContentUpdatedAt: contentRevision,
+            });
+          }
           console.log("Applied trusted Gitdog discussion formatting edit");
           return existing._id;
         }
@@ -1947,6 +2002,9 @@ export const createFromGithubDiscussion = internalMutation({
         aiInputVersion: contentChanged
           ? existing.aiInputVersion + 1
           : existing.aiInputVersion,
+        ...(contentRevision !== undefined
+          ? { githubContentUpdatedAt: contentRevision }
+          : {}),
         ...(wasLifecycleOnly
           ? { githubLifecycleOnly: undefined, deletedAt: undefined }
           : {}),
@@ -2009,6 +2067,11 @@ export const createFromGithubDiscussion = internalMutation({
       aiInputVersion: 1,
       status: initialStatus,
       githubStateUpdatedAt: args.githubStateUpdatedAt,
+      githubContentUpdatedAt: isValidGitHubStateRevision(
+        args.githubStateUpdatedAt,
+      )
+        ? args.githubStateUpdatedAt
+        : undefined,
       githubInitialProcessingPending:
         initialStatus === "closed" ? true : undefined,
       createdAt: now,

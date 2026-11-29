@@ -4,6 +4,7 @@ import {
   getGitdogMentionNames,
   isGitdogBot,
 } from "./botIdentity";
+import { withoutQuotesAndCode } from "../pullRequests/commands";
 
 const GITHUB_APP_REQUEST_TIMEOUT_MS = 15_000;
 const GITHUB_API_REQUEST_TIMEOUT_MS = 30_000;
@@ -247,11 +248,15 @@ export function normalizeGitdogMentionBody(
     .trim();
 }
 
+/** A mention in quoted replies or code does not call Gitdog. */
 export function hasGitdogMentionBody(
   body: string,
   configuredSlug?: string,
 ): boolean {
-  return getGitdogMentionPattern(configuredSlug)?.test(body) ?? false;
+  return (
+    getGitdogMentionPattern(configuredSlug)?.test(withoutQuotesAndCode(body)) ??
+    false
+  );
 }
 
 /** Any edit to the exact triggering comment invalidates pending publication. */

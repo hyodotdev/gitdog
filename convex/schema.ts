@@ -896,6 +896,9 @@ const applicationTables = {
     githubBody: v.optional(v.string()), // Issue or discussion body at creation
     githubAuthor: v.optional(v.string()), // GitHub username of the author
     aiInputVersion: v.number(), // Monotonic title/body epoch for AI generations
+    // GitHub updated_at of the stored title/body, so an older edit delivered
+    // late does not overwrite newer content.
+    githubContentUpdatedAt: v.optional(v.number()),
 
     // Ticket status
     status: v.union(
@@ -1756,6 +1759,15 @@ const applicationTables = {
     .index("by_repository", ["repositoryId"])
     .index("by_user", ["userId"])
     .index("by_repository_and_user", ["repositoryId", "userId"]),
+
+  // GitHub delivery ids seen by the issue and discussion webhooks, kept for a
+  // few days so a redelivered or replayed event is not processed again.
+  githubWebhookDeliveries: defineTable({
+    deliveryId: v.string(),
+    createdAt: v.number(),
+  })
+    .index("by_delivery", ["deliveryId"])
+    .index("by_created", ["createdAt"]),
 
   // ============================================
   // PULL REQUEST COMMANDS (@gitdogai review, ...)
