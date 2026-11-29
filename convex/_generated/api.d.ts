@@ -92,6 +92,7 @@ import type * as providerApiKeys_query from "../providerApiKeys/query.js";
 import type * as providerApiKeys_usability from "../providerApiKeys/usability.js";
 import type * as providerApiKeys_validation from "../providerApiKeys/validation.js";
 import type * as pullRequests_action from "../pullRequests/action.js";
+import type * as pullRequests_candidates from "../pullRequests/candidates.js";
 import type * as pullRequests_catchUp from "../pullRequests/catchUp.js";
 import type * as pullRequests_commands from "../pullRequests/commands.js";
 import type * as pullRequests_context from "../pullRequests/context.js";
@@ -270,6 +271,7 @@ declare const fullApi: ApiFromModules<{
   "providerApiKeys/usability": typeof providerApiKeys_usability;
   "providerApiKeys/validation": typeof providerApiKeys_validation;
   "pullRequests/action": typeof pullRequests_action;
+  "pullRequests/candidates": typeof pullRequests_candidates;
   "pullRequests/catchUp": typeof pullRequests_catchUp;
   "pullRequests/commands": typeof pullRequests_commands;
   "pullRequests/context": typeof pullRequests_context;

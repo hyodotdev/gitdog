@@ -4,7 +4,6 @@ import { reviewContextMessage } from "./context";
 import type { ChatMessage } from "../_ai/model";
 import { ChatProviderRequestError } from "../_ai/providerErrors";
 import {
-  ReviewResponseFormatError,
   ReviewEvidenceError,
   isLifecycleChange,
   isReviewGroupModelFailure,
@@ -22,7 +21,6 @@ import {
   MAX_BATCH_COVERAGE_PASSES,
   MAX_COVERAGE_PASSES,
   MAX_EVIDENCE_CORRECTIONS,
-  MAX_FORMAT_CORRECTIONS,
   MAX_PATH_QUERY,
   MAX_REFUTATION_QUOTE,
   MAX_SEARCH_FILES,
@@ -30,7 +28,6 @@ import {
   MAX_TOOL_CALLS,
   MIN_REFUTATION_QUOTE,
   MIN_SEARCH_PATTERN,
-  MIN_SUGGESTION_CONFIDENCE,
   REVIEW_OUTPUT_TOKENS,
   REVIEW_TURNS,
   SEARCH_PATHS_CHARS,
@@ -40,9 +37,7 @@ import {
   TOOL_CALLS_PER_TURN,
 } from "./limits";
 import {
-  MAX_REVIEW_FINDINGS,
   validOpenRequests,
-  MIN_FINDING_CONFIDENCE,
   OMITTED_SOURCE_MARKER,
   REVIEW_PROMPT,
   REVIEW_RESPONSE_FORMAT,
@@ -53,6 +48,14 @@ import {
   type ReadEvidence,
 } from "./review";
 import {
+  confidentCandidates,
+  confidentItems,
+  decode,
+  findingPath,
+  parse,
+  validateEach,
+} from "./candidates";
+import {
   addObservation,
   initialMessages,
   initialMetadata,
@@ -61,7 +64,6 @@ import {
   rebuildMessages,
   rebuildWithinBudget,
   requestBytes,
-  reviewFiles,
   showRead,
   showUninspected,
   withTruncation,
@@ -85,67 +87,6 @@ import {
   type ReviewResult,
 } from "./session";
 
-function confidentCandidates(
-  value: unknown,
-  allowSuggestions?: boolean,
-  groupPaths?: Set<string>,
-): unknown {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    !("findings" in value) ||
-    !Array.isArray(value.findings) ||
-    value.findings.length > MAX_REVIEW_FINDINGS
-  )
-    return value;
-  return {
-    ...value,
-    // Discard uncertain candidates, and suggestions that are uncertain or
-    // disabled for the repository, without repairing their confidence or
-    // relaxing any source, quote, anchor or suggestion validation. An optional
-    // suggestion alone must not fail the whole review.
-    findings: value.findings
-      .filter(
-        (item: unknown) =>
-          !((confidenceOf(item) ?? 1) < MIN_FINDING_CONFIDENCE),
-      )
-      // A batched group reports only its own files; another group reviews
-      // the rest, so a finding elsewhere is dropped instead of failing all.
-      .filter(
-        (item: unknown) =>
-          !groupPaths ||
-          item === null ||
-          typeof item !== "object" ||
-          !("path" in item) ||
-          typeof item.path !== "string" ||
-          groupPaths.has(item.path),
-      )
-      .map((item: unknown) =>
-        (allowSuggestions === false ||
-          (confidenceOf(item) ?? 1) < MIN_SUGGESTION_CONFIDENCE) &&
-        item !== null &&
-        typeof item === "object" &&
-        "suggestion" in item &&
-        item.suggestion !== null &&
-        item.suggestion !== undefined
-          ? { ...item, suggestion: null }
-          : item,
-      ),
-  };
-}
-
-// Invalid confidence is left for validation to reject.
-function confidenceOf(item: unknown): number | undefined {
-  return item !== null &&
-    typeof item === "object" &&
-    "confidence" in item &&
-    typeof item.confidence === "number" &&
-    Number.isFinite(item.confidence) &&
-    item.confidence >= 0
-    ? item.confidence
-    : undefined;
-}
-
 // After the main review, focused second looks at the same source. Each one
 // resends the main review's last request with only its closing state
 // replaced, so the repository context and sources are read from the prompt
@@ -167,35 +108,6 @@ const VERIFY_INSTRUCTION =
   "This is the verification pass. Check each supplied candidate against the source. Return retainedFindingIds for the candidates that hold. A candidate may be dropped only when the source shows it is incorrect, pre-existing or already handled: for each such candidate add a refutation with its id and an exact quote of 12-1500 characters from the SOURCE blocks that shows it. A candidate without a quoted refutation is kept; uncertainty alone is not a reason to drop it. Do not rewrite findings, change anchors or confidence, add suggestions, or introduce new findings.";
 const RECHECK_INSTRUCTION =
   "This is a second check of refutations. Each supplied candidate was dropped by an earlier check, which quoted the source in its refutation field. Re-check each refutation independently against the source: it holds only if the quoted code, read with the code around it, shows the candidate is incorrect, pre-existing or already handled on every path the candidate describes. A refutation that misreads the code, covers only some of those paths, or quotes code the defect does not depend on does not hold. Return retainedFindingIds for the candidates whose refutation does not hold, and a refutation with an exact quote of 12-1500 characters from the SOURCE blocks for each candidate that is still refuted. Do not rewrite findings or introduce new ones.";
-// The path a finding item names, if any.
-function findingPath(item: unknown): string | undefined {
-  return item !== null &&
-    typeof item === "object" &&
-    "path" in item &&
-    typeof item.path === "string"
-    ? item.path
-    : undefined;
-}
-
-// Keeps the candidates that validate, one at a time, and returns the rest.
-function validateEach(
-  items: unknown[],
-  files: ChangedFile[],
-  sources: ReadEvidence[],
-): { kept: Finding[]; rejected: unknown[] } {
-  let kept: Finding[] = [];
-  const rejected: unknown[] = [];
-  for (const item of items) {
-    try {
-      kept = validateFindings({ findings: [...kept, item] }, files, sources);
-    } catch (error) {
-      if (!isReviewGroupModelFailure(error)) throw error;
-      rejected.push(item);
-    }
-  }
-  return { kept, rejected };
-}
-
 // Implementation first, then tests, then documentation and data, so a pass
 // cut short by the limit or the time budget leaves the least important
 // files unreviewed.
@@ -256,56 +168,6 @@ export async function reviewWithContext(
     };
   session.messages = initialMessages(session, headContext);
   session.task = initialMetadata(session, headContext);
-  const decode = (text: string): unknown => {
-    const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(text.trim());
-    try {
-      return JSON.parse(fenced ? fenced[1] : text);
-    } catch {
-      throw new ReviewResponseFormatError();
-    }
-  };
-  const parse = async (content: string): Promise<unknown> => {
-    try {
-      return decode(content);
-    } catch (error) {
-      if (!(error instanceof ReviewResponseFormatError)) throw error;
-      if (
-        session.formatCorrections >= MAX_FORMAT_CORRECTIONS ||
-        !reads.some(
-          (r) =>
-            r.ref === "head" && args.files.some((f) => f.filename === r.path),
-        )
-      )
-        throw error;
-      session.formatCorrections++;
-      await args.guard();
-      const correctionContext = {
-        previousResponse: content,
-        changedFiles: reviewFiles(session, reads),
-      };
-      const corrected = await chat(
-        session,
-        [
-          {
-            role: "system",
-            content: `${findingsPrompt}\nCorrect only the response format. Return a JSON object with a findings array using the recorded source evidence. Do not treat prose as proof of an empty findings array. Tools are unavailable.`,
-          },
-          reviewContextMessage(
-            correctionContext,
-            withTruncation(session, reads),
-          ),
-        ],
-        {
-          maxTokens: REVIEW_OUTPUT_TOKENS,
-          billingLabel: "pr-review/format",
-          responseFormat: REVIEW_RESPONSE_FORMAT,
-        },
-      );
-      if (corrected.finishReason !== "stop")
-        throw new ReviewResponseFormatError();
-      return decode(corrected.content);
-    }
-  };
   const inspectedChange = () =>
     reads.some(
       (r) => r.ref === "head" && args.files.some((f) => f.filename === r.path),
@@ -517,25 +379,6 @@ export async function reviewWithContext(
       sources,
     );
   };
-  // A pass answer's findings at or above the confidence floor, capped; null
-  // when the answer has no findings list. Uncertain candidates are dropped
-  // before the cap, so they never displace a confident one.
-  const confidentItems = (step: string, content: string): unknown[] | null => {
-    const decoded = proposed(session, step, decode(content));
-    if (
-      decoded === null ||
-      typeof decoded !== "object" ||
-      !("findings" in decoded) ||
-      !Array.isArray(decoded.findings)
-    )
-      return null;
-    return decoded.findings
-      .filter(
-        (item: unknown) =>
-          !((confidenceOf(item) ?? 1) < MIN_FINDING_CONFIDENCE),
-      )
-      .slice(0, MAX_REVIEW_FINDINGS);
-  };
   const unread = (skipped: Set<string>) =>
     args.files
       .filter(
@@ -648,7 +491,11 @@ export async function reviewWithContext(
         });
         if (response.finishReason !== "stop")
           throw new Error("Review did not finish completely");
-        const items = confidentItems(`coverage/${pass}`, response.content);
+        const items = confidentItems(
+          session,
+          `coverage/${pass}`,
+          response.content,
+        );
         if (items === null) throw new Error("Invalid review result");
         const value = confidentCandidates(
           { findings: items },
@@ -780,7 +627,11 @@ export async function reviewWithContext(
         );
         // A look that wants more source has nothing to add from this one.
         if (response.finishReason !== "stop") continue;
-        const items = confidentItems(`look/${look.name}`, response.content);
+        const items = confidentItems(
+          session,
+          `look/${look.name}`,
+          response.content,
+        );
         if (items === null) continue;
         const value = confidentCandidates(
           { findings: items },
@@ -1080,7 +931,7 @@ export async function reviewWithContext(
     const answer = proposed(
       session,
       `main/${turn}`,
-      await parse(response.content),
+      await parse(session, response.content),
     );
     session.openRequests = validOpenRequests(answer, args.discussion ?? []);
     const value = confidentCandidates(
@@ -1185,7 +1036,7 @@ export async function reviewWithContext(
   const synthesized = confidentCandidates(
     recordOpenRequests(
       session,
-      proposed(session, "final", await parse(final.content)),
+      proposed(session, "final", await parse(session, final.content)),
     ),
     args.allowSuggestions,
     groupPaths,
