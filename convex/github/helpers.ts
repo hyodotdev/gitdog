@@ -909,9 +909,9 @@ const MAINTAINER_COLLABORATOR_PAGE_LIMIT = 10;
 // Get repository maintainers as actual GitHub user logins: everyone with push
 // access, which includes organization owners. The `owner` field on a repo can
 // be a User or an Organization, and only a User is a mentionable person.
-// Organization admins are not read from /orgs/{org}/members: the app has no
-// Members permission, and without it GitHub lists public members only, so
-// the role filter cannot be trusted there.
+// Organization admins are not read from /orgs/{org}/members: the Members
+// permission is optional, and without it GitHub lists public members only,
+// so the role filter cannot be trusted there.
 export async function getRepositoryMaintainers(
   owner: string,
   repo: string,

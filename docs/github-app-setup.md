@@ -53,6 +53,10 @@ Go to: <https://github.com/settings/apps/new>
 - Discussions: Read & write
 - Metadata: Read-only (automatic)
 
+**Organization permissions (optional):**
+
+- Members: Read-only, with the **Organization** and **Member** events below
+
 **Account permissions:**
 
 - Email addresses: Read-only
@@ -68,6 +72,7 @@ Go to: <https://github.com/settings/apps/new>
 - ✅ Issue comments
 - ✅ Discussions
 - ✅ Discussion comments
+- Optional: Organization and Member (need the Members permission above)
 
 The `Repository` event keeps stored repository metadata current after
 repository metadata changes. Gitdog identifies rename and transfer events by
@@ -76,6 +81,18 @@ eligibility until the next live generation verification. `Installation` and
 `Installation repositories` events pause repositories when access is removed;
 an access-added event reactivates the existing row and schedules a fresh index.
 The `Push` event keeps the index current after default-branch commits.
+
+With the issue or discussion assistant on, new issues and discussions, and
+comments that mention the app, start assistant work. Content written by a bot
+is skipped. An edit is answered again after a
+90-second wait, so a burst of edits is answered once, for the latest content.
+A GitHub user who opens more than 10 issues, discussions or follow-up
+mentions an hour, or 40 a day, on one repository (counted together, with the
+same limits as pull request commands) is paused there and accepted again
+within 24 hours. Edits are not counted, and the repository owner and authors
+GitHub reports as the owner, an organization member or a collaborator are not
+limited. When the connected account runs out of tokens, Gitdog posts at most
+one notice a day per repository saying so.
 
 PR reviews are opt-in per repository. Enable **Pull request reviews** and retain
 **Approve before posting** to inspect proposals in Tickets. The GitHub App
@@ -229,7 +246,9 @@ repository of the installation (its collaborator permission, read with the
 Metadata permission). When two checks at least an hour apart say it cannot,
 the installation is paused like a suspended one: nothing is deleted, and it
 resumes by itself once the account can write again. A failed or rate-limited
-request never pauses an installation.
+request never pauses an installation. An app with the optional Members
+permission and the Organization and Member events also runs this check as
+soon as that account's organization membership changes.
 
 Do not connect the same repository to both `gitdogai` and `gitdogbot-dev`.
 The placeholder `gitdogbot` app only holds the production app's former name;

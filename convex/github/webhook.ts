@@ -186,7 +186,8 @@ export async function handleInstallationEvent(
 /**
  * Handle GitHub organization and member events. When the account that changed
  * is the one an installation is bound to, its access is checked now instead
- * of at the next daily run.
+ * of at the next daily run. GitHub sends these only to an app with the
+ * Members organization permission, which Gitdog does not require.
  */
 export async function handleOwnerMembershipEvent(
   ctx: ActionCtx,

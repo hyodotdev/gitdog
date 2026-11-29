@@ -163,7 +163,9 @@ http.route({
         await handlePushEvent(ctx, payload);
         break;
 
-      // Delivered only when the app subscribes to these events.
+      // Delivered only to an app with the optional Members organization
+      // permission and these events; without them the daily owner check
+      // covers the installation.
       case "organization":
       case "member":
         await handleOwnerMembershipEvent(ctx, payload);
