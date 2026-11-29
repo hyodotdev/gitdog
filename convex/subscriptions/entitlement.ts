@@ -111,7 +111,7 @@ export async function getSubscriptionForEntitlement(
   return validTrusted[0] ?? latest;
 }
 
-function getUtcMonthBounds(now: number): {
+export function getUtcMonthBounds(now: number): {
   periodStart: number;
   periodEnd: number;
 } {

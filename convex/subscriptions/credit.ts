@@ -3,6 +3,7 @@ import type { MutationCtx } from "../_generated/server";
 import { getFreeIncludedTokens, PRICING } from "../_ai/config";
 import {
   getSubscriptionForEntitlement,
+  getUtcMonthBounds,
   hasTrustedProEntitlement,
 } from "./entitlement";
 import {
@@ -18,17 +19,6 @@ import {
 } from "./quotaEntitlement";
 import { consolidatePurchasedTokenWallet } from "./wallet";
 
-function getCurrentUtcMonthBounds(now: number): {
-  periodStart: number;
-  periodEnd: number;
-} {
-  const date = new Date(now);
-  return {
-    periodStart: Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1),
-    periodEnd: Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1),
-  };
-}
-
 export async function creditPurchasedTokens(
   ctx: MutationCtx,
   args: {
@@ -43,7 +33,7 @@ export async function creditPurchasedTokens(
   }
   const subscription = await getSubscriptionForEntitlement(ctx, args.userId);
   if (!subscription) {
-    const period = getCurrentUtcMonthBounds(args.now);
+    const period = getUtcMonthBounds(args.now);
     return await ctx.db.insert("subscriptions", {
       userId: args.userId,
       plan: "free",
