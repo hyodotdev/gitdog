@@ -763,20 +763,28 @@ describe("review commands", () => {
         (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.statusCommentId,
       ).toBeUndefined();
     });
-    it("keeps the day's failure notice for the retry of a post that failed", async () => {
+    it("never repeats a post GitHub may have accepted", async () => {
       const f = await ended({ statusCommentId: undefined });
       f.statusComments.add.mockRejectedValueOnce(
         new Error("Failed to add issue comment (HTTP 502)"),
       );
+      await expect(settle(f, f.actionId)).rejects.toThrow("HTTP 502");
+      expect(await f.retries()).toHaveLength(0);
+      expect(f.statusComments.add).toHaveBeenCalledTimes(1);
+    });
+    it("removes its own post when a concurrent settle recorded one first", async () => {
+      const f = await ended({ statusCommentId: undefined });
+      f.statusComments.add.mockImplementationOnce(async () => {
+        await f.t.run((ctx) =>
+          ctx.db.patch(f.actionId, { statusCommentId: 7 }),
+        );
+        return 901;
+      });
       await settle(f, f.actionId);
-      expect(await f.retries()).toMatchObject([
-        { args: [{ attempt: 1, noticeClaimed: true }] },
-      ]);
-      await drainScheduledFunctions(f.t);
-      expect(f.statusComments.add).toHaveBeenCalledTimes(2);
+      expect(f.statusComments.remove.mock.calls[0][2]).toBe(901);
       expect(
         (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.statusCommentId,
-      ).toBe(901);
+      ).toBe(7);
     });
     it("settles a review that ended before its comment was recorded", async () => {
       const f = await fixture();

@@ -1352,8 +1352,6 @@ export const settleStatusComment = internalAction({
   args: {
     actionId: v.id("ticketActions"),
     attempt: v.optional(v.number()),
-    // An earlier attempt already took the day's automatic failure notice.
-    noticeClaimed: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<void> => {
     const slug = getConfiguredGitHubAppSlug();
@@ -1403,7 +1401,7 @@ export const settleStatusComment = internalAction({
         ? { body, commentId: undefined }
         : null;
     };
-    let noticeClaimed = args.noticeClaimed === true;
+    let posting = false;
     try {
       const first = await read();
       if (!first || !plan(first)) return;
@@ -1471,16 +1469,15 @@ export const settleStatusComment = internalAction({
         });
         if (!next || next.remove) return;
       }
-      if (automaticFailure && !noticeClaimed) {
-        if (
-          !(await ctx.runMutation(
-            internal.pullRequests.internalMutation.claimAutomaticNotice,
-            { ticketId: state.ticket._id },
-          ))
-        )
-          return;
-        noticeClaimed = true;
-      }
+      if (
+        automaticFailure &&
+        !(await ctx.runMutation(
+          internal.pullRequests.internalMutation.claimAutomaticNotice,
+          { ticketId: state.ticket._id },
+        ))
+      )
+        return;
+      posting = true;
       const commentId = await addIssueComment(
         access.owner,
         access.repo,
@@ -1488,24 +1485,29 @@ export const settleStatusComment = internalAction({
         next.body,
         access.token,
       );
-      await ctx.runMutation(
+      const recorded = await ctx.runMutation(
         internal.pullRequests.internalMutation.recordStatusComment,
         { actionId: args.actionId, commentId },
       );
+      // A concurrent settle posted first, so this comment is a duplicate.
+      if (!recorded)
+        await deleteIssueComment(
+          access.owner,
+          access.repo,
+          commentId,
+          access.token,
+        );
     } catch (error) {
       // GitHub or the installation may be briefly unavailable. Settle again
       // later, as observe does, so the comment is not left saying
-      // "Reviewing" for good.
+      // "Reviewing" for good. A post is never repeated: GitHub may have
+      // created the comment before the request failed.
       const attempt = args.attempt ?? 0;
-      if (attempt >= STATUS_SETTLE_RETRIES) throw error;
+      if (posting || attempt >= STATUS_SETTLE_RETRIES) throw error;
       await ctx.scheduler.runAfter(
         30_000 * 4 ** attempt,
         internal.pullRequests.internalAction.settleStatusComment,
-        {
-          actionId: args.actionId,
-          attempt: attempt + 1,
-          ...(noticeClaimed ? { noticeClaimed } : {}),
-        },
+        { actionId: args.actionId, attempt: attempt + 1 },
       );
     }
   },
