@@ -112,6 +112,51 @@ describe("token pack credit while an ended Pro period cannot settle", () => {
     ).resolves.toHaveLength(1);
   });
 
+  it("settles overage from the pack bought to cover it", async () => {
+    const t = convexTest(schema, modules);
+    const owner = await endedProOwner(t);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("subscriptionBillingBoundaries", {
+        subscriptionId: owner.subscriptionId,
+        periodStart: owner.periodStart,
+        periodEnd: owner.periodEnd,
+        providerUpdatedAt: owner.periodEnd,
+        status: "pending",
+        createdAt: owner.periodStart,
+        updatedAt: owner.periodEnd,
+      });
+      // 40 tokens over the Pro allowance, with an empty wallet.
+      await ctx.db.insert("tokenUsage", {
+        purchasedTokensDebited: 0,
+        userId: owner.userId,
+        usageType: "chat",
+        inputTokens: PRICING.PRO_INCLUDED_TOKENS + 40,
+        outputTokens: 0,
+        totalTokens: PRICING.PRO_INCLUDED_TOKENS + 40,
+        inputCostCents: 1,
+        outputCostCents: 0,
+        baseCostCents: 1,
+        serviceFeeCents: 0,
+        totalCostCents: 1,
+        model: "claude-opus-5-5",
+        provider: "anthropic",
+        serviceFeeRate: 0.18,
+        createdAt: owner.periodEnd - 1,
+      });
+    });
+
+    await expect(
+      t.mutation(
+        internal.subscriptions.internalMutation.fulfillTokenPackOrder,
+        await tokenOrderArgs(owner.userId),
+      ),
+    ).resolves.toMatchObject({ outcome: "applied" });
+    const subscription = await t.run((ctx) => ctx.db.get(owner.subscriptionId));
+    expect(subscription?.billingBoundaryManualReviewReason).toBeUndefined();
+    const state = await fulfilledState(t, owner.userId);
+    expect(state.wallet).toBeLessThan(PRICING.TOKEN_PACK_SMALL_SIZE);
+  });
+
   it("credits the pack while that period is in manual review", async () => {
     const t = convexTest(schema, modules);
     const owner = await endedProOwner(t, {

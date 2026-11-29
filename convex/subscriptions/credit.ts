@@ -49,12 +49,21 @@ export async function creditPurchasedTokens(
     });
   }
 
+  // Credited first, so an ended Pro period settles against a wallet that
+  // already holds these tokens, such as a pack bought to cover overage.
+  await consolidatePurchasedTokenWallet(ctx, {
+    userId: args.userId,
+    targetSubscriptionId: subscription._id,
+    tokensToAdd: args.tokensToAdd,
+    trialTokensToAdd: args.trial ? args.tokensToAdd : 0,
+    now: args.now,
+  });
   try {
     await refreshFreeSubscriptionPeriod(ctx, subscription, args.now);
   } catch (error) {
-    // Paid tokens must land even while an ended Pro period cannot settle.
-    // That period stays pending, or in manual review, and settles from the
-    // next quota check against a wallet that already holds these tokens.
+    // Paid tokens must land even while an ended Pro period cannot settle;
+    // that period stays pending, or in manual review when even the new
+    // balance cannot cover it.
     if (
       !(error instanceof TerminalProQuotaUnavailableError) &&
       !(error instanceof UnverifiedPurchasedWalletError)
@@ -65,14 +74,6 @@ export async function creditPurchasedTokens(
       `Credited purchased tokens for user ${args.userId} before an ended Pro period settled: ${error.message}`,
     );
   }
-
-  await consolidatePurchasedTokenWallet(ctx, {
-    userId: args.userId,
-    targetSubscriptionId: subscription._id,
-    tokensToAdd: args.tokensToAdd,
-    trialTokensToAdd: args.trial ? args.tokensToAdd : 0,
-    now: args.now,
-  });
   return subscription._id;
 }
 
