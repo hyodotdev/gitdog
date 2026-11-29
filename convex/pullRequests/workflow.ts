@@ -1,4 +1,21 @@
 import { ChatBillingError } from "../_ai/chatBilling";
+import {
+  confidentCandidates,
+  findingPath,
+  parse,
+  validateEach,
+} from "./candidates";
+import {
+  addObservation,
+  initialMessages,
+  initialMetadata,
+  needsSource,
+  rebuildMessages,
+  rebuildWithinBudget,
+  requestBytes,
+  showUninspected,
+} from "./conversation";
+import { coverUnread } from "./coverage";
 import { ReviewEvidenceError, reviewFailureCause } from "./errors";
 import {
   CARRIED_CANDIDATES_CHARS,
@@ -11,33 +28,13 @@ import {
   REVIEW_TURNS,
   TOOL_CALLS_PER_TURN,
 } from "./limits";
+import { preloadContext } from "./preload";
 import {
-  validOpenRequests,
   REVIEW_RESPONSE_FORMAT,
+  validOpenRequests,
   validateFindings,
   type Finding,
 } from "./review";
-import {
-  confidentCandidates,
-  findingPath,
-  parse,
-  validateEach,
-} from "./candidates";
-import { coverUnread } from "./coverage";
-import {
-  addObservation,
-  initialMessages,
-  initialMetadata,
-  needsSource,
-  rebuildMessages,
-  rebuildWithinBudget,
-  requestBytes,
-  showUninspected,
-} from "./conversation";
-import { knownPaths } from "./sources";
-import { preloadContext } from "./preload";
-import { runTool } from "./tools";
-import { verify } from "./verification";
 import { secondLooks } from "./secondLooks";
 import {
   chat,
@@ -47,24 +44,28 @@ import {
   slowRequest,
   type ReviewArgs,
   type ReviewResult,
+  type ReviewSession,
 } from "./session";
+import { knownPaths } from "./sources";
+import { runTool } from "./tools";
+import { verify } from "./verification";
 
 export type { ReviewTraceEvent } from "./session";
 
+// Reviews a pull request, or one group of a batched review. The steps share
+// one session (session.ts):
+// 1. preload.ts reads the guides and the changed source the first request
+//    shows.
+// 2. The main review explores with the tools (tools.ts) and answers within
+//    its turns; when they run out, a closing request answers without tools.
+// 3. finalize verifies that answer (verification.ts), reviews the changed
+//    files it never read (coverage.ts) and takes second looks
+//    (secondLooks.ts).
 export async function reviewWithContext(
   args: ReviewArgs,
 ): Promise<ReviewResult> {
   const session = createSession(args);
-  const {
-    reads,
-    unavailablePaths,
-    incompleteGuides,
-    doubtfulPaths,
-    groupPaths,
-    excludedPaths,
-    reviewTools,
-    findingsPrompt,
-  } = session;
+  const { reads, unavailablePaths, incompleteGuides, excludedPaths } = session;
   const headContext = await preloadContext(session);
   // Failed reads do not count toward the preload cap, so every file of a batch
   // group has been tried here; one that cannot be read needs no model call.
@@ -89,61 +90,18 @@ export async function reviewWithContext(
     };
   session.messages = initialMessages(session, headContext);
   session.task = initialMetadata(session, headContext);
-  const inspectedChange = () =>
-    reads.some(
-      (r) => r.ref === "head" && args.files.some((f) => f.filename === r.path),
-    );
-  const finalize = async (findings: Finding[]) => {
-    if (!inspectedChange() && !(args.batchGroup && findings.length === 0))
-      throw new Error("Reviewer did not inspect the changed implementation");
-    if (
-      args.allowSuggestions === false &&
-      findings.some((f) => f.suggestion !== undefined)
-    )
-      throw new Error("Commit suggestions are disabled");
-    const verified = await verify(
-      session,
-      findings,
-      args.files,
-      reads,
-      "pr-review/critique",
-    );
-    // Second looks read the source the main review was shown, captured
-    // before coverage passes add their own.
-    const mainReads = [...reads];
-    const covered = await coverUnread(session);
-    const looked = await secondLooks(
-      session,
-      [...verified, ...covered],
-      mainReads,
-    );
-    const uncovered = args.files
-      .filter(
-        (f) => !reads.some((r) => r.path === f.filename && r.ref === "head"),
-      )
-      .map((f) => f.filename);
-    const coverage = [
-      ...new Set([
-        ...excludedPaths,
-        ...uncovered,
-        ...unavailablePaths,
-        ...incompleteGuides,
-      ]),
-    ];
-    return {
-      openRequests: session.openRequests,
-      // The most severe and certain findings come first, so a cap on what is
-      // published keeps them.
-      findings: [...verified, ...covered, ...looked].sort(
-        (a, b) =>
-          a.priority.localeCompare(b.priority) || b.confidence - a.confidence,
-      ),
-      reads: reads.filter(
-        (r) => !(r.ref === "head" && doubtfulPaths.has(r.path)),
-      ),
-      excludedPaths: coverage,
-    };
-  };
+  const findings =
+    (await mainReview(session)) ?? (await closingSynthesis(session));
+  return await finalize(session, findings);
+}
+
+// The reviewer's turns: each one either calls tools or answers. Returns the
+// answer's findings, or undefined when the turns or the tool calls ran out
+// first.
+async function mainReview(
+  session: ReviewSession,
+): Promise<Finding[] | undefined> {
+  const { args, reads, unavailablePaths, groupPaths, reviewTools } = session;
   // The answer given before the one-time source pass, kept in case the
   // account cannot afford the larger request that pass makes.
   let beforeSourcePass: { readCount: number; findings: Finding[] } | undefined;
@@ -177,7 +135,7 @@ export async function reviewWithContext(
       // are reported as not reviewed.
       session.accountLimited = true;
       reads.splice(beforeSourcePass.readCount);
-      return await finalize(beforeSourcePass.findings);
+      return beforeSourcePass.findings;
     }
     beforeSourcePass = undefined;
     if (response.finishReason === "tool_use" && response.toolUse?.length) {
@@ -257,8 +215,15 @@ export async function reviewWithContext(
         continue;
       }
     }
-    return await finalize(findings);
+    return findings;
   }
+  return undefined;
+}
+
+// The request that answers once exploration is over, without tools and from
+// the source read so far.
+async function closingSynthesis(session: ReviewSession): Promise<Finding[]> {
+  const { args, reads, doubtfulPaths, groupPaths, excludedPaths } = session;
   await args.guard();
   const readsBeforePass = reads.length;
   const passShown =
@@ -275,7 +240,7 @@ export async function reviewWithContext(
         {
           role: "system",
           content:
-            findingsPrompt +
+            session.findingsPrompt +
             "\nExploration is complete. Tools are unavailable. Return JSON using only the inspected source blocks below. Omit findings that still need context. Do not claim full coverage.",
         },
         session.messages[1],
@@ -317,7 +282,7 @@ export async function reviewWithContext(
   ) as { findings?: unknown };
   // An answer without a findings list fails with validateFindings' error.
   if (!Array.isArray(synthesized.findings))
-    return await finalize(validateFindings(synthesized, args.files, reads));
+    return validateFindings(synthesized, args.files, reads);
   // There is no turn left to correct evidence, so a finding whose quotes do
   // not match the source is dropped, and its file (every file, when it names
   // none) is reported as not fully reviewed, instead of failing a review that
@@ -338,5 +303,73 @@ export async function reviewWithContext(
       if (!excludedPaths.includes(file)) excludedPaths.push(file);
     }
   }
-  return await finalize(kept);
+  return kept;
+}
+
+// Verifies the main review's findings, then adds what the passes after it
+// find, and reports what the review could not cover.
+async function finalize(
+  session: ReviewSession,
+  findings: Finding[],
+): Promise<ReviewResult> {
+  const {
+    args,
+    reads,
+    unavailablePaths,
+    incompleteGuides,
+    doubtfulPaths,
+    excludedPaths,
+  } = session;
+  const inspectedChange = reads.some(
+    (r) => r.ref === "head" && args.files.some((f) => f.filename === r.path),
+  );
+  if (!inspectedChange && !(args.batchGroup && findings.length === 0))
+    throw new Error("Reviewer did not inspect the changed implementation");
+  if (
+    args.allowSuggestions === false &&
+    findings.some((f) => f.suggestion !== undefined)
+  )
+    throw new Error("Commit suggestions are disabled");
+  const verified = await verify(
+    session,
+    findings,
+    args.files,
+    reads,
+    "pr-review/critique",
+  );
+  // Second looks read the source the main review was shown, captured
+  // before coverage passes add their own.
+  const mainReads = [...reads];
+  const covered = await coverUnread(session);
+  const looked = await secondLooks(
+    session,
+    [...verified, ...covered],
+    mainReads,
+  );
+  const uncovered = args.files
+    .filter(
+      (f) => !reads.some((r) => r.path === f.filename && r.ref === "head"),
+    )
+    .map((f) => f.filename);
+  const coverage = [
+    ...new Set([
+      ...excludedPaths,
+      ...uncovered,
+      ...unavailablePaths,
+      ...incompleteGuides,
+    ]),
+  ];
+  return {
+    openRequests: session.openRequests,
+    // The most severe and certain findings come first, so a cap on what is
+    // published keeps them.
+    findings: [...verified, ...covered, ...looked].sort(
+      (a, b) =>
+        a.priority.localeCompare(b.priority) || b.confidence - a.confidence,
+    ),
+    reads: reads.filter(
+      (r) => !(r.ref === "head" && doubtfulPaths.has(r.path)),
+    ),
+    excludedPaths: coverage,
+  };
 }
