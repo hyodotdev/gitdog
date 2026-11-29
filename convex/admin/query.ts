@@ -160,17 +160,12 @@ export const listAiLogsByTicket = query({
     const limit = args.limit ?? 50;
 
     // Get logs with cursor-based pagination
-    const logsQuery = ctx.db.query("aiLogs").withIndex("by_created");
-
-    let logs;
-    if (args.cursor) {
-      logs = await logsQuery
-        .filter((q) => q.lt(q.field("createdAt"), args.cursor!))
-        .order("desc")
-        .take(limit + 1);
-    } else {
-      logs = await logsQuery.order("desc").take(limit + 1);
-    }
+    const cursor = args.cursor;
+    const logs = await ctx.db
+      .query("aiLogs")
+      .withIndex("by_created", (q) => (cursor ? q.lt("createdAt", cursor) : q))
+      .order("desc")
+      .take(limit + 1);
 
     const hasMore = logs.length > limit;
     const items = logs.slice(0, limit);
@@ -239,6 +234,8 @@ export const listAiLogsByTicket = query({
   },
 });
 
+const AI_LOG_STATS_LIMIT = 500;
+
 export const getAiLogStats = query({
   args: {},
   handler: async (ctx) => {
@@ -249,15 +246,16 @@ export const getAiLogStats = query({
 
     await requireAdmin(ctx, userId);
 
-    // Get recent logs for stats (last 30 days)
+    // Get recent logs for stats (last 30 days). Logs carry full prompts, so
+    // a busy window is summarized from its newest logs instead of failing.
     const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    const recentLogs = await ctx.db
+    const windowLogs = await ctx.db
       .query("aiLogs")
       .withIndex("by_created", (q) => q.gte("createdAt", thirtyDaysAgo))
-      .take(10001);
-    if (recentLogs.length > 10000) {
-      throw new Error("AI log statistics exceed the exact aggregation limit");
-    }
+      .order("desc")
+      .take(AI_LOG_STATS_LIMIT + 1);
+    const isPartial = windowLogs.length > AI_LOG_STATS_LIMIT;
+    const recentLogs = windowLogs.slice(0, AI_LOG_STATS_LIMIT);
 
     // Calculate stats
     const total = recentLogs.length;
@@ -316,6 +314,7 @@ export const getAiLogStats = query({
     );
 
     return {
+      isPartial,
       total,
       success,
       failed,
@@ -349,19 +348,15 @@ export const listAiLogsByIndexing = query({
     const limit = args.limit ?? 50;
 
     // Get logs where workflowType is "indexing" with cursor-based pagination
-    const logsQuery = ctx.db
+    const cursor = args.cursor;
+    const logs = await ctx.db
       .query("aiLogs")
-      .withIndex("by_workflow_type", (q) => q.eq("workflowType", "indexing"));
-
-    let logs;
-    if (args.cursor) {
-      logs = await logsQuery
-        .filter((q) => q.lt(q.field("createdAt"), args.cursor!))
-        .order("desc")
-        .take(limit + 1);
-    } else {
-      logs = await logsQuery.order("desc").take(limit + 1);
-    }
+      .withIndex("by_workflow_type_and_created", (q) => {
+        const indexing = q.eq("workflowType", "indexing");
+        return cursor ? indexing.lt("createdAt", cursor) : indexing;
+      })
+      .order("desc")
+      .take(limit + 1);
 
     const hasMore = logs.length > limit;
     const items = logs.slice(0, limit);
