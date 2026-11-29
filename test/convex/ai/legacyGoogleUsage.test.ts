@@ -7,7 +7,7 @@ import schema from "../../../convex/schema";
 import { hasOpenUsageReservation } from "../../../convex/_ai/chatBilling";
 import {
   LEGACY_GOOGLE_MODELS,
-  RESERVATION_QUOTA_WEIGHT,
+  getReservationQuotaWeight,
 } from "../../../convex/_ai/config";
 import { getDefaultAiModel } from "../../../convex/_ai/model";
 import {
@@ -198,7 +198,7 @@ describe("legacy Google usage", () => {
         .unique();
       expect(row).toMatchObject({
         status: "ambiguous",
-        reservedTokens: 2000 * RESERVATION_QUOTA_WEIGHT,
+        reservedTokens: 2000 * getReservationQuotaWeight(),
       });
       expect(row?.usageId).toBeUndefined();
       expect(row?.reconciliation).toBeUndefined();
@@ -210,7 +210,12 @@ describe("legacy Google usage", () => {
     const f = await insertFixture(t);
     await seedHold(
       t,
-      argsFor(f, "large-old-hold", "google", 49950 / RESERVATION_QUOTA_WEIGHT),
+      argsFor(
+        f,
+        "large-old-hold",
+        "google",
+        49950 / getReservationQuotaWeight(),
+      ),
     );
     expect(
       await t.mutation(

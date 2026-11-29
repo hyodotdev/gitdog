@@ -2527,8 +2527,9 @@ describe("authoritative subscription and invoice settlement", () => {
 
   it("defers renewal until provider-started chat holds close", async () => {
     vi.useFakeTimers();
-    const periodStart = Date.parse("2100-01-01T00:00:00.000Z");
-    const periodEnd = Date.parse("2100-02-01T00:00:00.000Z");
+    // Before the Claude route ends, so Opus still reserves at weight 2.
+    const periodStart = Date.parse("2026-12-01T00:00:00.000Z");
+    const periodEnd = Date.parse("2027-01-01T00:00:00.000Z");
     const providerStartedAt = periodEnd - 1_000;
     vi.setSystemTime(providerStartedAt);
     const t = convexTest(schema, modules);

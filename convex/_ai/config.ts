@@ -253,18 +253,28 @@ export function userKeyModel(
   };
 }
 
+function generationQuotaWeight(modelId: string): number {
+  const entry = CHAT_MODELS[modelId];
+  if (!entry) throw new Error(`${modelId} has no chat pricing`);
+  return entry.quotaWeight;
+}
+
 /**
- * Quota weight held by every chat reservation: the highest weight among the
- * models a Gitdog request may be routed to, so a reservation stays valid
- * whichever provider serves it.
+ * Quota weight held by a new chat reservation: the highest weight among the
+ * models a Gitdog request may be routed to at `now`, so the reservation stays
+ * valid whichever provider serves it. Once the Claude route has ended only
+ * the fallback model can serve.
  */
-export const RESERVATION_QUOTA_WEIGHT = Math.max(
-  ...Object.values(GENERATION_MODELS).map((model) => {
-    const entry = CHAT_MODELS[model.modelId];
-    if (!entry) throw new Error(`${model.modelId} has no chat pricing`);
-    return entry.quotaWeight;
-  }),
-);
+export function getReservationQuotaWeight(now: number = Date.now()): number {
+  if (now >= CLAUDE_API_ENDS_AT) {
+    return generationQuotaWeight(GENERATION_MODELS.openai.modelId);
+  }
+  return Math.max(
+    ...Object.values(GENERATION_MODELS).map((model) =>
+      generationQuotaWeight(model.modelId),
+    ),
+  );
+}
 
 // ============================================
 // SUBSCRIPTION LIMITS

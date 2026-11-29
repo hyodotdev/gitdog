@@ -587,7 +587,7 @@ describe("AI chat usage reservations", () => {
       });
     });
 
-    // Each reserved token holds RESERVATION_QUOTA_WEIGHT quota tokens.
+    // Each reserved token holds getReservationQuotaWeight() quota tokens.
     const chat = reservationArgs(fixture, "pro-prepaid-chat", 1, {
       inputTokenLimit: 20,
       outputTokenLimit: 10,

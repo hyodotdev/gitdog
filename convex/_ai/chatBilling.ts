@@ -1,5 +1,5 @@
 import { internal } from "../_generated/api";
-import { CACHE_WRITE_MULTIPLIER, RESERVATION_QUOTA_WEIGHT } from "./config";
+import { CACHE_WRITE_MULTIPLIER, getReservationQuotaWeight } from "./config";
 import { cachedPrefixBytes, chatRequestBytes } from "./requestSize";
 import { ChatProviderRequestError } from "./providerErrors";
 import { CreditFallbackProvider } from "./providers";
@@ -714,7 +714,7 @@ export const reserveChatUsage = internalMutation({
     // weights change still matches it.
     const quotaWeight = existing
       ? (existing.quotaWeight ?? 1)
-      : RESERVATION_QUOTA_WEIGHT;
+      : getReservationQuotaWeight();
     const reservedTokens = reservationLimit * quotaWeight;
     if (!Number.isSafeInteger(reservedTokens)) {
       throw new Error("AI chat reservation exceeds the supported range");
