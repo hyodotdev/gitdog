@@ -21,35 +21,36 @@ crons.interval(
 crons.interval(
   "recover-restored-repository-indexes",
   { minutes: 5 },
-  internal.github.action.recoverPendingAccessRestoreIndexes,
+  internal.github.internalMutation.recoverPendingAccessRestoreIndexes,
   {},
 );
 
 crons.interval(
   "recover-repository-removal-jobs",
   { minutes: 5 },
-  internal.github.action.recoverRepositoryRemovalJobs,
+  internal.github.internalMutation.recoverRepositoryRemovalJobs,
   {},
 );
 
 crons.interval(
   "recover-installation-access-removals",
   { minutes: 5 },
-  internal.github.action.recoverInstallationAccessRemovals,
+  internal.github.internalMutation.recoverInstallationAccessRemovals,
   {},
 );
 
 crons.interval(
   "recover-installation-webhook-attestations",
   { minutes: 5 },
-  internal.github.action.recoverInstallationWebhookAccessStateAttestations,
+  internal.github.internalMutation
+    .recoverInstallationWebhookAccessStateAttestations,
   {},
 );
 
 crons.interval(
   "recover-repository-access-reconciliations",
   { minutes: 5 },
-  internal.github.action.recoverRepositoryAccessReconciliations,
+  internal.github.internalMutation.recoverRepositoryAccessReconciliations,
   {},
 );
 

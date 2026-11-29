@@ -2,6 +2,11 @@ import { internalMutation, type MutationCtx } from "../_generated/server";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { getExactGitHubInstallation } from "./installationAccess";
+import {
+  listStaleInstallationAccessRemovals,
+  listStaleInstallationWebhookAccessStateAttestations,
+  listStaleRepositoryAccessReconciliations,
+} from "./internalQuery";
 import { saveInstallationAttestation } from "./oauthInstallationAttestation";
 import { readLinkedGitHubAccountId } from "../users/githubAccount";
 import {
@@ -16,6 +21,8 @@ import {
 } from "./repositoryAccessReconciliation";
 
 const REPOSITORY_REMOVAL_PERMANENT_FAILURE_LIMIT = 3;
+const RECONCILIATION_STALE_AFTER_MS = 10 * 60 * 1_000;
+const ACCESS_REMOVAL_STALE_AFTER_MS = 5 * 60 * 1_000;
 
 export async function allocateRepositoryAccessReconciliationRevision(
   ctx: MutationCtx,
@@ -525,61 +532,79 @@ export const failInstallationWebhookAccessStateAttestation = internalMutation({
   },
 });
 
-/** Atomically recover one stale in-flight or terminal attestation. */
-export const recoverStaleInstallationWebhookAccessStateAttestation =
-  internalMutation({
-    args: {
-      installationId: v.number(),
-      generation: v.number(),
-      expectedRetryCount: v.number(),
-      expectedFailure: v.union(
-        v.literal("configuration"),
-        v.literal("github_request"),
-        v.null(),
-      ),
-      now: v.number(),
+/** Recover one stale in-flight or terminal attestation. */
+export async function recoverStaleInstallationWebhookAccessStateAttestation(
+  ctx: MutationCtx,
+  args: {
+    installationId: number;
+    generation: number;
+    expectedRetryCount: number;
+    expectedFailure: "configuration" | "github_request" | null;
+    now: number;
+  },
+): Promise<boolean> {
+  const installation = await getExactGitHubInstallation(
+    ctx,
+    args.installationId,
+  );
+  if (
+    !installation ||
+    installation.accessSuspendedAt !== args.generation ||
+    installation.webhookAccessStateAttestationGeneration !== args.generation ||
+    installation.webhookAccessStateAttestationRetryCount !==
+      args.expectedRetryCount ||
+    (installation.webhookAccessStateAttestationFailure ?? null) !==
+      args.expectedFailure ||
+    installation.webhookAccessStateAttestationNextAttemptAt === undefined ||
+    installation.webhookAccessStateAttestationNextAttemptAt > args.now
+  ) {
+    return false;
+  }
+
+  const retryCount =
+    args.expectedFailure === null ? args.expectedRetryCount : 0;
+  await ctx.scheduler.runAfter(
+    0,
+    internal.github.action.reconcileInstallationWebhookAccessState,
+    {
+      installationId: args.installationId,
+      expectedGeneration: args.generation,
+      retryCount,
     },
-    returns: v.boolean(),
-    handler: async (ctx, args): Promise<boolean> => {
-      const installation = await getExactGitHubInstallation(
-        ctx,
-        args.installationId,
-      );
-      if (
-        !installation ||
-        installation.accessSuspendedAt !== args.generation ||
-        installation.webhookAccessStateAttestationGeneration !==
-          args.generation ||
-        installation.webhookAccessStateAttestationRetryCount !==
-          args.expectedRetryCount ||
-        (installation.webhookAccessStateAttestationFailure ?? null) !==
-          args.expectedFailure ||
-        installation.webhookAccessStateAttestationNextAttemptAt === undefined ||
-        installation.webhookAccessStateAttestationNextAttemptAt > args.now
-      ) {
-        return false;
+  );
+  await ctx.db.patch(installation._id, {
+    webhookAccessStateAttestationFailure: undefined,
+    webhookAccessStateAttestationFailedAt: undefined,
+    webhookAccessStateAttestationRetryCount: retryCount,
+    webhookAccessStateAttestationNextAttemptAt:
+      args.now + INSTALLATION_WEBHOOK_STATE_ATTEMPT_LEASE_MS,
+    updatedAt: Math.max(args.now, installation.updatedAt + 1),
+  });
+  return true;
+}
+
+/** Recover stale signed-webhook attestations without opening repository access. */
+export const recoverInstallationWebhookAccessStateAttestations =
+  internalMutation({
+    args: {},
+    handler: async (ctx): Promise<{ checked: number; scheduled: number }> => {
+      if (!process.env.GITHUB_APP_ID || !process.env.GITHUB_APP_PRIVATE_KEY) {
+        return { checked: 0, scheduled: 0 };
       }
 
-      const retryCount =
-        args.expectedFailure === null ? args.expectedRetryCount : 0;
-      await ctx.scheduler.runAfter(
-        0,
-        internal.github.action.reconcileInstallationWebhookAccessState,
-        {
-          installationId: args.installationId,
-          expectedGeneration: args.generation,
-          retryCount,
-        },
-      );
-      await ctx.db.patch(installation._id, {
-        webhookAccessStateAttestationFailure: undefined,
-        webhookAccessStateAttestationFailedAt: undefined,
-        webhookAccessStateAttestationRetryCount: retryCount,
-        webhookAccessStateAttestationNextAttemptAt:
-          args.now + INSTALLATION_WEBHOOK_STATE_ATTEMPT_LEASE_MS,
-        updatedAt: Math.max(args.now, installation.updatedAt + 1),
-      });
-      return true;
+      const now = Date.now();
+      const attestations =
+        await listStaleInstallationWebhookAccessStateAttestations(ctx, now);
+      let scheduled = 0;
+      for (const attestation of attestations) {
+        const recovered =
+          await recoverStaleInstallationWebhookAccessStateAttestation(ctx, {
+            ...attestation,
+            now,
+          });
+        if (recovered) scheduled++;
+      }
+      return { checked: attestations.length, scheduled };
     },
   });
 
@@ -1059,126 +1084,211 @@ export const deferRepositoryRemovalJob = internalMutation({
   },
 });
 
-export const claimStaleInstallationAccessRemoval = internalMutation({
-  args: {
-    installationId: v.number(),
-    generation: v.number(),
-    cursor: v.union(v.string(), v.null()),
-    staleBefore: v.number(),
-  },
-  returns: v.boolean(),
-  handler: async (ctx, args): Promise<boolean> => {
-    const installations = await ctx.db
-      .query("githubInstallations")
-      .withIndex("by_installation_id", (q) =>
-        q.eq("installationId", args.installationId),
+/** Reschedule removal jobs whose continuation is due but no longer queued. */
+export const recoverRepositoryRemovalJobs = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    const jobs = await ctx.db
+      .query("githubRepositoryRemovalJobs")
+      .withIndex("by_status_and_next_attempt", (q) =>
+        q.eq("status", "pending").lte("nextAttemptAt", Date.now()),
       )
-      .take(2);
-    if (installations.length === 0) {
-      return false;
+      .take(25);
+    for (const job of jobs) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.github.action.continueRepositoryRemovalJob,
+        { jobId: job._id },
+      );
     }
-    const matchingInstallations = installations.filter(
-      (installation) =>
-        installation.accessSuspendedAt === args.generation &&
-        installation.repositoryAccessRemovalGeneration === args.generation &&
-        installation.repositoryAccessRemovalPhase === "pausing" &&
-        installation.repositoryAccessRemovalCursor === args.cursor &&
-        installation.updatedAt <= args.staleBefore,
-    );
-    if (matchingInstallations.length === 0) {
-      return false;
-    }
-
-    for (const installation of matchingInstallations) {
-      await ctx.db.patch(installation._id, {
-        updatedAt: Math.max(Date.now(), installation.updatedAt + 1),
-      });
-    }
-    return true;
   },
 });
 
-export const recoverStaleRepositoryAccessReconciliation = internalMutation({
+async function claimStaleInstallationAccessRemoval(
+  ctx: MutationCtx,
   args: {
-    installationId: v.number(),
-    epoch: v.number(),
-    phase: v.union(v.literal("fetching"), v.literal("finalizing")),
-    expectedRetryCount: v.optional(v.number()),
-    expectedNextAttemptAt: v.optional(v.number()),
-    now: v.number(),
-    staleBefore: v.number(),
+    installationId: number;
+    generation: number;
+    cursor: string | null;
+    staleBefore: number;
   },
-  returns: v.boolean(),
-  handler: async (ctx, args) => {
-    const installation = await getExactGitHubInstallation(
-      ctx,
-      args.installationId,
-    );
-    if (
-      !installation ||
-      installation.repositoryAccessReconciliationEpoch !== args.epoch ||
-      installation.repositoryAccessReconciliationPhase !== args.phase
-    ) {
-      return false;
-    }
+): Promise<boolean> {
+  const installations = await ctx.db
+    .query("githubInstallations")
+    .withIndex("by_installation_id", (q) =>
+      q.eq("installationId", args.installationId),
+    )
+    .take(2);
+  if (installations.length === 0) {
+    return false;
+  }
+  const matchingInstallations = installations.filter(
+    (installation) =>
+      installation.accessSuspendedAt === args.generation &&
+      installation.repositoryAccessRemovalGeneration === args.generation &&
+      installation.repositoryAccessRemovalPhase === "pausing" &&
+      installation.repositoryAccessRemovalCursor === args.cursor &&
+      installation.updatedAt <= args.staleBefore,
+  );
+  if (matchingInstallations.length === 0) {
+    return false;
+  }
 
-    if (args.phase === "fetching") {
-      const retryCount = args.expectedRetryCount;
-      const nextAttemptAt = args.expectedNextAttemptAt;
-      if (
-        retryCount === undefined ||
-        nextAttemptAt === undefined ||
-        installation.repositoryAccessReconciliationNextPage === undefined ||
-        installation.repositoryAccessReconciliationRetryCount !== retryCount ||
-        installation.repositoryAccessReconciliationNextAttemptAt !==
-          nextAttemptAt ||
-        nextAttemptAt > args.now ||
-        (installation.accessSuspendedAt ?? null) !==
-          installation.repositoryAccessReconciliationExpectedSuspendedAt
-      ) {
-        return false;
-      }
+  for (const installation of matchingInstallations) {
+    await ctx.db.patch(installation._id, {
+      updatedAt: Math.max(Date.now(), installation.updatedAt + 1),
+    });
+  }
+  return true;
+}
+
+/** Recover an installation access-removal continuation that disappeared. */
+export const recoverInstallationAccessRemovals = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    const staleBefore = Date.now() - ACCESS_REMOVAL_STALE_AFTER_MS;
+    const removals = await listStaleInstallationAccessRemovals(
+      ctx,
+      staleBefore,
+    );
+    for (const removal of removals) {
+      const claimed = await claimStaleInstallationAccessRemoval(ctx, {
+        ...removal,
+        staleBefore,
+      });
+      if (!claimed) continue;
       await ctx.scheduler.runAfter(
         0,
-        internal.github.action.continueRepositoryAccessReconciliation,
-        {
-          installationId: args.installationId,
-          epoch: args.epoch,
-          retryCount,
-        },
+        internal.repositories.internalMutation
+          .continueInstallationAccessRemoval,
+        removal,
       );
-      await ctx.db.patch(installation._id, {
-        repositoryAccessReconciliationNextAttemptAt:
-          args.now + REPOSITORY_ACCESS_RECONCILIATION_ATTEMPT_LEASE_MS,
-        updatedAt: Math.max(args.now, installation.updatedAt + 1),
-      });
-      return true;
     }
+  },
+});
 
+async function recoverStaleRepositoryAccessReconciliation(
+  ctx: MutationCtx,
+  args: {
+    installationId: number;
+    epoch: number;
+    phase: "fetching" | "finalizing";
+    expectedRetryCount?: number;
+    expectedNextAttemptAt?: number;
+    now: number;
+    staleBefore: number;
+  },
+): Promise<boolean> {
+  const installation = await getExactGitHubInstallation(
+    ctx,
+    args.installationId,
+  );
+  if (
+    !installation ||
+    installation.repositoryAccessReconciliationEpoch !== args.epoch ||
+    installation.repositoryAccessReconciliationPhase !== args.phase
+  ) {
+    return false;
+  }
+
+  if (args.phase === "fetching") {
+    const retryCount = args.expectedRetryCount;
+    const nextAttemptAt = args.expectedNextAttemptAt;
     if (
-      installation.accessSuspendedAt !== undefined ||
-      installation.updatedAt > args.staleBefore
+      retryCount === undefined ||
+      nextAttemptAt === undefined ||
+      installation.repositoryAccessReconciliationNextPage === undefined ||
+      installation.repositoryAccessReconciliationRetryCount !== retryCount ||
+      installation.repositoryAccessReconciliationNextAttemptAt !==
+        nextAttemptAt ||
+      nextAttemptAt > args.now ||
+      (installation.accessSuspendedAt ?? null) !==
+        installation.repositoryAccessReconciliationExpectedSuspendedAt
     ) {
       return false;
     }
-
     await ctx.scheduler.runAfter(
       0,
-      internal.repositories.internalMutation
-        .finalizeRepositoryAccessReconciliation,
+      internal.github.action.continueRepositoryAccessReconciliation,
       {
         installationId: args.installationId,
         epoch: args.epoch,
-        paginationOpts: {
-          numItems: 25,
-          cursor: null,
-        },
+        retryCount,
       },
     );
     await ctx.db.patch(installation._id, {
+      repositoryAccessReconciliationNextAttemptAt:
+        args.now + REPOSITORY_ACCESS_RECONCILIATION_ATTEMPT_LEASE_MS,
       updatedAt: Math.max(args.now, installation.updatedAt + 1),
     });
     return true;
+  }
+
+  if (
+    installation.accessSuspendedAt !== undefined ||
+    installation.updatedAt > args.staleBefore
+  ) {
+    return false;
+  }
+
+  await ctx.scheduler.runAfter(
+    0,
+    internal.repositories.internalMutation
+      .finalizeRepositoryAccessReconciliation,
+    {
+      installationId: args.installationId,
+      epoch: args.epoch,
+      paginationOpts: {
+        numItems: 25,
+        cursor: null,
+      },
+    },
+  );
+  await ctx.db.patch(installation._id, {
+    updatedAt: Math.max(args.now, installation.updatedAt + 1),
+  });
+  return true;
+}
+
+/** Recover a reconciliation whose scheduled continuation was lost. */
+export const recoverRepositoryAccessReconciliations = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    const now = Date.now();
+    const staleBefore = now - RECONCILIATION_STALE_AFTER_MS;
+    const reconciliations = await listStaleRepositoryAccessReconciliations(
+      ctx,
+      { now, staleBefore },
+    );
+    for (const reconciliation of reconciliations) {
+      await recoverStaleRepositoryAccessReconciliation(ctx, {
+        ...reconciliation,
+        now,
+        staleBefore,
+      });
+    }
+  },
+});
+
+/** Recover a restore-index action that failed before it could reschedule itself. */
+export const recoverPendingAccessRestoreIndexes = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    const repositories = await ctx.db
+      .query("repositories")
+      .withIndex("by_access_restore_index_retry", (q) =>
+        q
+          .eq("githubAccessRestoreIndexPending", true)
+          .lte("githubAccessRestoreIndexNextAttemptAt", Date.now()),
+      )
+      .take(25);
+    for (const repository of repositories) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.github.action.prepareRestoredRepositoryIndex,
+        { repositoryId: repository._id },
+      );
+    }
   },
 });
 

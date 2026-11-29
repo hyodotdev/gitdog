@@ -50,23 +50,6 @@ export const getAiAccessSnapshot = internalQuery({
   },
 });
 
-/** Bounded watchdog scan for restored repositories whose re-index is due. */
-export const listDueAccessRestoreIndexRetries = internalQuery({
-  args: {
-    now: v.number(),
-  },
-  handler: async (ctx, args): Promise<Array<Doc<"repositories">>> => {
-    return await ctx.db
-      .query("repositories")
-      .withIndex("by_access_restore_index_retry", (q) =>
-        q
-          .eq("githubAccessRestoreIndexPending", true)
-          .lte("githubAccessRestoreIndexNextAttemptAt", args.now),
-      )
-      .take(25);
-  },
-});
-
 /** Locate a signed webhook repository without crossing installation scope. */
 export const getByInstallationAndGitHubRepositoryId = internalQuery({
   args: {

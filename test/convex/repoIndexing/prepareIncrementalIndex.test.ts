@@ -1,5 +1,9 @@
 import { convexTest } from "convex-test";
-import { drainScheduledFunctions, mutationWithTime } from "../scheduling";
+import {
+  drainScheduledFunctions,
+  mutationWithTime,
+  runNextScheduledFunctions,
+} from "../scheduling";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { internal } from "../../../convex/_generated/api";
@@ -395,10 +399,12 @@ describe("prepareIncrementalIndex", () => {
         githubAccessRestoreIndexNextAttemptAt: Date.now() - 1,
       });
     });
-    await t.action(
-      internal.github.action.recoverPendingAccessRestoreIndexes,
+    await t.mutation(
+      internal.github.internalMutation.recoverPendingAccessRestoreIndexes,
       {},
     );
+    // The cron only schedules the attempt; run it.
+    await runNextScheduledFunctions(t);
     const recoveredRepository = await t.run(async (ctx) =>
       ctx.db.get(repositoryId),
     );

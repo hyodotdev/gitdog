@@ -28,8 +28,6 @@ import {
 } from "./accessVerification";
 
 const RECONCILIATION_PAGE_SIZE = 50;
-const RECONCILIATION_STALE_AFTER_MS = 10 * 60 * 1_000;
-const ACCESS_REMOVAL_STALE_AFTER_MS = 5 * 60 * 1_000;
 const REPOSITORY_REMOVAL_BATCH_SIZE = 50;
 const TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT = 6;
 const TICKET_STATE_RECONCILIATION_MAX_RETRY_DELAY_MS = 60 * 1_000;
@@ -368,20 +366,6 @@ export const prepareRestoredRepositoryIndex = internalAction({
   },
 });
 
-/** Recover a restore-index action that failed before it could reschedule itself. */
-export const recoverPendingAccessRestoreIndexes = internalAction({
-  args: {},
-  handler: async (ctx): Promise<void> => {
-    const repositories = await ctx.runQuery(
-      internal.repositories.internalQuery.listDueAccessRestoreIndexRetries,
-      { now: Date.now() },
-    );
-    for (const repository of repositories) {
-      await attemptRestoredRepositoryIndex(ctx, repository._id);
-    }
-  },
-});
-
 type StoredRepositoryRemoval = {
   githubRepositoryId: number;
 };
@@ -491,101 +475,6 @@ export const continueRepositoryRemovalJob = internalAction({
           failureKind: isPermanent ? "permanent" : "transient",
           deletePayload: isPermanent && error.shouldDeletePayload === true,
           errorMessage,
-        },
-      );
-    }
-  },
-});
-
-export const recoverRepositoryRemovalJobs = internalAction({
-  args: {},
-  handler: async (ctx): Promise<void> => {
-    const jobs = await ctx.runQuery(
-      internal.github.internalQuery.listDueRepositoryRemovalJobs,
-      { now: Date.now() },
-    );
-    for (const job of jobs) {
-      await ctx.scheduler.runAfter(
-        0,
-        internal.github.action.continueRepositoryRemovalJob,
-        { jobId: job._id },
-      );
-    }
-  },
-});
-
-/** Recover an installation access-removal continuation that disappeared. */
-export const recoverInstallationAccessRemovals = internalAction({
-  args: {},
-  handler: async (ctx): Promise<void> => {
-    const staleBefore = Date.now() - ACCESS_REMOVAL_STALE_AFTER_MS;
-    const removals = await ctx.runQuery(
-      internal.github.internalQuery.listStaleInstallationAccessRemovals,
-      { staleBefore },
-    );
-    for (const removal of removals) {
-      const claimed = await ctx.runMutation(
-        internal.github.internalMutation.claimStaleInstallationAccessRemoval,
-        { ...removal, staleBefore },
-      );
-      if (!claimed) continue;
-      await ctx.scheduler.runAfter(
-        0,
-        internal.repositories.internalMutation
-          .continueInstallationAccessRemoval,
-        removal,
-      );
-    }
-  },
-});
-
-/** Recover stale signed-webhook attestations without opening repository access. */
-export const recoverInstallationWebhookAccessStateAttestations = internalAction(
-  {
-    args: {},
-    handler: async (ctx): Promise<{ checked: number; scheduled: number }> => {
-      if (!process.env.GITHUB_APP_ID || !process.env.GITHUB_APP_PRIVATE_KEY) {
-        return { checked: 0, scheduled: 0 };
-      }
-
-      const now = Date.now();
-      const attestations = await ctx.runQuery(
-        internal.github.internalQuery
-          .listStaleInstallationWebhookAccessStateAttestations,
-        { now },
-      );
-      let scheduled = 0;
-      for (const attestation of attestations) {
-        const recovered = await ctx.runMutation(
-          internal.github.internalMutation
-            .recoverStaleInstallationWebhookAccessStateAttestation,
-          { ...attestation, now },
-        );
-        if (recovered) scheduled++;
-      }
-      return { checked: attestations.length, scheduled };
-    },
-  },
-);
-
-/** Recover a reconciliation whose scheduled continuation was lost. */
-export const recoverRepositoryAccessReconciliations = internalAction({
-  args: {},
-  handler: async (ctx): Promise<void> => {
-    const now = Date.now();
-    const staleBefore = now - RECONCILIATION_STALE_AFTER_MS;
-    const reconciliations = await ctx.runQuery(
-      internal.github.internalQuery.listStaleRepositoryAccessReconciliations,
-      { now, staleBefore },
-    );
-    for (const reconciliation of reconciliations) {
-      await ctx.runMutation(
-        internal.github.internalMutation
-          .recoverStaleRepositoryAccessReconciliation,
-        {
-          ...reconciliation,
-          now,
-          staleBefore,
         },
       );
     }
