@@ -10,6 +10,7 @@ import {
   handleIssueCommentEvent,
   handleDiscussionEvent,
   handleDiscussionCommentEvent,
+  handleOwnerMembershipEvent,
   handlePushEvent,
 } from "./github/webhook";
 import { handleLemonSqueezyWebhook } from "./lemonSqueezy/webhook";
@@ -160,6 +161,12 @@ http.route({
 
       case "push":
         await handlePushEvent(ctx, payload);
+        break;
+
+      // Delivered only when the app subscribes to these events.
+      case "organization":
+      case "member":
+        await handleOwnerMembershipEvent(ctx, payload);
         break;
 
       default:
