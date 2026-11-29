@@ -8,6 +8,7 @@ import { Id } from "../../convex/_generated/dataModel";
 import type { InvitationUnavailableReason } from "../../convex/invitations/availability";
 import { cn } from "../utils/cn";
 import { showToast } from "../utils/signals/toast";
+import { getErrorMessage } from "../utils/errorMessages";
 import { Modal } from "./uis/Modal";
 import { InviteMemberModal } from "./InviteMemberModal";
 
@@ -26,7 +27,12 @@ export function TeamSection({
   const navigate = useNavigate();
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [showProUpgradeModal, setShowProUpgradeModal] = useState(false);
-  const [removingMemberId, setRemovingMemberId] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<
+    | { kind: "remove"; memberId: Id<"repositoryMembers">; username: string }
+    | { kind: "leave" }
+    | null
+  >(null);
+  const [isPending, setIsPending] = useState(false);
 
   const members = useQuery(api.repositoryMembers.query.list, { repositoryId });
   const pendingInvitations = useQuery(
@@ -57,31 +63,23 @@ export function TeamSection({
     }
   };
 
-  const handleRemoveMember = async (memberId: Id<"repositoryMembers">) => {
+  const handleConfirm = async () => {
+    if (!confirming || isPending) return;
+    setIsPending(true);
     try {
-      setRemovingMemberId(memberId);
-      await removeMember({ memberId });
-      showToast(t("team.memberRemoved"), "success");
+      if (confirming.kind === "remove") {
+        await removeMember({ memberId: confirming.memberId });
+        showToast(t("team.memberRemoved"), "success");
+      } else {
+        await leaveRepo({ repositoryId });
+        showToast(t("team.leftRepository"), "success");
+        navigate("/");
+      }
+      setConfirming(null);
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : t("common.error"),
-        "error",
-      );
+      showToast(getErrorMessage(error, t), "error");
     } finally {
-      setRemovingMemberId(null);
-    }
-  };
-
-  const handleLeave = async () => {
-    try {
-      await leaveRepo({ repositoryId });
-      showToast(t("team.leftRepository"), "success");
-      navigate("/");
-    } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : t("common.error"),
-        "error",
-      );
+      setIsPending(false);
     }
   };
 
@@ -90,10 +88,7 @@ export function TeamSection({
       await cancelInvitation({ invitationId });
       showToast(t("team.invitationCancelled"), "success");
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : t("common.error"),
-        "error",
-      );
+      showToast(getErrorMessage(error, t), "error");
     }
   };
 
@@ -244,12 +239,15 @@ export function TeamSection({
                   {isOwner && member.role !== "owner" && member._id && (
                     <div className={cn("flex items-center gap-1 ml-2")}>
                       <button
+                        type="button"
                         onClick={() =>
-                          handleRemoveMember(
-                            member._id as Id<"repositoryMembers">,
-                          )
+                          setConfirming({
+                            kind: "remove",
+                            memberId: member._id as Id<"repositoryMembers">,
+                            username: member.githubUsername,
+                          })
                         }
-                        disabled={removingMemberId === member._id}
+                        disabled={isPending}
                         className={cn(
                           "p-1",
                           "text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20",
@@ -257,6 +255,9 @@ export function TeamSection({
                           "disabled:opacity-50",
                         )}
                         title={t("team.remove")}
+                        aria-label={t("team.removeMemberLabel", {
+                          username: member.githubUsername,
+                        })}
                       >
                         <X size={14} />
                       </button>
@@ -264,10 +265,13 @@ export function TeamSection({
                   )}
                   {member.isCurrentUser && member.role !== "owner" && (
                     <button
-                      onClick={handleLeave}
+                      type="button"
+                      onClick={() => setConfirming({ kind: "leave" })}
+                      disabled={isPending}
                       className={cn(
                         "flex items-center gap-1 ml-2",
                         "text-sm text-red-500 hover:text-red-600",
+                        "disabled:opacity-50 disabled:cursor-not-allowed",
                       )}
                     >
                       <LogOut size={14} />
@@ -349,6 +353,62 @@ export function TeamSection({
         onClose={() => setShowInviteModal(false)}
         repositoryId={repositoryId}
       />
+
+      {/* Remove / Leave Confirmation Modal */}
+      <Modal
+        isOpen={confirming !== null}
+        onClose={() => {
+          if (!isPending) setConfirming(null);
+        }}
+        title={t(
+          confirming?.kind === "leave"
+            ? "team.confirmLeaveTitle"
+            : "team.confirmRemoveTitle",
+        )}
+        className="max-w-md"
+      >
+        <div className={cn("space-y-4")}>
+          <p className={cn("text-gray-600 dark:text-gray-400")}>
+            {confirming?.kind === "remove"
+              ? t("team.confirmRemoveMessage", {
+                  username: confirming.username,
+                })
+              : t("team.confirmLeaveMessage")}
+          </p>
+          <div className={cn("flex justify-end gap-2")}>
+            <button
+              type="button"
+              onClick={() => setConfirming(null)}
+              disabled={isPending}
+              className={cn(
+                "px-4 py-2",
+                "border border-gray-300 dark:border-gray-700",
+                "hover:bg-gray-100 dark:hover:bg-gray-800",
+                "disabled:opacity-50 disabled:cursor-not-allowed",
+                "transition-colors",
+              )}
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirm}
+              disabled={isPending}
+              className={cn(
+                "px-4 py-2",
+                "bg-red-600 text-white",
+                "hover:bg-red-700",
+                "disabled:opacity-50 disabled:cursor-not-allowed",
+                "transition-colors",
+              )}
+            >
+              {confirming?.kind === "leave"
+                ? t("team.leave")
+                : t("team.remove")}
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Pro Upgrade Modal */}
       <Modal

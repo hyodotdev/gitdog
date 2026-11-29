@@ -288,26 +288,76 @@ test("provider-keys list prints every column for people", async () => {
   ]);
 });
 
-test("provider-keys set names a non-default backend before reading the key", async () => {
-  const ui = new KeyUi({ secret: SECRET });
-  const api = recordingApi(() => ({
-    provider: "anthropic",
-    last4: "ssss",
-    status: "active",
-  }));
-  await run(api, ui, [
+test("provider-keys set confirms a non-default backend before reading the key", async () => {
+  const saved = { provider: "anthropic", last4: "ssss", status: "active" };
+  const other = ["--api-url", "https://other.example.test"];
+  const set = ["provider-keys", "set", "anthropic"];
+  const notice =
+    "This key will be sent to other.example.test, not Gitdog's default backend.";
+
+  // Scripts and pipes cannot answer a prompt, so they must pass --yes.
+  for (const [ui, argv] of [
+    [new KeyUi({ secret: SECRET }), set],
+    [new KeyUi({ stdin: SECRET }), [...set, "--stdin"]],
+  ]) {
+    const api = recordingApi(() => saved);
+    await assert.rejects(
+      run(api, ui, [...other, ...argv]),
+      (error) => error.message === `${notice} Add --yes to confirm.`,
+    );
+    assert.deepEqual(ui.secretPrompts, []);
+    assert.deepEqual(api.calls, []);
+  }
+
+  const piped = new KeyUi({ stdin: SECRET });
+  const api = recordingApi(() => saved);
+  await run(api, piped, [...other, ...set, "--stdin", "--yes"]);
+  assert.deepEqual(piped.warnings, [notice]);
+  assert.equal(api.calls[0].args.apiKey, SECRET);
+
+  const quiet = new KeyUi({ secret: SECRET });
+  await run(api, quiet, set);
+  assert.deepEqual(quiet.warnings, []);
+  assert.deepEqual(quiet.confirmations, []);
+});
+
+test("provider-keys set asks on a terminal before using a non-default backend", async () => {
+  class TerminalUi extends KeyUi {
+    answer = false;
+    get interactive() {
+      return true;
+    }
+    async confirm(message, yes = false) {
+      this.confirmations.push(message);
+      if (!yes && !this.answer) throw new Error("Cancelled.");
+    }
+  }
+  const argv = [
     "--api-url",
     "https://other.example.test",
     "provider-keys",
     "set",
-    "anthropic",
-  ]);
-  assert.deepEqual(ui.warnings, [
+    "openai",
+  ];
+  const api = recordingApi(() => ({
+    provider: "openai",
+    last4: "ssss",
+    status: "active",
+  }));
+
+  const declined = new TerminalUi({ secret: SECRET });
+  await assert.rejects(run(api, declined, argv), /Cancelled/);
+  assert.deepEqual(declined.confirmations, ["Send the key to this backend?"]);
+  assert.deepEqual(declined.secretPrompts, []);
+  assert.deepEqual(api.calls, []);
+
+  const accepted = new TerminalUi({ secret: SECRET });
+  accepted.answer = true;
+  await run(api, accepted, argv);
+  assert.deepEqual(accepted.warnings, [
     "This key will be sent to other.example.test, not Gitdog's default backend.",
   ]);
-  const quiet = new KeyUi({ secret: SECRET });
-  await run(api, quiet, ["provider-keys", "set", "anthropic"]);
-  assert.deepEqual(quiet.warnings, []);
+  assert.equal(api.calls[0].args.apiKey, SECRET);
 });
 
 test("output never shows an Anthropic or OpenAI key", () => {
@@ -316,6 +366,12 @@ test("output never shows an Anthropic or OpenAI key", () => {
     `sk-proj-${"b".repeat(40)}`,
     `sk-svcacct-${"d".repeat(40)}`,
     `sk-${"c".repeat(48)}`,
+    // Every other shape the server accepts as a key: 20 or more characters
+    // with hyphens or underscores, and no known prefix.
+    "sk-Ab3dE6gH9jK2mN5pQ8sT",
+    "sk-0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c",
+    "sk-live_Zx9-Qw8_Er7-Ty6_Ui5",
+    `sk-None-${"aB3_".repeat(120)}`,
   ]) {
     const text = redactSecrets(`Request failed for ${key}.`);
     assert.equal(text, "Request failed for [redacted provider key].");
@@ -324,6 +380,9 @@ test("output never shows an Anthropic or OpenAI key", () => {
   for (const name of [
     "owner/sk-react-native-components",
     "sk-feature-login-refactor-2",
+    "sk-2026-11-release-notes-draft",
+    "task-0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c",
+    "sk-short-a1b2",
   ])
     assert.equal(redactSecrets(name), name);
 });

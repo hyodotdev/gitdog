@@ -57,14 +57,11 @@ export function TicketDetailPage() {
   }, [searchParams]);
 
   // Get ticket with actions
-  const ticket = useQuery(
-    api.tickets.query.getById,
-    id ? { id: id as Id<"tickets"> } : "skip",
-  );
+  const ticket = useQuery(api.tickets.query.getById, id ? { id } : "skip");
 
   const ticketUsage = useQuery(
     api.tokenUsage.query.getTicketUsage,
-    id ? { ticketId: id as Id<"tickets"> } : "skip",
+    ticket ? { ticketId: ticket._id } : "skip",
   );
 
   // Action handlers
@@ -164,13 +161,7 @@ export function TicketDetailPage() {
     try {
       await recheckReview({ actionId: failedReview._id });
     } catch (error) {
-      showToast(
-        translateErrorMessage(
-          error instanceof Error ? error : String(error),
-          t,
-        ),
-        "error",
-      );
+      showToast(translateErrorMessage(error, t), "error");
     } finally {
       setIsRechecking(false);
     }
@@ -1093,16 +1084,18 @@ export function TicketDetailPage() {
                                           error,
                                         );
                                         showToast(
-                                          error instanceof Error
-                                            ? translateErrorMessage(error, t)
-                                            : t("tickets.detail.approveFailed"),
+                                          translateErrorMessage(
+                                            error,
+                                            t,
+                                            "tickets.detail.approveFailed",
+                                          ),
                                           "error",
                                         );
                                       } finally {
                                         setApprovingActionId(null);
                                       }
                                     }}
-                                    disabled={isApproving}
+                                    disabled={isApproving || isRejecting}
                                     className={cn(
                                       "flex items-center gap-2 px-4 py-2",
                                       "bg-green-600 text-white font-medium",
@@ -1161,16 +1154,18 @@ export function TicketDetailPage() {
                                           error,
                                         );
                                         showToast(
-                                          error instanceof Error
-                                            ? translateErrorMessage(error, t)
-                                            : t("tickets.detail.rejectFailed"),
+                                          translateErrorMessage(
+                                            error,
+                                            t,
+                                            "tickets.detail.rejectFailed",
+                                          ),
                                           "error",
                                         );
                                       } finally {
                                         setRejectingActionId(null);
                                       }
                                     }}
-                                    disabled={isRejecting}
+                                    disabled={isApproving || isRejecting}
                                     className={cn(
                                       "flex items-center gap-2 px-4 py-2",
                                       "border border-gray-300 text-gray-700 font-medium",
@@ -1434,15 +1429,17 @@ export function TicketDetailPage() {
               onClick={async () => {
                 setIsDeleting(true);
                 try {
-                  await softDeleteTicket({ id: id as Id<"tickets"> });
+                  await softDeleteTicket({ id: ticket._id });
                   showToast(t("tickets.detail.ticketDeleted"), "success");
                   navigate(backUrl);
                 } catch (error) {
                   console.error("Failed to delete ticket:", error);
                   showToast(
-                    error instanceof Error
-                      ? translateErrorMessage(error, t)
-                      : t("tickets.detail.deleteFailed"),
+                    translateErrorMessage(
+                      error,
+                      t,
+                      "tickets.detail.deleteFailed",
+                    ),
                     "error",
                   );
                 } finally {
@@ -1533,9 +1530,11 @@ export function TicketDetailPage() {
                 } catch (error) {
                   console.error("Failed to request changes:", error);
                   showToast(
-                    error instanceof Error
-                      ? translateErrorMessage(error, t)
-                      : t("tickets.detail.requestChangesFailed"),
+                    translateErrorMessage(
+                      error,
+                      t,
+                      "tickets.detail.requestChangesFailed",
+                    ),
                     "error",
                   );
                 } finally {

@@ -2,13 +2,19 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GitHubAppRateLimitError } from "../../../convex/github/helpers";
+import { ChatBillingError } from "../../../convex/_ai/chatBilling";
 import { ChatProviderRequestError } from "../../../convex/_ai/providerErrors";
+import { UserApiKeyError } from "../../../convex/_ai/providerResolution";
 import {
   reviewGenerationError,
+  ReviewContextLimitError,
+  ReviewQuotaError,
   ReviewResponseFormatError,
   ReviewEvidenceError,
   reviewFailureDetails,
+  reviewFailureKind,
   runReviewRequest,
+  UninspectedReviewError,
 } from "../../../convex/pullRequests/errors";
 
 describe("safe PR generation diagnostics", () => {
@@ -36,7 +42,7 @@ describe("safe PR generation diagnostics", () => {
         new Error("Review context is unavailable, binary or too large"),
         stage,
       ),
-    ).toContain("40 KB");
+    ).toContain("too large to show around their diff");
     expect(
       reviewGenerationError(
         new Error("Review source, settings or lifecycle changed"),
@@ -149,12 +155,15 @@ describe("safe PR generation diagnostics", () => {
   });
   it("records which limit a review exceeded", () => {
     expect(
-      reviewFailureDetails(new Error("Review tool budget exhausted"), stage),
+      reviewFailureDetails(
+        new Error("Review file-read budget exhausted"),
+        stage,
+      ),
     ).toBe(
       [
         `Stage · ${stage}`,
-        "Reason · Review exceeded a source or context limit, or encountered an unsupported file. Large source files are limited to 40 KB; use smaller changes where possible.",
-        "Limit · Review tool budget exhausted",
+        "Reason · Review exceeded a source or context limit, or encountered an unsupported file. Files too large to show around their diff are not reviewed; use smaller changes where possible.",
+        "Limit · Review file-read budget exhausted",
       ].join("\n"),
     );
     expect(
@@ -248,5 +257,56 @@ describe("safety refusals", () => {
     expect(
       isReviewRefusal(new ChatProviderRequestError("Unreadable", "billed")),
     ).toBe(false);
+  });
+});
+
+describe("review failure kinds", () => {
+  const quota = (reason: ReviewQuotaError["reason"]) =>
+    new ReviewQuotaError("Owner-only detail", reason);
+  const billing = (reason: ChatBillingError["reason"]) =>
+    new ChatBillingError("Owner-only detail", reason);
+  it.each([
+    [quota("insufficient"), "token_limit"],
+    [quota("unverified"), "balance_unverified"],
+    [quota("busy"), "too_many_reviews"],
+    [billing("limit_reached"), "token_limit"],
+    [billing("attempt_in_progress"), "account_busy"],
+    [billing("provider_attempt_in_progress"), "account_busy"],
+    [billing("unresolved_provider_usage"), "usage_pending"],
+    [billing("provider_attempt_ambiguous"), "usage_pending"],
+    [new ChatProviderRequestError("Lost", "ambiguous"), "usage_pending"],
+    [billing("terminal_settlement_pending"), "balance_unverified"],
+    [billing("invalid_subscription_balance"), "balance_unverified"],
+    [billing("user_key_unavailable"), "provider_settings"],
+    [new UserApiKeyError("invalid", "anthropic"), "provider_settings"],
+    [new UserApiKeyError("removed", "openai"), "provider_settings"],
+    [
+      new GitHubAppRateLimitError("Read pull request", 100, 429),
+      "github_rate_limit",
+    ],
+    [new ReviewContextLimitError(), "unreadable"],
+    [new UninspectedReviewError(true), "unreadable"],
+    [new UninspectedReviewError(false), undefined],
+    // Nothing here is the owner's to act on, so the comment stays general.
+    [new UserApiKeyError("service_unavailable", "anthropic"), undefined],
+    [billing("reservation_closed"), undefined],
+    [billing("provider_start_failed"), undefined],
+    [
+      new ChatProviderRequestError("Down", "not_billed", { httpStatus: 529 }),
+      undefined,
+    ],
+    [new Error("Review source, settings or lifecycle changed"), undefined],
+    [new Error("Read pull request failed (HTTP 502)"), undefined],
+  ])("reads %s as %s", (error, kind) => {
+    expect(reviewFailureKind(error)).toBe(kind);
+  });
+  it("reads the cause of a failed GitHub request", async () => {
+    const failure = await runReviewRequest(
+      { operation: "Read pull request diff" },
+      async () => {
+        throw new GitHubAppRateLimitError("Read pull request diff", 100, 403);
+      },
+    ).catch((error: unknown) => error);
+    expect(reviewFailureKind(failure)).toBe("github_rate_limit");
   });
 });

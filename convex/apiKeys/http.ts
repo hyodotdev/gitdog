@@ -2,6 +2,8 @@ import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { ConvexError } from "convex/values";
 import { hashApiKey } from "./security";
+import { FILE_CONTENT_PATH } from "./gateway";
+import { readCachedFile, type CachedFile } from "../repoIndexing/fileContent";
 
 const MAX_BODY_BYTES = 65_536;
 export const projectApi = httpAction(async (ctx, request) => {
@@ -56,8 +58,11 @@ export const projectApi = httpAction(async (ctx, request) => {
         (key) => !["kind", "path", "args"].includes(key),
       ) ||
       typeof body.kind !== "string" ||
-      !["query", "mutation"].includes(body.kind) ||
       typeof body.path !== "string" ||
+      !(
+        ["query", "mutation"].includes(body.kind) ||
+        (body.kind === "action" && body.path === FILE_CONTENT_PATH)
+      ) ||
       body.path.length > 120 ||
       !body.args ||
       typeof body.args !== "object" ||
@@ -68,12 +73,25 @@ export const projectApi = httpAction(async (ctx, request) => {
         "BAD_REQUEST",
         "Expected kind, path and object args.",
       );
+    const tokenHash = await hashApiKey(key);
+    await ctx.runMutation(internal.apiKeys.internalMutation.countRequest, {
+      tokenHash,
+    });
     const value = await ctx.runMutation(internal.apiKeys.gateway.execute, {
-      tokenHash: await hashApiKey(key),
-      kind: body.kind as "query" | "mutation",
+      tokenHash,
+      kind: body.kind as "query" | "mutation" | "action",
       path: body.path,
       argsJson: JSON.stringify(body.args),
     });
+    // The key was checked in that transaction; the content is read only now,
+    // so no reusable storage URL leaves the backend.
+    if (body.path === FILE_CONTENT_PATH)
+      return Response.json(
+        {
+          value: await readCachedFile(ctx.storage, value as CachedFile | null),
+        },
+        { headers },
+      );
     return Response.json({ value }, { headers });
   } catch (error) {
     if (error instanceof SyntaxError)
@@ -91,14 +109,24 @@ export const projectApi = httpAction(async (ctx, request) => {
         detail && typeof detail === "object" && !Array.isArray(detail)
           ? (detail as { code?: unknown; message?: unknown })
           : {};
-      const status =
-        data.code === "UNAUTHORIZED"
-          ? 401
-          : data.code === "NOT_FOUND"
-            ? 404
-            : ["FORBIDDEN", "UNSUPPORTED_OPERATION"].includes(String(data.code))
-              ? 403
-              : 400;
+      let status: number;
+      switch (data.code) {
+        case "UNAUTHORIZED":
+          status = 401;
+          break;
+        case "NOT_FOUND":
+          status = 404;
+          break;
+        case "FORBIDDEN":
+        case "UNSUPPORTED_OPERATION":
+          status = 403;
+          break;
+        case "RATE_LIMITED":
+          status = 429;
+          break;
+        default:
+          status = 400;
+      }
       if (typeof data.code === "string" && typeof data.message === "string")
         return failure(status, data.code, data.message);
     }

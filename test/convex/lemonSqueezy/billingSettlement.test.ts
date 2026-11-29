@@ -28,10 +28,10 @@ const modules = {
     import("../../../convex/_generated/api"),
   "../../../convex/subscriptions/internalMutation.ts": () =>
     import("../../../convex/subscriptions/internalMutation"),
+  "../../../convex/subscriptions/internalQuery.ts": () =>
+    import("../../../convex/subscriptions/internalQuery"),
   "../../../convex/_ai/chatBilling.ts": () =>
     import("../../../convex/_ai/chatBilling"),
-  "../../../convex/_ai/embeddingBilling.ts": () =>
-    import("../../../convex/_ai/embeddingBilling"),
   "../../../convex/paymentLogs/internalMutation.ts": () =>
     import("../../../convex/paymentLogs/internalMutation"),
   "../../../convex/tokenUsage/internalMutation.ts": () =>
@@ -1943,7 +1943,10 @@ describe("authoritative subscription and invoice settlement", () => {
           periodEnd: now + 29 * 24 * 60 * 60 * 1_000,
         },
       ),
-    ).rejects.toThrow("User already has an active trusted subscription");
+    ).resolves.toEqual({
+      outcome: "rejected",
+      reason: "User already has an active trusted subscription",
+    });
 
     await expect(
       t.mutation(
@@ -2063,7 +2066,7 @@ describe("authoritative subscription and invoice settlement", () => {
     });
   });
 
-  it("persists terminal manual review and rejects the replacement webhook ACK", async () => {
+  it("persists terminal manual review and records the unapplied replacement", async () => {
     const t = convexTest(schema, modules);
     const now = Date.now();
     const periodStart = now - 31 * 24 * 60 * 60 * 1_000;
@@ -2147,12 +2150,10 @@ describe("authoritative subscription and invoice settlement", () => {
       headers: { "x-signature": await signBody(body, webhookSecret) },
       body,
     });
-    expect(response.status).toBe(500);
-    await expect(response.json()).resolves.toEqual({
-      error: "Internal server error",
-    });
+    expect(response.status).toBe(200);
 
     const state = await t.run(async (ctx) => ({
+      reviews: await ctx.db.query("paymentSettlementManualReviews").collect(),
       old: await ctx.db.get(oldSubscriptionId),
       replacement: await ctx.db
         .query("subscriptions")
@@ -2181,6 +2182,15 @@ describe("authoritative subscription and invoice settlement", () => {
         "Purchased-token wallet cannot cover the exact terminal settlement.",
     });
     expect(state.replacement).toBeNull();
+    expect(state.reviews).toEqual([
+      expect.objectContaining({
+        reviewType: "webhook_event",
+        providerResourceId: "4115",
+        userId,
+        lemonSqueezySubscriptionId: "4115",
+        status: "open",
+      }),
+    ]);
   });
 
   it("deduplicates success and recovered while excluding boundary usage", async () => {
@@ -2519,8 +2529,9 @@ describe("authoritative subscription and invoice settlement", () => {
 
   it("defers renewal until provider-started chat holds close", async () => {
     vi.useFakeTimers();
-    const periodStart = Date.parse("2100-01-01T00:00:00.000Z");
-    const periodEnd = Date.parse("2100-02-01T00:00:00.000Z");
+    // Before the Claude route ends, so Opus still reserves at weight 2.
+    const periodStart = Date.parse("2026-12-01T00:00:00.000Z");
+    const periodEnd = Date.parse("2027-01-01T00:00:00.000Z");
     const providerStartedAt = periodEnd - 1_000;
     vi.setSystemTime(providerStartedAt);
     const t = convexTest(schema, modules);

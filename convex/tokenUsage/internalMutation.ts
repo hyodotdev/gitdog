@@ -1,19 +1,12 @@
-import { getEmbeddingPricePer1M } from "../_ai/config";
 import { internal } from "../_generated/api";
 import { internalMutation } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { v } from "convex/values";
-import {
-  CHAT_MODELS,
-  getChatModel,
-  LEGACY_GOOGLE_MODELS,
-  PRICING,
-} from "../_ai/config";
+import { CHAT_MODELS, getChatModel } from "../_ai/config";
 import {
   getEffectiveSubscriptionEntitlement,
   getSubscriptionForEntitlement,
-  type SubscriptionEntitlementState,
 } from "../subscriptions/entitlement";
 import { refreshFreeSubscriptionPeriod } from "../subscriptions/quotaEntitlement";
 import { debitPurchasedTokenWallet } from "../subscriptions/wallet";
@@ -50,14 +43,6 @@ type ChatQuotaSnapshot = Pick<
   | "quotaPeriodStart"
   | "quotaPeriodEnd"
 >;
-
-/** Keep fee selection aligned with the subscription quota policy. */
-export function getEffectiveServiceFeeRate(
-  subscription: SubscriptionEntitlementState | null,
-  now: number = Date.now(),
-): number {
-  return getEffectiveSubscriptionEntitlement(subscription, now).serviceFeeRate;
-}
 
 function assertProviderTokenCount(value: number, label: string): void {
   if (!Number.isSafeInteger(value) || value < 0) {
@@ -222,6 +207,9 @@ type ChatUsageWriteArgs = {
     reconciledBy: Id<"users">;
     reconciledAt: number;
     retainUntil: number;
+    // Provider-reported counts when the charge was capped at the ceiling.
+    actualInputTokens?: number;
+    actualOutputTokens?: number;
   };
 };
 
@@ -297,36 +285,6 @@ export function calculateChatCost(
     (longContext?.outputMultiplier ?? 1) *
     100;
   const baseCostCents = inputCostCents + outputCostCents;
-  const serviceFeeCents = baseCostCents * serviceFeeRate;
-  const totalCostCents = baseCostCents + serviceFeeCents;
-
-  return {
-    inputCostCents,
-    outputCostCents,
-    baseCostCents,
-    serviceFeeCents,
-    totalCostCents,
-  };
-}
-
-/**
- * Calculate cost in cents for embedding tokens
- * Embedding only has input tokens (no output)
- */
-function calculateEmbeddingCost(
-  tokens: number,
-  serviceFeeRate: number,
-  pricePer1M: number,
-): {
-  inputCostCents: number;
-  outputCostCents: number;
-  baseCostCents: number;
-  serviceFeeCents: number;
-  totalCostCents: number;
-} {
-  const inputCostCents = (tokens / 1_000_000) * pricePer1M * 100;
-  const outputCostCents = 0; // Embeddings have no output tokens
-  const baseCostCents = inputCostCents;
   const serviceFeeCents = baseCostCents * serviceFeeRate;
   const totalCostCents = baseCostCents + serviceFeeCents;
 
@@ -564,8 +522,10 @@ export async function recordChatUsageInTransaction(
               outcome: "known_billed" as const,
               evidenceSource: reconciliation.evidenceSource,
               evidenceReference: reconciliation.evidenceReference,
-              actualInputTokens: args.inputTokens,
-              actualOutputTokens: args.outputTokens,
+              actualInputTokens:
+                reconciliation.actualInputTokens ?? args.inputTokens,
+              actualOutputTokens:
+                reconciliation.actualOutputTokens ?? args.outputTokens,
               reconciledBy: reconciliation.reconciledBy,
               reconciledAt: reconciliation.reconciledAt,
             },
@@ -708,24 +668,24 @@ export async function reconcileChatUsageInTransaction(
   if (totalTokens <= 0) {
     throw new Error("Known billed AI usage must be positive");
   }
-  if (
-    !isWithinChatReservationCeiling(
-      reservation,
-      args.outcome.actualInputTokens,
-      args.outcome.actualOutputTokens,
-      totalTokens,
-    )
-  ) {
-    throw new Error(
-      "Known billed AI usage exceeds its reservation ceiling and requires manual reconciliation",
-    );
-  }
+  // Usage beyond what the reservation held was never authorized, so it is
+  // charged at the reservation ceiling and Gitdog absorbs the excess.
+  const inputTokens = Math.min(
+    args.outcome.actualInputTokens,
+    reservation.inputTokenLimit,
+    reservation.reservedTokens,
+  );
+  const outputTokens = Math.min(
+    args.outcome.actualOutputTokens,
+    reservation.outputTokenLimit,
+    reservation.reservedTokens - inputTokens,
+  );
   const usageId = await recordChatUsageInTransaction(ctx, {
     userId: reservation.userId,
     repositoryId: reservation.repositoryId,
     ticketActionId: reservation.ticketActionId,
-    inputTokens: args.outcome.actualInputTokens,
-    outputTokens: args.outcome.actualOutputTokens,
+    inputTokens,
+    outputTokens,
     model: reservation.model,
     provider: reservation.provider ?? "google",
     reservationKey: reservation.reservationKey,
@@ -737,438 +697,12 @@ export async function reconcileChatUsageInTransaction(
       reconciledBy: args.reconciledBy,
       reconciledAt,
       retainUntil,
+      actualInputTokens: args.outcome.actualInputTokens,
+      actualOutputTokens: args.outcome.actualOutputTokens,
     },
   });
   return { status: "finalized", usageId };
 }
-
-export type EmbeddingUsageWriteArgs = {
-  userId: Id<"users">;
-  repositoryId: Id<"repositories">;
-  tokens: number;
-  model: string;
-  provider: "google" | "openai";
-  billingTier: "free" | "paid";
-  reservationKey?: string;
-  reservationAttemptToken?: string;
-  reconciliation?: {
-    evidenceSource: EmbeddingUsageReconciliationEvidenceSource;
-    evidenceReference: string;
-    reconciledBy: Id<"users">;
-    reconciledAt: number;
-    retainUntil: number;
-  };
-};
-
-export type EmbeddingUsageReconciliationEvidenceSource =
-  | "google_api_response"
-  | "google_cloud_billing_export"
-  | "google_support_confirmation"
-  | "openai_api_response"
-  | "openai_billing_export"
-  | "openai_support_confirmation";
-
-export const EMBEDDING_RECONCILIATION_EVIDENCE_REFERENCE_MAX_LENGTH = 500;
-const EMBEDDING_RECONCILIATION_RETENTION_MS = 5 * 365 * 24 * 60 * 60 * 1_000;
-
-function isUnresolvedPaidEmbeddingReservation(
-  reservation: Doc<"embeddingUsageReservations">,
-  now: number,
-): boolean {
-  return (
-    reservation.providerStartedAt !== undefined &&
-    ((reservation.status === "pending" && reservation.expiresAt <= now) ||
-      reservation.status === "ambiguous")
-  );
-}
-
-function getEmbeddingQuotaSnapshot(
-  reservation: Doc<"embeddingUsageReservations"> | null,
-): ChatQuotaSnapshot | undefined {
-  if (!reservation) return undefined;
-  return {
-    subscriptionId: reservation.subscriptionId,
-    entitlementPlan: reservation.entitlementPlan,
-    includedTokens: reservation.includedTokens,
-    serviceFeeRate: reservation.serviceFeeRate,
-    quotaPeriodStart: reservation.quotaPeriodStart,
-    quotaPeriodEnd: reservation.quotaPeriodEnd,
-  };
-}
-
-/** Write metering inside a caller's larger atomic publication transaction. */
-export async function recordEmbeddingUsageInTransaction(
-  ctx: MutationCtx,
-  args: EmbeddingUsageWriteArgs,
-): Promise<Id<"tokenUsage"> | undefined> {
-  const usageReservationKey = args.reservationKey;
-  const usageReservationAttemptToken = args.reservationAttemptToken;
-  const reconciliation = args.reconciliation;
-  const now = Date.now();
-  let usageReservation: Doc<"embeddingUsageReservations"> | null = null;
-  if (!Number.isSafeInteger(args.tokens) || args.tokens < 0) {
-    throw new Error("invalid embedding token usage");
-  }
-  if (args.billingTier === "paid" && args.tokens === 0) {
-    throw new Error("paid embedding usage must be positive");
-  }
-  if (reconciliation && args.billingTier !== "paid") {
-    throw new Error("only paid embedding usage can be reconciled");
-  }
-  if (
-    args.billingTier === "paid" &&
-    (!usageReservationKey || !usageReservationAttemptToken)
-  ) {
-    throw new Error("paid embedding usage requires a quota reservation");
-  }
-  if (
-    (usageReservationKey === undefined) !==
-    (usageReservationAttemptToken === undefined)
-  ) {
-    throw new Error("embedding usage reservation ownership is incomplete");
-  }
-
-  // Free-route calls cost the service and user nothing. Persisting one row
-  // per search would eventually crowd real quota-bearing usage out of bounded
-  // monthly accounting. When a paid-fallback reservation exists, release it
-  // in the same transaction as the free result publication.
-  if (args.billingTier === "free") {
-    if (usageReservationKey) {
-      const reservation = await ctx.db
-        .query("embeddingUsageReservations")
-        .withIndex("by_reservation_key", (q) =>
-          q.eq("reservationKey", usageReservationKey),
-        )
-        .first();
-      if (
-        !reservation ||
-        reservation.userId !== args.userId ||
-        reservation.repositoryId !== args.repositoryId ||
-        (reservation.provider ?? "google") !== args.provider ||
-        (reservation.model ?? LEGACY_GOOGLE_MODELS.embeddingModelId) !==
-          args.model ||
-        reservation.attemptToken !== usageReservationAttemptToken ||
-        reservation.status === "finalized" ||
-        reservation.providerStartedAt !== undefined
-      ) {
-        throw new Error("embedding usage reservation is not releasable");
-      }
-      if (
-        reservation.status !== "released" ||
-        reservation.releaseReason !== "request_finished_without_paid_usage"
-      ) {
-        await ctx.db.patch(reservation._id, {
-          status: "released",
-          releaseReason: "request_finished_without_paid_usage",
-          updatedAt: Date.now(),
-        });
-      }
-    }
-    return undefined;
-  }
-
-  if (usageReservationKey) {
-    const [existingUsage, reservation] = await Promise.all([
-      ctx.db
-        .query("tokenUsage")
-        .withIndex("by_embedding_reservation", (q) =>
-          q.eq("embeddingReservationKey", usageReservationKey),
-        )
-        .first(),
-      ctx.db
-        .query("embeddingUsageReservations")
-        .withIndex("by_reservation_key", (q) =>
-          q.eq("reservationKey", usageReservationKey),
-        )
-        .first(),
-    ]);
-    if (existingUsage) {
-      if (
-        (reservation !== null &&
-          (reservation.userId !== args.userId ||
-            reservation.repositoryId !== args.repositoryId ||
-            reservation.usageId !== existingUsage._id)) ||
-        existingUsage.userId !== args.userId ||
-        (existingUsage.repositoryId !== undefined &&
-          existingUsage.repositoryId !== args.repositoryId) ||
-        existingUsage.embeddingBillingTier !== "paid" ||
-        existingUsage.embeddingReservationAttemptToken !==
-          usageReservationAttemptToken ||
-        existingUsage.embeddingTokens !== args.tokens ||
-        existingUsage.model !== args.model ||
-        existingUsage.provider !== args.provider
-      ) {
-        throw new Error("embedding usage reservation identity mismatch");
-      }
-      return existingUsage._id;
-    }
-
-    usageReservation = reservation;
-
-    const normalFinalization =
-      reservation?.status === "pending" &&
-      reservation.providerStartedAt !== undefined &&
-      args.tokens <= reservation.providerTokenLimit;
-    const reconciliationFinalization = Boolean(
-      reconciliation &&
-      reservation &&
-      isUnresolvedPaidEmbeddingReservation(reservation, now) &&
-      args.tokens <= reservation.providerTokenLimit &&
-      reconciliation.reconciledAt <= reconciliation.retainUntil,
-    );
-    if (
-      !reservation ||
-      reservation.userId !== args.userId ||
-      reservation.repositoryId !== args.repositoryId ||
-      (reservation.provider ?? "google") !== args.provider ||
-      (reservation.model ?? LEGACY_GOOGLE_MODELS.embeddingModelId) !==
-        args.model ||
-      reservation.attemptToken !== usageReservationAttemptToken ||
-      (reconciliation ? !reconciliationFinalization : !normalFinalization)
-    ) {
-      throw new Error("embedding usage reservation is not finalizable");
-    }
-  }
-
-  // Get user's subscription to determine platform fee rate
-  const subscription = usageReservation?.subscriptionId
-    ? await ctx.db.get(usageReservation.subscriptionId)
-    : await getSubscriptionForEntitlement(ctx, args.userId, now);
-
-  const pricePer1M = getEmbeddingPricePer1M(args.provider, args.model);
-
-  // Keep quota accounting proportional to actual provider cost. Free-route
-  // calls do not consume a user's paid token allowance.
-  const equivalentTokens = Math.ceil(
-    (args.tokens * pricePer1M) / PRICING.QUOTA_REFERENCE_COST_PER_1M,
-  );
-
-  const accounting = await applyQuotaUsageAccountingInTransaction(ctx, {
-    userId: args.userId,
-    subscription,
-    totalTokens: equivalentTokens,
-    now,
-    ...(getEmbeddingQuotaSnapshot(usageReservation)
-      ? {
-          quotaSnapshot: getEmbeddingQuotaSnapshot(usageReservation),
-          requireFullDebit: true,
-        }
-      : {}),
-  });
-  const serviceFeeRate = accounting.entitlement.serviceFeeRate;
-  const costs = calculateEmbeddingCost(args.tokens, serviceFeeRate, pricePer1M);
-  const requestedRepository = await ctx.db.get(args.repositoryId);
-  const validRepository =
-    requestedRepository?.userId === args.userId &&
-    requestedRepository.disconnectCleanupPending !== true
-      ? requestedRepository
-      : null;
-
-  // Insert token usage record
-  const usageId = await insertTokenUsage(ctx, {
-    userId: args.userId,
-    ...(validRepository ? { repositoryId: validRepository._id } : {}),
-    usageType: "embedding",
-    inputTokens: equivalentTokens,
-    outputTokens: 0,
-    totalTokens: equivalentTokens,
-    embeddingTokens: args.tokens,
-    embeddingBillingTier: args.billingTier,
-    embeddingReservationKey: usageReservationKey,
-    embeddingReservationAttemptToken: usageReservationAttemptToken,
-    purchasedTokensDebited: accounting.purchasedTokensDebited,
-    ...costs,
-    model: args.model,
-    provider: args.provider,
-    serviceFeeRate,
-    createdAt: usageReservation?.providerStartedAt ?? now,
-  });
-
-  if (usageReservationKey) {
-    const reservation = await ctx.db
-      .query("embeddingUsageReservations")
-      .withIndex("by_reservation_key", (q) =>
-        q.eq("reservationKey", usageReservationKey),
-      )
-      .first();
-    if (!reservation) {
-      throw new Error("embedding usage reservation disappeared");
-    }
-    if (reservation.attemptToken !== usageReservationAttemptToken) {
-      throw new Error("embedding usage reservation ownership changed");
-    }
-    if (equivalentTokens > reservation.reservedTokens) {
-      console.error(
-        `[EmbeddingBilling] Actual paid usage exceeded its reservation for repository ${args.repositoryId}`,
-      );
-    }
-    await ctx.db.patch(reservation._id, {
-      status: "finalized",
-      usageId,
-      ...(reconciliation
-        ? {
-            reconciliation: {
-              outcome: "known_billed" as const,
-              evidenceSource: reconciliation.evidenceSource,
-              evidenceReference: reconciliation.evidenceReference,
-              actualProviderTokens: args.tokens,
-              reconciledBy: reconciliation.reconciledBy,
-              reconciledAt: reconciliation.reconciledAt,
-            },
-            expiresAt: reconciliation.retainUntil,
-          }
-        : {}),
-      updatedAt: now,
-    });
-  }
-
-  return usageId;
-}
-
-export type PaidEmbeddingUsageReconciliationArgs = {
-  reservationKey: string;
-  evidenceSource: EmbeddingUsageReconciliationEvidenceSource;
-  evidenceReference: string;
-  reconciledBy: Id<"users">;
-  outcome:
-    | { kind: "known_not_billed" }
-    | { kind: "known_billed"; actualProviderTokens: number };
-};
-
-/** Resolve one provider-started ambiguity from explicit provider evidence. */
-export async function reconcilePaidEmbeddingUsageInTransaction(
-  ctx: MutationCtx,
-  args: PaidEmbeddingUsageReconciliationArgs,
-): Promise<
-  { status: "released" } | { status: "finalized"; usageId: Id<"tokenUsage"> }
-> {
-  const evidenceReference = args.evidenceReference.trim();
-  if (
-    evidenceReference.length === 0 ||
-    evidenceReference.length >
-      EMBEDDING_RECONCILIATION_EVIDENCE_REFERENCE_MAX_LENGTH
-  ) {
-    throw new Error("A bounded provider evidence reference is required");
-  }
-
-  const reservation = await ctx.db
-    .query("embeddingUsageReservations")
-    .withIndex("by_reservation_key", (q) =>
-      q.eq("reservationKey", args.reservationKey),
-    )
-    .unique();
-  if (!reservation) {
-    throw new Error("Embedding usage reservation not found");
-  }
-
-  const evidenceProvider = args.evidenceSource.startsWith("openai_")
-    ? "openai"
-    : "google";
-  if (evidenceProvider !== (reservation.provider ?? "google"))
-    throw new Error(
-      "Embedding evidence provider does not match the reservation",
-    );
-  const priorReconciliation = reservation.reconciliation;
-  if (priorReconciliation) {
-    const evidenceMatches =
-      priorReconciliation.evidenceSource === args.evidenceSource &&
-      priorReconciliation.evidenceReference === evidenceReference;
-    if (
-      evidenceMatches &&
-      args.outcome.kind === "known_not_billed" &&
-      priorReconciliation.outcome === "known_not_billed" &&
-      reservation.status === "released" &&
-      reservation.releaseReason === "provider_reconciliation_not_billed"
-    ) {
-      return { status: "released" };
-    }
-    if (
-      evidenceMatches &&
-      args.outcome.kind === "known_billed" &&
-      priorReconciliation.outcome === "known_billed" &&
-      priorReconciliation.actualProviderTokens ===
-        args.outcome.actualProviderTokens &&
-      reservation.status === "finalized" &&
-      reservation.usageId
-    ) {
-      return { status: "finalized", usageId: reservation.usageId };
-    }
-    throw new Error("Embedding usage reservation was already reconciled");
-  }
-
-  if (!isUnresolvedPaidEmbeddingReservation(reservation, Date.now())) {
-    throw new Error(
-      "Only unresolved provider-started embedding usage can be reconciled",
-    );
-  }
-
-  const reconciledAt = Date.now();
-  const retainUntil = reconciledAt + EMBEDDING_RECONCILIATION_RETENTION_MS;
-  if (args.outcome.kind === "known_not_billed") {
-    await ctx.db.patch(reservation._id, {
-      status: "released",
-      releaseReason: "provider_reconciliation_not_billed",
-      reconciliation: {
-        outcome: "known_not_billed",
-        evidenceSource: args.evidenceSource,
-        evidenceReference,
-        reconciledBy: args.reconciledBy,
-        reconciledAt,
-      },
-      expiresAt: retainUntil,
-      updatedAt: reconciledAt,
-    });
-    return { status: "released" };
-  }
-
-  const actualProviderTokens = args.outcome.actualProviderTokens;
-  if (
-    !Number.isSafeInteger(actualProviderTokens) ||
-    actualProviderTokens <= 0 ||
-    actualProviderTokens > reservation.providerTokenLimit
-  ) {
-    throw new Error(
-      "Actual provider token usage must be positive and within the reserved input limit",
-    );
-  }
-
-  const usageId = await recordEmbeddingUsageInTransaction(ctx, {
-    userId: reservation.userId,
-    repositoryId: reservation.repositoryId,
-    tokens: actualProviderTokens,
-    model: reservation.model ?? LEGACY_GOOGLE_MODELS.embeddingModelId,
-    provider: reservation.provider ?? "google",
-    billingTier: "paid",
-    reservationKey: reservation.reservationKey,
-    reservationAttemptToken: reservation.attemptToken,
-    reconciliation: {
-      evidenceSource: args.evidenceSource,
-      evidenceReference,
-      reconciledBy: args.reconciledBy,
-      reconciledAt,
-      retainUntil,
-    },
-  });
-  if (!usageId) {
-    throw new Error("Reconciled paid embedding usage was not recorded");
-  }
-  return { status: "finalized", usageId };
-}
-
-/** Record embedding usage for repository indexing. */
-export const recordEmbeddingUsage = internalMutation({
-  args: {
-    userId: v.id("users"),
-    repositoryId: v.id("repositories"),
-    tokens: v.number(),
-    model: v.string(),
-    provider: v.union(v.literal("google"), v.literal("openai")),
-    billingTier: v.union(v.literal("free"), v.literal("paid")),
-    reservationKey: v.optional(v.string()),
-    reservationAttemptToken: v.optional(v.string()),
-  },
-  handler: recordEmbeddingUsageInTransaction,
-});
 
 const USAGE_TOTALS_BACKFILL_ROW_BUDGET = 2_000;
 const USAGE_TOTALS_BACKFILL_USER_BATCH = 100;

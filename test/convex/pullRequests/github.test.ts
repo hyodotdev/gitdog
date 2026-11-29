@@ -225,9 +225,27 @@ describe("authoritative PR snapshots", () => {
         }),
       ).rejects.toBeInstanceOf(ReviewContextLimitError);
     });
-    it("refuses a changed file over 400 KB", async () => {
+    it("reads a lockfile-sized changed file around its diff", async () => {
+      // 15,000 lines, about 560 KB, like a large yarn.lock.
+      const lockfile = lines
+        .concat(lines, lines, lines, lines)
+        .map((line) => `${line} // padding`)
+        .join("\n");
       vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry").mockResolvedValue(
-        file("x".repeat(400_001)),
+        file(lockfile),
+      );
+      const windowed = await readReviewFile(
+        access,
+        changed.filename,
+        pr.head.sha,
+        changed,
+      );
+      expect(windowed.split("\n")).toHaveLength(15_000);
+      expect(windowed.split("\n")[1499]).toContain("const value1500 = 1500;");
+    });
+    it("refuses a changed file over 1 MB", async () => {
+      vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry").mockResolvedValue(
+        file("x".repeat(1_000_001)),
       );
       await expect(
         readReviewFile(access, changed.filename, pr.head.sha, changed),

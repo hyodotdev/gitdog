@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { Helmet } from "react-helmet-async";
 import { LoadingIndicator } from "../../components/uis/LoadingIndicator";
 import { showToast } from "../../utils/signals/toast";
+import { getErrorMessage } from "../../utils/errorMessages";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../utils/cn";
 import {
@@ -299,10 +300,11 @@ export function RepositoryConnect() {
         );
         setRepos(sortedRepos);
       } catch (err) {
-        const errorMessage =
-          err instanceof Error
-            ? err.message
-            : t("repositories.connect.errors.loadFailed");
+        const errorMessage = getErrorMessage(
+          err,
+          t,
+          "repositories.connect.errors.loadFailed",
+        );
 
         if (!cancelled) {
           setError(errorMessage);
@@ -434,9 +436,7 @@ export function RepositoryConnect() {
       setVerificationRetryVersion((version) => version + 1);
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? err.message
-          : t("repositories.connect.errors.connectFailed"),
+        getErrorMessage(err, t, "repositories.connect.errors.connectFailed"),
         "error",
       );
     } finally {
@@ -794,6 +794,7 @@ export function RepositoryConnect() {
                 />
                 <input
                   type="text"
+                  aria-label={t("repositories.connect.searchPlaceholder")}
                   placeholder={t("repositories.connect.searchPlaceholder")}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
@@ -1056,17 +1057,16 @@ export function RepositoryConnect() {
                                   );
                                   navigate("/");
                                 } catch (err) {
-                                  const errorMessage =
-                                    err instanceof Error
-                                      ? err.message
-                                      : t(
-                                          "repositories.connect.errors.connectFailed",
-                                        );
+                                  const errorMessage = getErrorMessage(
+                                    err,
+                                    t,
+                                    "repositories.connect.errors.connectFailed",
+                                  );
                                   showToast(errorMessage, "error");
                                   setConnectingRepo(null);
                                 }
                               }}
-                              disabled={connectingRepo === repo.id}
+                              disabled={connectingRepo !== null}
                               className={cn(
                                 "w-full p-4 text-left group",
                                 "bg-white",

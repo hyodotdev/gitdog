@@ -2,7 +2,10 @@ import { query } from "../_generated/server";
 import { getAuthUserId } from "../_utils/auth";
 import { v } from "convex/values";
 import { checkRepositoryAccess } from "../_utils/accessControl";
-import { getInvitationUnavailableReason } from "./availability";
+import {
+  getInvitationUnavailableReason,
+  invitationExpiresAt,
+} from "./availability";
 
 export const INVITATION_QUERY_LIMIT = 500;
 
@@ -14,12 +17,15 @@ export const listPending = query({
       return [];
     }
 
-    const invitations = await ctx.db
-      .query("invitations")
-      .withIndex("by_invitee_user_and_status", (q) =>
-        q.eq("inviteeUserId", userId).eq("status", "pending"),
-      )
-      .take(INVITATION_QUERY_LIMIT);
+    const now = Date.now();
+    const invitations = (
+      await ctx.db
+        .query("invitations")
+        .withIndex("by_invitee_user_and_status", (q) =>
+          q.eq("inviteeUserId", userId).eq("status", "pending"),
+        )
+        .take(INVITATION_QUERY_LIMIT)
+    ).filter((invitation) => invitationExpiresAt(invitation) > now);
 
     // Get unique repository IDs and fetch repos in parallel
     const repoIds = [...new Set(invitations.map((inv) => inv.repositoryId))];
@@ -50,6 +56,7 @@ export const listPending = query({
       return [
         {
           ...inv,
+          expiresAt: invitationExpiresAt(inv),
           role: "viewer" as const,
           repository: {
             _id: repo._id,
@@ -96,6 +103,7 @@ export const listForRepository = query({
 
     return invitations.map((invitation) => ({
       ...invitation,
+      expiresAt: invitationExpiresAt(invitation),
       role: "viewer" as const,
     }));
   },
@@ -117,6 +125,7 @@ export const getPendingForRepository = query({
       return [];
     }
 
+    const now = Date.now();
     const invitations = await ctx.db
       .query("invitations")
       .withIndex("by_repository_and_status", (q) =>
@@ -124,9 +133,11 @@ export const getPendingForRepository = query({
       )
       .take(INVITATION_QUERY_LIMIT);
 
-    return invitations.map((invitation) => ({
-      ...invitation,
-      role: "viewer" as const,
-    }));
+    return invitations.flatMap((invitation) => {
+      const expiresAt = invitationExpiresAt(invitation);
+      return expiresAt > now
+        ? [{ ...invitation, expiresAt, role: "viewer" as const }]
+        : [];
+    });
   },
 });

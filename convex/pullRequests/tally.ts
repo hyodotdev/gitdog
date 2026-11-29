@@ -1,0 +1,145 @@
+import type { Doc } from "../_generated/dataModel";
+import {
+  hasReviewablePatch,
+  REVIEW_COVERAGE_PREVIEW,
+  type ChangedFile,
+  type Finding,
+} from "./review";
+import { presentFiles, type BatchScope } from "./scope";
+import type { ReviewResult } from "./session";
+
+type BatchResult = NonNullable<Doc<"ticketActions">["reviewBatch"]>["result"];
+
+// What a review covered so far: the groups this run reviewed added to what
+// the earlier batches of the same review recorded.
+export type ReviewTally = {
+  readonly previous: BatchResult | undefined;
+  readonly findings: Finding[];
+  findingCount: number;
+  // Changed files read at head, and changed files left without that review.
+  inspectedFiles: number;
+  uncoveredFiles: number;
+  // Uncovered files whose source could be read.
+  skippedFiles: number;
+  // Groups whose model output could not be used, and groups a safety filter
+  // declined, with the files and categories it declined.
+  failedGroups: number;
+  refusedGroups: number;
+  readonly refusedPaths: Set<string>;
+  readonly refusalCategories: Set<string>;
+  // Declined files the fallback model reviewed instead.
+  fallbackFiles: number;
+  readonly filesRead: Set<string>;
+  readonly excludedPaths: Set<string>;
+  // Digests of every changed file the batches have listed.
+  readonly fileKeys: Set<string>;
+};
+
+export function createTally(previous: BatchResult | undefined): ReviewTally {
+  return {
+    previous,
+    findings: [...(previous?.findings ?? [])],
+    findingCount: previous?.findingCount ?? 0,
+    inspectedFiles: previous?.inspectedFiles ?? 0,
+    uncoveredFiles: previous?.uncoveredFiles ?? 0,
+    skippedFiles: previous?.skippedFiles ?? 0,
+    failedGroups: previous?.failedGroups ?? 0,
+    refusedGroups: previous?.refusedGroups ?? 0,
+    refusedPaths: new Set(previous?.refusedPaths),
+    refusalCategories: new Set(previous?.refusalCategories),
+    fallbackFiles: previous?.fallbackFiles ?? 0,
+    filesRead: new Set(previous?.filesRead),
+    excludedPaths: new Set(previous?.excludedPaths),
+    fileKeys: new Set(previous?.fileKeys),
+  };
+}
+
+/** A group no model reviews: none of its files has a diff to review. */
+export function addUnreviewable(tally: ReviewTally, files: ChangedFile[]) {
+  for (const file of files) tally.excludedPaths.add(file.filename);
+  // A removed file has no added code to review.
+  tally.uncoveredFiles += presentFiles(files).length;
+}
+
+/**
+ * Adds one reviewed group's findings and coverage, and returns how many of
+ * its changed files the review inspected and left uncovered.
+ */
+export function addGroup(
+  tally: ReviewTally,
+  files: ChangedFile[],
+  result: ReviewResult,
+  windowedPaths: ReadonlySet<string>,
+): { inspected: number; uncovered: number } {
+  // Each review group decides windowing for its own reads, so the way each
+  // quoted file was seen travels with the evidence itself.
+  tally.findings.push(
+    ...result.findings.map((finding) => ({
+      ...finding,
+      evidence: finding.evidence.map((e) =>
+        e.ref === "head" ? { ...e, windowed: windowedPaths.has(e.path) } : e,
+      ),
+    })),
+  );
+  tally.findingCount += result.findings.length;
+  const inspected = new Set(
+    result.reads.filter((r) => r.ref === "head").map((r) => r.path),
+  );
+  const counts = { inspected: 0, uncovered: 0 };
+  for (const file of files) {
+    if (file.status === "removed") continue;
+    // A diff dropped for size was not reviewed even if its source was read.
+    if (hasReviewablePatch(file) && inspected.has(file.filename)) {
+      tally.inspectedFiles++;
+      counts.inspected++;
+    } else {
+      tally.uncoveredFiles++;
+      counts.uncovered++;
+      if (
+        hasReviewablePatch(file) &&
+        !result.unreadablePaths.includes(file.filename)
+      )
+        tally.skippedFiles++;
+    }
+  }
+  for (const path of result.excludedPaths) tally.excludedPaths.add(path);
+  for (const read of result.reads)
+    tally.filesRead.add(`${read.ref}:${read.path}`);
+  return counts;
+}
+
+/** What the next batch builds on, saved with this one's proposal. */
+export function batchProgress(
+  tally: ReviewTally,
+  batch: {
+    changedFiles: number;
+    mergeBaseSha: string;
+    remainingBatches: number;
+    pageLayout: string | undefined;
+    scope: BatchScope | undefined;
+  },
+) {
+  const { previous, filesRead, excludedPaths, refusalCategories } = tally;
+  return {
+    changedFiles: batch.changedFiles,
+    batchCount: (previous?.batchCount ?? 0) + 1,
+    mergeBaseSha: batch.mergeBaseSha,
+    fileKeys: [...tally.fileKeys],
+    findingCount: tally.findingCount,
+    inspectedFiles: tally.inspectedFiles,
+    uncoveredFiles: tally.uncoveredFiles,
+    ...(tally.skippedFiles ? { skippedFiles: tally.skippedFiles } : {}),
+    failedGroups: tally.failedGroups,
+    refusedGroups: tally.refusedGroups,
+    ...(refusalCategories.size
+      ? { refusalCategories: [...refusalCategories] }
+      : {}),
+    remainingBatches: batch.remainingBatches,
+    pageLayout: batch.pageLayout,
+    coverageLimited:
+      previous?.coverageLimited === true ||
+      filesRead.size > REVIEW_COVERAGE_PREVIEW ||
+      excludedPaths.size > REVIEW_COVERAGE_PREVIEW,
+    ...(batch.scope ? { scope: batch.scope } : {}),
+  };
+}

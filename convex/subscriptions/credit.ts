@@ -3,6 +3,7 @@ import type { MutationCtx } from "../_generated/server";
 import { getFreeIncludedTokens, PRICING } from "../_ai/config";
 import {
   getSubscriptionForEntitlement,
+  getUtcMonthBounds,
   hasTrustedProEntitlement,
 } from "./entitlement";
 import {
@@ -14,19 +15,9 @@ import {
 import {
   readEffectiveSubscriptionQuota,
   refreshFreeSubscriptionPeriod,
+  UnverifiedPurchasedWalletError,
 } from "./quotaEntitlement";
 import { consolidatePurchasedTokenWallet } from "./wallet";
-
-function getCurrentUtcMonthBounds(now: number): {
-  periodStart: number;
-  periodEnd: number;
-} {
-  const date = new Date(now);
-  return {
-    periodStart: Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1),
-    periodEnd: Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1),
-  };
-}
 
 export async function creditPurchasedTokens(
   ctx: MutationCtx,
@@ -42,7 +33,7 @@ export async function creditPurchasedTokens(
   }
   const subscription = await getSubscriptionForEntitlement(ctx, args.userId);
   if (!subscription) {
-    const period = getCurrentUtcMonthBounds(args.now);
+    const period = getUtcMonthBounds(args.now);
     return await ctx.db.insert("subscriptions", {
       userId: args.userId,
       plan: "free",
@@ -58,8 +49,8 @@ export async function creditPurchasedTokens(
     });
   }
 
-  await refreshFreeSubscriptionPeriod(ctx, subscription, args.now);
-
+  // Credited first, so an ended Pro period settles against a wallet that
+  // already holds these tokens, such as a pack bought to cover overage.
   await consolidatePurchasedTokenWallet(ctx, {
     userId: args.userId,
     targetSubscriptionId: subscription._id,
@@ -67,6 +58,22 @@ export async function creditPurchasedTokens(
     trialTokensToAdd: args.trial ? args.tokensToAdd : 0,
     now: args.now,
   });
+  try {
+    await refreshFreeSubscriptionPeriod(ctx, subscription, args.now);
+  } catch (error) {
+    // Paid tokens must land even while an ended Pro period cannot settle;
+    // that period stays pending, or in manual review when even the new
+    // balance cannot cover it.
+    if (
+      !(error instanceof TerminalProQuotaUnavailableError) &&
+      !(error instanceof UnverifiedPurchasedWalletError)
+    ) {
+      throw error;
+    }
+    console.warn(
+      `Credited purchased tokens for user ${args.userId} before an ended Pro period settled: ${error.message}`,
+    );
+  }
   return subscription._id;
 }
 

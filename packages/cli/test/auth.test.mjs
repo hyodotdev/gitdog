@@ -10,9 +10,10 @@ import {
   logout,
   validateAuthRedirect,
 } from "../dist/auth.js";
-import { GitdogApi } from "../dist/client.js";
+import { GitdogApi, NOT_SIGNED_IN } from "../dist/client.js";
 import { SessionStore, validateUrl } from "../dist/storage.js";
-import { CaptureUi, fixture, jwt, mockServer } from "./helpers.mjs";
+import { unreachable } from "../dist/ui.js";
+import { CaptureUi, fixture, jwt, mockServer, unusedUrl } from "./helpers.mjs";
 
 /** The CLI's saved tokens as @convex-dev/auth returns them. */
 const bundle = ({ token, refreshToken }) => ({
@@ -565,4 +566,161 @@ test("stale recovery respects another cleaner and keeps waiting callbacks exclus
   );
   assert.equal(maximum, 1);
   await assert.rejects(stat(lock), { code: "ENOENT" });
+});
+
+/** A session store in a fresh directory, saved for the given backend. */
+async function savedSession(t, apiUrl) {
+  const store = new SessionStore();
+  Object.defineProperty(store, "path", {
+    value: join(await fixture(t), "session.json"),
+  });
+  await store.save({
+    token: jwt(),
+    refreshToken: "refresh",
+    apiUrl,
+    siteUrl: "https://gitdog.dev",
+  });
+  return store;
+}
+
+/** Set GITDOG_TOKEN for one test. */
+function useToken(t, value) {
+  const old = process.env.GITDOG_TOKEN;
+  process.env.GITDOG_TOKEN = value;
+  t.after(() => {
+    if (old === undefined) delete process.env.GITDOG_TOKEN;
+    else process.env.GITDOG_TOKEN = old;
+  });
+}
+
+test("a call without a saved session uses the shared not-signed-in message", async (t) => {
+  const store = new SessionStore();
+  Object.defineProperty(store, "path", {
+    value: join(await fixture(t), "session.json"),
+  });
+  await assert.rejects(
+    new GitdogApi(
+      "https://example.convex.cloud",
+      "https://gitdog.dev",
+      store,
+    ).call("query", "users/query:getCurrentUser"),
+    (error) => error.message === NOT_SIGNED_IN,
+  );
+});
+
+test("an unreachable backend is named with the reason instead of fetch failed", async (t) => {
+  const url = await unusedUrl();
+  const store = await savedSession(t, url);
+  await assert.rejects(
+    new GitdogApi(url, "https://gitdog.dev", store).call(
+      "query",
+      "users/query:getCurrentUser",
+    ),
+    (error) => {
+      assert.equal(
+        error.message,
+        `Cannot reach Gitdog at ${url} (ECONNREFUSED). Check your network connection.`,
+      );
+      assert.equal(error.cause.message, "fetch failed");
+      return true;
+    },
+  );
+  assert.match(
+    unreachable(
+      "https://example.convex.cloud/api/query",
+      new DOMException("The operation timed out.", "TimeoutError"),
+    ).message,
+    /^The request to Gitdog at https:\/\/example\.convex\.cloud timed out\. It may still finish on the server/,
+  );
+  assert.match(
+    unreachable("https://example.convex.cloud", new TypeError("fetch failed"))
+      .message,
+    /\(fetch failed\)/,
+  );
+});
+
+test("a logout that cannot reach the server keeps the session and names logout --local", async (t) => {
+  const url = await unusedUrl();
+  const store = await savedSession(t, url);
+  await assert.rejects(
+    logout(new CaptureUi(), false, store),
+    /^Error: Cannot reach Gitdog at .*The session was not revoked; run npx gitdog@latest logout --local/,
+  );
+  assert.equal((await store.read()).refreshToken, "refresh");
+  await logout(new CaptureUi(), true, store);
+  assert.equal(await store.read(), undefined);
+});
+
+test("a damaged session names commands that still work on it", async (t) => {
+  const store = await savedSession(t, "https://trusted.convex.cloud");
+  for (const content of ["broken JSON", '{"token":"only"}', "[]"]) {
+    await writeFile(store.path, content);
+    for (const failing of [store.read(), logout(new CaptureUi(), false, store)])
+      await assert.rejects(
+        failing,
+        /^Error: The saved session is damaged\. Run npx gitdog@latest login to replace it, or npx gitdog@latest logout --local to remove it\.$/,
+      );
+  }
+  // Login saves without reading; logout --local clears without reading.
+  await store.locked(() =>
+    store.save({
+      token: jwt(),
+      refreshToken: "new",
+      apiUrl: "https://trusted.convex.cloud",
+      siteUrl: "https://gitdog.dev",
+    }),
+  );
+  assert.equal((await store.read()).refreshToken, "new");
+  await writeFile(store.path, "broken JSON");
+  await logout(new CaptureUi(), true, store);
+  assert.equal(await store.read(), undefined);
+});
+
+test("an expired GITDOG_TOKEN is reported before any request", async (t) => {
+  const server = await mockServer(t, () => ({ name: "gitdog-user" }));
+  const api = () =>
+    new GitdogApi(server.url, "https://gitdog.dev", {
+      async read() {
+        throw new Error("The saved session must not be read");
+      },
+    });
+  const expiry = Math.floor(Date.now() / 1000) - 60;
+  useToken(t, jwt(expiry));
+  await assert.rejects(
+    api().call("query", "users/query:getCurrentUser"),
+    (error) => {
+      assert.match(
+        error.message,
+        /^GITDOG_TOKEN expired at \d{4}-.*Z\. Session tokens last one hour/,
+      );
+      assert.match(error.message, /project API key \(npx gitdog@latest keys/);
+      assert.equal(
+        error.message.includes(new Date(expiry * 1000).toISOString()),
+        true,
+      );
+      return true;
+    },
+  );
+  assert.equal(server.requests.length, 0);
+
+  for (const token of [jwt(), "opaque-token-without-an-expiry"]) {
+    process.env.GITDOG_TOKEN = token;
+    assert.deepEqual(await api().call("query", "users/query:getCurrentUser"), {
+      name: "gitdog-user",
+    });
+    assert.equal(server.requests.at(-1).authorization, `Bearer ${token}`);
+  }
+});
+
+test("a token that expires mid-run stops the next request", async (t) => {
+  const server = await mockServer(t, () => ({}));
+  useToken(t, jwt());
+  const api = new GitdogApi(server.url, "https://gitdog.dev");
+  await api.call("query", "users/query:getCurrentUser");
+  process.env.GITDOG_TOKEN = jwt(1);
+  await assert.rejects(
+    api.call("query", "users/query:getCurrentUser"),
+    /GITDOG_TOKEN expired/,
+  );
+  assert.equal(server.requests.length, 1);
 });

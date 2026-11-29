@@ -60,6 +60,13 @@ export async function readEffectiveSubscriptionQuota(
   };
 }
 
+export class UnverifiedPurchasedWalletError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnverifiedPurchasedWalletError";
+  }
+}
+
 export async function refreshFreeSubscriptionPeriod(
   ctx: MutationCtx,
   subscription: Doc<"subscriptions"> | null,
@@ -70,7 +77,7 @@ export async function refreshFreeSubscriptionPeriod(
   }
   const quota = await readEffectiveSubscriptionQuota(ctx, subscription, now);
   if (!quota.verified) {
-    throw new Error(
+    throw new UnverifiedPurchasedWalletError(
       quota.reason === "usage_history_too_large"
         ? "Usage history is too large to settle the purchased-token wallet safely"
         : "Purchased-token wallet cannot be verified safely",

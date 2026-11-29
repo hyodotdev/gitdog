@@ -14,7 +14,7 @@ import { createProgram } from "../dist/commands.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { CaptureUi, fixture, repository } from "./helpers.mjs";
+import { CaptureUi, fixture, repository, unusedUrl } from "./helpers.mjs";
 
 const secret = "gdk_" + "a".repeat(64);
 const keyId = "a".repeat(32);
@@ -181,6 +181,31 @@ test("key-only HTTP calls work without a login session or bearer token", async (
   assert.deepEqual(await api.call("query", "repositories/query:list"), [
     repository,
   ]);
+});
+
+test("keys read cached files through the gateway's one action", async (t) => {
+  const url = await server(t, (_req, body) => {
+    assert.deepEqual(body, {
+      kind: "action",
+      path: "repoIndexing/fileContent:getFileContent",
+      args: { repositoryId: repository._id, filePath: "src/a.ts" },
+    });
+    return { body: { value: { filePath: "src/a.ts", content: "a" } } };
+  });
+  const file = join(await fixture(t), "key.json");
+  await saveProjectKey(file, key(url));
+  assert.deepEqual(
+    await callWithProjectKey(
+      url,
+      file,
+      undefined,
+      "action",
+      "repoIndexing/fileContent:getFileContent",
+      { repositoryId: repository._id, filePath: "src/a.ts" },
+      1000,
+    ),
+    { filePath: "src/a.ts", content: "a" },
+  );
 });
 
 test("revoked keys fail without falling back to an available owner session", async (t) => {
@@ -406,6 +431,35 @@ test("key path checks follow directory symlinks and fail closed on Git errors", 
   await assert.rejects(
     assertUntrackedKeyPath(join(directory, "secret.json")),
     /Could not verify/,
+  );
+});
+
+test("a key path check without Git installed says Git was not found", async (t) => {
+  const directory = await fixture(t);
+  const path = process.env.PATH;
+  process.env.PATH = directory;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+  await assert.rejects(
+    assertUntrackedKeyPath(join(directory, "secret.json")),
+    /^Error: Git was not found, .* omit --out to use the default private key location\.$/,
+  );
+});
+
+test("an unreachable project key endpoint is named with the reason", async () => {
+  const url = await unusedUrl();
+  await assert.rejects(
+    callWithProjectKey(
+      url,
+      undefined,
+      secret,
+      "query",
+      "repositories/query:list",
+      {},
+      5000,
+    ),
+    new RegExp(`^Error: Cannot reach Gitdog at ${url} \\(ECONNREFUSED\\)\\.`),
   );
 });
 

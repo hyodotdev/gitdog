@@ -1,6 +1,6 @@
 import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
-import { commandAccess, parseReviewCommand } from "./commands";
+import { canRunCommand, commandAccess, parseReviewCommand } from "./commands";
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -115,6 +115,6 @@ export async function handlePullRequestCommentEvent(
     githubUserId: comment.user.id as number,
     login: comment.user.login,
     command: run,
-    allowed: run !== "full_review" || access === "collaborator",
+    allowed: canRunCommand(run, access),
   });
 }

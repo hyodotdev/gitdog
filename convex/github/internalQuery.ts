@@ -400,166 +400,137 @@ export const getRepositoryRemovalJob = internalQuery({
   handler: async (ctx, args) => await ctx.db.get(args.jobId),
 });
 
-export const listDueRepositoryRemovalJobs = internalQuery({
-  args: { now: v.number() },
-  handler: async (ctx, args) =>
-    await ctx.db
-      .query("githubRepositoryRemovalJobs")
-      .withIndex("by_status_and_next_attempt", (q) =>
-        q.eq("status", "pending").lte("nextAttemptAt", args.now),
-      )
-      .take(25),
-});
-
-export const listStaleInstallationAccessRemovals = internalQuery({
-  args: { staleBefore: v.number() },
-  handler: async (ctx, args) => {
-    const installations = await ctx.db
-      .query("githubInstallations")
-      .withIndex("by_access_removal_phase_and_updated_at", (q) =>
-        q
-          .eq("repositoryAccessRemovalPhase", "pausing")
-          .lte("updatedAt", args.staleBefore),
-      )
-      .take(25);
-    return installations.flatMap((installation) => {
-      const generation = installation.repositoryAccessRemovalGeneration;
-      const cursor = installation.repositoryAccessRemovalCursor;
-      if (
-        generation === undefined ||
-        cursor === undefined ||
-        installation.accessSuspendedAt !== generation
-      ) {
-        return [];
-      }
-      return [
-        { installationId: installation.installationId, generation, cursor },
-      ];
-    });
-  },
-});
+// The recovery crons in internalMutation.ts read these in their own
+// transaction, so an idle run is a single function call.
+export async function listStaleInstallationAccessRemovals(
+  ctx: QueryCtx,
+  staleBefore: number,
+) {
+  const installations = await ctx.db
+    .query("githubInstallations")
+    .withIndex("by_access_removal_phase_and_updated_at", (q) =>
+      q
+        .eq("repositoryAccessRemovalPhase", "pausing")
+        .lte("updatedAt", staleBefore),
+    )
+    .take(25);
+  return installations.flatMap((installation) => {
+    const generation = installation.repositoryAccessRemovalGeneration;
+    const cursor = installation.repositoryAccessRemovalCursor;
+    if (
+      generation === undefined ||
+      cursor === undefined ||
+      installation.accessSuspendedAt !== generation
+    ) {
+      return [];
+    }
+    return [
+      { installationId: installation.installationId, generation, cursor },
+    ];
+  });
+}
 
 const FAILED_WEBHOOK_ATTESTATION_RECOVERY_LIMIT = 25;
 
 /** Read a bounded batch of stale in-flight and terminal webhook attestations. */
-export const listStaleInstallationWebhookAccessStateAttestations =
-  internalQuery({
-    args: { now: v.number() },
-    handler: async (ctx, args) => {
-      return (
-        await ctx.db
-          .query("githubInstallations")
-          .withIndex("by_webhook_attestation_next_attempt", (q) =>
-            q
-              .gt("webhookAccessStateAttestationNextAttemptAt", 0)
-              .lte("webhookAccessStateAttestationNextAttemptAt", args.now),
-          )
-          .take(FAILED_WEBHOOK_ATTESTATION_RECOVERY_LIMIT)
-      ).flatMap((installation) => {
-        const generation = installation.webhookAccessStateAttestationGeneration;
-        const retryCount = installation.webhookAccessStateAttestationRetryCount;
-        if (
-          generation === undefined ||
-          retryCount === undefined ||
-          installation.accessSuspendedAt !== generation ||
-          installation.webhookAccessStateAttestationNextAttemptAt === undefined
-        ) {
-          return [];
-        }
-        return [
-          {
-            installationId: installation.installationId,
-            generation,
-            expectedRetryCount: retryCount,
-            expectedFailure:
-              installation.webhookAccessStateAttestationFailure ?? null,
-          },
-        ];
-      });
-    },
+export async function listStaleInstallationWebhookAccessStateAttestations(
+  ctx: QueryCtx,
+  now: number,
+) {
+  return (
+    await ctx.db
+      .query("githubInstallations")
+      .withIndex("by_webhook_attestation_next_attempt", (q) =>
+        q
+          .gt("webhookAccessStateAttestationNextAttemptAt", 0)
+          .lte("webhookAccessStateAttestationNextAttemptAt", now),
+      )
+      .take(FAILED_WEBHOOK_ATTESTATION_RECOVERY_LIMIT)
+  ).flatMap((installation) => {
+    const generation = installation.webhookAccessStateAttestationGeneration;
+    const retryCount = installation.webhookAccessStateAttestationRetryCount;
+    if (
+      generation === undefined ||
+      retryCount === undefined ||
+      installation.accessSuspendedAt !== generation ||
+      installation.webhookAccessStateAttestationNextAttemptAt === undefined
+    ) {
+      return [];
+    }
+    return [
+      {
+        installationId: installation.installationId,
+        generation,
+        expectedRetryCount: retryCount,
+        expectedFailure:
+          installation.webhookAccessStateAttestationFailure ?? null,
+      },
+    ];
   });
+}
 
-export const listStaleRepositoryAccessReconciliations = internalQuery({
-  args: { now: v.number(), staleBefore: v.number() },
-  returns: v.array(
-    v.union(
-      v.object({
-        installationId: v.number(),
-        epoch: v.number(),
-        phase: v.literal("fetching"),
-        expectedRetryCount: v.number(),
-        expectedNextAttemptAt: v.number(),
-      }),
-      v.object({
-        installationId: v.number(),
-        epoch: v.number(),
-        phase: v.literal("finalizing"),
-      }),
-    ),
-  ),
-  handler: async (
-    ctx,
-    args,
-  ): Promise<StaleRepositoryAccessReconciliation[]> => {
-    const [fetching, finalizing] = await Promise.all([
-      ctx.db
-        .query("githubInstallations")
-        .withIndex("by_reconciliation_phase_and_next_attempt", (q) =>
-          q
-            .eq("repositoryAccessReconciliationPhase", "fetching")
-            .gt("repositoryAccessReconciliationNextAttemptAt", 0)
-            .lte("repositoryAccessReconciliationNextAttemptAt", args.now),
-        )
-        .take(25),
-      ctx.db
-        .query("githubInstallations")
-        .withIndex("by_reconciliation_phase_and_updated_at", (q) =>
-          q
-            .eq("repositoryAccessReconciliationPhase", "finalizing")
-            .lte("updatedAt", args.staleBefore),
-        )
-        .take(25),
-    ]);
-    const reconciliations: StaleRepositoryAccessReconciliation[] = [];
-    for (const installation of fetching) {
-      const epoch = installation.repositoryAccessReconciliationEpoch;
-      const expectedRetryCount =
-        installation.repositoryAccessReconciliationRetryCount;
-      const expectedNextAttemptAt =
-        installation.repositoryAccessReconciliationNextAttemptAt;
-      if (
-        epoch === undefined ||
-        installation.repositoryAccessReconciliationPhase !== "fetching" ||
-        expectedRetryCount === undefined ||
-        expectedNextAttemptAt === undefined
-      ) {
-        continue;
-      }
-      reconciliations.push({
-        installationId: installation.installationId,
-        epoch,
-        phase: "fetching",
-        expectedRetryCount,
-        expectedNextAttemptAt,
-      });
+export async function listStaleRepositoryAccessReconciliations(
+  ctx: QueryCtx,
+  args: { now: number; staleBefore: number },
+): Promise<StaleRepositoryAccessReconciliation[]> {
+  const [fetching, finalizing] = await Promise.all([
+    ctx.db
+      .query("githubInstallations")
+      .withIndex("by_reconciliation_phase_and_next_attempt", (q) =>
+        q
+          .eq("repositoryAccessReconciliationPhase", "fetching")
+          .gt("repositoryAccessReconciliationNextAttemptAt", 0)
+          .lte("repositoryAccessReconciliationNextAttemptAt", args.now),
+      )
+      .take(25),
+    ctx.db
+      .query("githubInstallations")
+      .withIndex("by_reconciliation_phase_and_updated_at", (q) =>
+        q
+          .eq("repositoryAccessReconciliationPhase", "finalizing")
+          .lte("updatedAt", args.staleBefore),
+      )
+      .take(25),
+  ]);
+  const reconciliations: StaleRepositoryAccessReconciliation[] = [];
+  for (const installation of fetching) {
+    const epoch = installation.repositoryAccessReconciliationEpoch;
+    const expectedRetryCount =
+      installation.repositoryAccessReconciliationRetryCount;
+    const expectedNextAttemptAt =
+      installation.repositoryAccessReconciliationNextAttemptAt;
+    if (
+      epoch === undefined ||
+      installation.repositoryAccessReconciliationPhase !== "fetching" ||
+      expectedRetryCount === undefined ||
+      expectedNextAttemptAt === undefined
+    ) {
+      continue;
     }
-    for (const installation of finalizing) {
-      const epoch = installation.repositoryAccessReconciliationEpoch;
-      if (
-        epoch === undefined ||
-        installation.repositoryAccessReconciliationPhase !== "finalizing"
-      ) {
-        continue;
-      }
-      reconciliations.push({
-        installationId: installation.installationId,
-        epoch,
-        phase: "finalizing",
-      });
+    reconciliations.push({
+      installationId: installation.installationId,
+      epoch,
+      phase: "fetching",
+      expectedRetryCount,
+      expectedNextAttemptAt,
+    });
+  }
+  for (const installation of finalizing) {
+    const epoch = installation.repositoryAccessReconciliationEpoch;
+    if (
+      epoch === undefined ||
+      installation.repositoryAccessReconciliationPhase !== "finalizing"
+    ) {
+      continue;
     }
-    return reconciliations;
-  },
-});
+    reconciliations.push({
+      installationId: installation.installationId,
+      epoch,
+      phase: "finalizing",
+    });
+  }
+  return reconciliations;
+}
 
 export const getConnectedGitHubRepositoryIdsForUser = internalQuery({
   args: {

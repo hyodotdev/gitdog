@@ -3,8 +3,13 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { v } from "convex/values";
 import { validateAiResponse } from "../_ai/responseValidation";
+import { CHANGE_REQUEST_PREFIX } from "../_ai/untrustedText";
 import { getRepositoryAiReadiness } from "../repositories/aiReadiness";
 import { normalizeGitdogMentionBody } from "../github/helpers";
+import {
+  ASSISTANT_TRIGGER_PAUSED_MESSAGE,
+  claimAssistantTrigger,
+} from "../githubTriggers/limits";
 import {
   getExactGitHubInstallation,
   isGitHubInstallationReady,
@@ -20,8 +25,11 @@ import {
   CLAIMED_EXECUTION_RECOVERY_GRACE_MS,
   CLAIMED_EXECUTION_RECOVERY_LEASE_MS,
   CLAIMED_EXECUTION_RECOVERY_TTL_MS,
+  findUnsafeResponseMarkup,
+  responseMentionAllowList,
   stripExecutionMarkers,
 } from "./executionRecovery";
+import { hasAnswerForCurrentContent } from "./internalQuery";
 
 type FollowUpActionCandidate = {
   _id: string;
@@ -1490,7 +1498,7 @@ export const requestChangesForAction = internalMutation({
 
     nextChatHistory.push({
       role: "user" as const,
-      content: `Request changes: ${args.feedback}`,
+      content: `${CHANGE_REQUEST_PREFIX}${args.feedback}`,
       timestamp: now,
     });
 
@@ -1534,6 +1542,26 @@ export const requestChangesForAction = internalMutation({
         { actionId: args.actionId },
       );
     }
+  },
+});
+
+const TOKEN_LIMIT_NOTICE_INTERVAL_MS = 24 * 60 * 60_000;
+
+/** Allow one token limit notice a day per repository. */
+export const claimTokenLimitNotice = internalMutation({
+  args: { repositoryId: v.id("repositories") },
+  handler: async (ctx, args) => {
+    const repository = await ctx.db.get(args.repositoryId);
+    const now = Date.now();
+    if (
+      !repository ||
+      (repository.tokenLimitNoticeAt !== undefined &&
+        repository.tokenLimitNoticeAt > now - TOKEN_LIMIT_NOTICE_INTERVAL_MS)
+    ) {
+      return false;
+    }
+    await ctx.db.patch(repository._id, { tokenLimitNoticeAt: now });
+    return true;
   },
 });
 
@@ -1630,6 +1658,7 @@ function containsNonAsciiLetter(value: string): boolean {
 export function evaluateAutoPublishEligibility(
   proposedChanges: unknown,
   actionType?: string,
+  ticketAuthor?: string,
 ): AutoPublishDecision {
   if (!isRecord(proposedChanges)) {
     return { eligible: false, reasons: ["missing proposed changes"] };
@@ -1719,6 +1748,16 @@ export function evaluateAutoPublishEligibility(
     if (containsNonAsciiLetter(suggestedResponse)) {
       reasons.push("non-English responses require manual review");
     }
+    const markup = findUnsafeResponseMarkup(
+      suggestedResponse,
+      responseMentionAllowList(ticketAuthor, proposedChanges),
+    );
+    if (markup.mentions.length > 0) {
+      reasons.push("response mentions someone other than the participants");
+    }
+    if (markup.imageOrHtml) {
+      reasons.push("response contains an image or raw HTML");
+    }
 
     const responseValidation = validateAiResponse(
       suggestedResponse,
@@ -1790,6 +1829,7 @@ async function completeActionWithResultsInTransaction(
   const autoPublishDecision = evaluateAutoPublishEligibility(
     args.proposedChanges,
     action.actionType,
+    access.workflow.ticket.githubAuthor,
   );
   if (!autoPublishDecision.eligible && !args.requireApproval) {
     console.warn(
@@ -1823,6 +1863,7 @@ async function scheduleInitialAnswerInTransaction(
   ctx: MutationCtx,
   workflow: ActiveTicketWorkflow,
 ): Promise<void> {
+  if (await hasAnswerForCurrentContent(ctx, workflow.ticket)) return;
   const readiness = getRepositoryAiReadiness(workflow.repository);
   const now = Date.now();
   const answerActionId = await ctx.db.insert("ticketActions", {
@@ -1995,29 +2036,6 @@ export const addChatMessage = internalMutation({
   },
 });
 
-/**
- * Set user feedback (for request changes)
- */
-export const setUserFeedback = internalMutation({
-  args: {
-    actionId: v.id("ticketActions"),
-    feedback: v.string(),
-  },
-  handler: async (ctx, args) => {
-    const action = await ctx.db.get(args.actionId);
-    if (!action) throw new Error("Action not found");
-    const access = await getActiveTicketWorkflow(ctx, action.ticketId);
-    if (!access.active) throw new Error(access.reason);
-    await cancelResultRecovery(ctx, action);
-    await ctx.db.patch(action._id, {
-      userFeedback: args.feedback,
-      status: "pending", // Reset to pending for regeneration
-      proposalVersion: action.proposalVersion + 1,
-      ...clearedResultRecovery(),
-    });
-  },
-});
-
 /** Complete only the exact execution claim that performed or reconciled it. */
 export const completeClaimedExecution = internalMutation({
   args: {
@@ -2059,6 +2077,8 @@ export const createFollowUp = internalMutation({
     ticketId: v.id("tickets"),
     commentId: v.number(),
     requestedByUserId: v.optional(v.id("users")),
+    // The commenter's GitHub user id, counted against their request limit.
+    githubUserId: v.optional(v.number()),
     commentNodeId: v.optional(v.string()), // GraphQL node ID for replying
     commentBody: v.string(),
     commentAuthor: v.string(),
@@ -2112,6 +2132,15 @@ export const createFollowUp = internalMutation({
       now,
     );
 
+    const accepted =
+      args.githubUserId === undefined ||
+      (await claimAssistantTrigger(ctx, {
+        repository: access.workflow.repository,
+        githubUserId: args.githubUserId,
+        authorAssociation: args.commentAuthorRole,
+        source: "follow_up",
+      }));
+
     // Create a follow-up action with the chat history
     const actionId = await ctx.db.insert("ticketActions", {
       ticketId: args.ticketId,
@@ -2128,9 +2157,20 @@ export const createFollowUp = internalMutation({
         authorRole: args.commentAuthorRole,
       },
       proposalVersion: 1,
-      status: "pending",
+      ...(accepted
+        ? { status: "pending" as const }
+        : {
+            status: "failed" as const,
+            errorMessage: ASSISTANT_TRIGGER_PAUSED_MESSAGE,
+            completedAt: now,
+          }),
       createdAt: now,
     });
+    // The failed row still drops a redelivery of the same comment.
+    if (!accepted) {
+      console.log("Follow-up requester is paused, skipping AI processing");
+      return null;
+    }
 
     await armPendingGeneration(
       ctx,

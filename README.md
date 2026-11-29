@@ -102,9 +102,12 @@ still keep it from approving.
 
 A pull request review with no findings and nothing left open needs no approval.
 It posts at once and
-approves the reviewed commit when every changed file was reviewed, no review
-thread from anyone is open, no reviewer has requested changes, and nothing from
-the discussion is left unaddressed. A later push, including updating the
+approves the reviewed commit when the pull request's author has write access
+to the repository, every changed file was
+reviewed, no review thread from anyone is open, no reviewer has requested
+changes, and nothing from the discussion is left unaddressed. Anyone else's
+pull request, such as one from a fork, gets the same review as a comment,
+never an approval. A later push, including updating the
 branch, withdraws that approval until the new commits are reviewed.
 
 ## Pull request commands
@@ -126,7 +129,8 @@ After that, ask for more in a pull request comment or from the CLI:
   (`@coderabbitai review @gitdogai review`). Replies inside a review thread
   are not read.
 - **Who**: collaborators can run every command. The pull request author, who
-  may work from a fork, can run all but `full review`.
+  may work from a fork, can run `review` and `help`, but not `full review` or
+  `resolve`.
 - **Other names**: `@gitdogbot` (the app's former name), `@gitdogdev` and
   `@gitdog` work too, in commands and in issue or discussion mentions. `@gitdog`
   also notifies the GitHub user of that name, so `@gitdogai` is preferred.
@@ -141,14 +145,24 @@ After that, ask for more in a pull request comment or from the CLI:
   such as Dependabot are not reviewed.
 
 In an issue or discussion, mention `@gitdogai` with a question to get a reply
-grounded in the repository.
+grounded in the repository. Mentions in quoted replies and code are ignored.
+Each new issue or discussion, content edit and mention counts toward the same
+per-person limit as pull request commands (10 an hour or 40 a day per
+repository, then a 24-hour pause). Edits are answered once they settle for 90
+seconds, and content written or edited by bots is ignored. A reply notifies
+only the issue author, the person it answers and the repository's maintainers;
+with approval off, a reply that mentions anyone else or contains an image or
+raw HTML still waits for your approval. When your token limit is reached,
+Gitdog says so on at most one issue or discussion a day per repository,
+without your usage numbers.
 
 ## Plans
 
 Start with 100K one-time trial tokens, no credit card required. After that, use
 Pro (2.4M tokens a month), prepaid token packs, or your own Anthropic or OpenAI
-API key. Gitdog runs on Claude Opus 5.5, and each Opus token counts as 2 Gitdog
-tokens. Work on your own key never uses Gitdog tokens. See
+API key. Gitdog runs on Claude Opus 5.5, where each token counts as 2 Gitdog
+tokens, until 2027-01-17 15:00 UTC, and on GPT-6.2 Sol after that or when
+Claude credit runs out. Work on your own key never uses Gitdog tokens. See
 [AI models and pricing](docs/ai-models.md).
 
 ## Your Anthropic and OpenAI keys
@@ -162,8 +176,8 @@ If you bring your own provider key, this is exactly how Gitdog handles it:
   or browser storage, and the CLI never reads your local Claude Code or Codex
   credentials (`~/.claude`, `~/.codex`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`).
 - **Transport**: HTTPS, with redirects refused, to the Gitdog backend you use
-  (plain HTTP only to a localhost backend you chose yourself). The CLI names
-  any non-default backend before it reads the key.
+  (plain HTTP only to a localhost backend you chose yourself). The CLI asks
+  you to confirm any non-default backend before it reads the key.
 - **Validation**: one request to the provider's own model endpoint; the
   response body is discarded.
 - **Storage**: encrypted with AES-256-GCM, a fresh IV per save, and bound to

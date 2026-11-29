@@ -9,6 +9,7 @@ import { LoadingIndicator } from "../../../components/uis/LoadingIndicator";
 import { NotFoundPage } from "../../not-found";
 import { cn } from "../../../utils/cn";
 import { showToast } from "../../../utils/signals/toast";
+import { getErrorMessage } from "../../../utils/errorMessages";
 import { StatCard } from "../components/StatCard";
 import { SubscriptionRow } from "./SubscriptionRow";
 import { PurchaseHistoryCard } from "./PurchaseHistoryCard";
@@ -202,10 +203,7 @@ export function AdminPaymentsPage() {
       }
       clearAction();
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : t("common.error"),
-        "error",
-      );
+      showToast(getErrorMessage(error, t), "error");
     } finally {
       setIsSubmitting(false);
     }

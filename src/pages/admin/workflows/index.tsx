@@ -104,7 +104,7 @@ export function AdminWorkflowsPage() {
             >
               <StatCard
                 label={t("admin.workflows.stats.total")}
-                value={stats.total}
+                value={stats.isPartial ? `${stats.total}+` : stats.total}
                 icon={<Activity size={20} />}
               />
               <StatCard

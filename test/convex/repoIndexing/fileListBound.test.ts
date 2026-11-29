@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { api, internal } from "../../../convex/_generated/api";
 import schema from "../../../convex/schema";
+import { REMOVED_FILE_MAP_VERSION } from "../../../convex/repoIndexing/fileMaps";
 import { asUser } from "../../helpers/auth";
 
 const modules = {
@@ -10,6 +11,10 @@ const modules = {
     import("../../../convex/_generated/api"),
   "../../../convex/repoIndexing/query.ts": () =>
     import("../../../convex/repoIndexing/query"),
+  "../../../convex/repoIndexing/fileContent.ts": () =>
+    import("../../../convex/repoIndexing/fileContent"),
+  "../../../convex/repoIndexing/fileMaps.ts": () =>
+    import("../../../convex/repoIndexing/fileMaps"),
   "../../../convex/repoIndexing/internalAction.ts": () =>
     import("../../../convex/repoIndexing/internalAction"),
   "../../../convex/repoIndexing/internalQuery.ts": () =>
@@ -184,11 +189,51 @@ describe("repository query bounds", () => {
     const authenticated = await asUser(t, fixture.userId);
 
     await expect(
-      authenticated.query(api.repoIndexing.query.getFileContent, {
+      authenticated.action(api.repoIndexing.fileContent.getFileContent, {
         repositoryId: fixture.repositoryId,
         filePath: "src/private.ts",
       }),
-    ).resolves.toMatchObject({ filePath: "src/private.ts" });
+    ).resolves.toEqual({
+      filePath: "src/private.ts",
+      sha256: "private-sha",
+      language: "TypeScript",
+      size: 14,
+      isText: true,
+      content: "private source",
+      truncated: false,
+    });
+    const stranger = await t.run((ctx) => ctx.db.insert("users", {}));
+    await expect(
+      (await asUser(t, stranger)).action(
+        api.repoIndexing.fileContent.getFileContent,
+        { repositoryId: fixture.repositoryId, filePath: "src/private.ts" },
+      ),
+    ).resolves.toBeNull();
+
+    // A path that left the tree is gone before its cleanup deletes the row.
+    const setIndexVersion = (indexVersion: number) =>
+      t.run(async (ctx) => {
+        const fileMap = await ctx.db
+          .query("repoFileMap")
+          .withIndex("by_repository", (q) =>
+            q.eq("repositoryId", fixture.repositoryId),
+          )
+          .unique();
+        await ctx.db.patch(fileMap!._id, { indexVersion });
+      });
+    await setIndexVersion(REMOVED_FILE_MAP_VERSION);
+    await expect(
+      authenticated.action(api.repoIndexing.fileContent.getFileContent, {
+        repositoryId: fixture.repositoryId,
+        filePath: "src/private.ts",
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      authenticated.query(api.repoIndexing.query.getFileList, {
+        repositoryId: fixture.repositoryId,
+      }),
+    ).resolves.toEqual([]);
+    await setIndexVersion(1);
 
     await t.run(async (ctx) => {
       await ctx.db.patch(fixture.installationId, {
@@ -198,7 +243,7 @@ describe("repository query bounds", () => {
       });
     });
     await expect(
-      authenticated.query(api.repoIndexing.query.getFileContent, {
+      authenticated.action(api.repoIndexing.fileContent.getFileContent, {
         repositoryId: fixture.repositoryId,
         filePath: "src/private.ts",
       }),
@@ -220,7 +265,7 @@ describe("repository query bounds", () => {
       });
     });
     await expect(
-      authenticated.query(api.repoIndexing.query.getFileContent, {
+      authenticated.action(api.repoIndexing.fileContent.getFileContent, {
         repositoryId: fixture.repositoryId,
         filePath: "src/private.ts",
       }),

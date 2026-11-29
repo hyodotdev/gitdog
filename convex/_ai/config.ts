@@ -13,8 +13,6 @@ export const LEGACY_GOOGLE_MODELS = {
   chatModelId: "gemini-2.5-flash",
   chatInputPer1M: 0.3,
   chatOutputPer1M: 2.5,
-  embeddingModelId: "gemini-embedding-2",
-  embeddingPer1M: 0.2,
 } as const;
 
 // 2027-01-18 00:00 Asia/Seoul. This is an exclusive, immutable deadline.
@@ -255,27 +253,28 @@ export function userKeyModel(
   };
 }
 
+function generationQuotaWeight(modelId: string): number {
+  const entry = CHAT_MODELS[modelId];
+  if (!entry) throw new Error(`${modelId} has no chat pricing`);
+  return entry.quotaWeight;
+}
+
 /**
- * Quota weight held by every chat reservation: the highest weight among the
- * models a Gitdog request may be routed to, so a reservation stays valid
- * whichever provider serves it.
+ * Quota weight held by a new chat reservation: the highest weight among the
+ * models a Gitdog request may be routed to at `now`, so the reservation stays
+ * valid whichever provider serves it. Once the Claude route has ended only
+ * the fallback model can serve.
  */
-export const RESERVATION_QUOTA_WEIGHT = Math.max(
-  ...Object.values(GENERATION_MODELS).map((model) => {
-    const entry = CHAT_MODELS[model.modelId];
-    if (!entry) throw new Error(`${model.modelId} has no chat pricing`);
-    return entry.quotaWeight;
-  }),
-);
-
-// ============================================
-// TOKEN PRICING (per 1M tokens in USD)
-// ============================================
-
-export const TOKEN_PRICING = {
-  // Stable cost unit used to translate non-chat provider spend into quota tokens.
-  QUOTA_REFERENCE_COST_PER_1M: 1,
-} as const;
+export function getReservationQuotaWeight(now: number = Date.now()): number {
+  if (now >= CLAUDE_API_ENDS_AT) {
+    return generationQuotaWeight(GENERATION_MODELS.openai.modelId);
+  }
+  return Math.max(
+    ...Object.values(GENERATION_MODELS).map((model) =>
+      generationQuotaWeight(model.modelId),
+    ),
+  );
+}
 
 // ============================================
 // SUBSCRIPTION LIMITS
@@ -285,7 +284,7 @@ export const TOKEN_LIMITS = {
   // One-time trial credit granted on sign-in (stored as prepaid tokens).
   // Enough for a few issue and discussion replies and small pull request
   // reviews; Opus 5.5 counts twice. Large PRs are reviewed in batches that
-  // each hold REVIEW_BATCH_TOKEN_ESTIMATE (200K at Opus's weight) up front,
+  // each hold reviewBatchTokenEstimate() (200K at Opus's weight) up front,
   // so a trial alone cannot start one; the owner's own key has no such limit.
   TRIAL_TOKENS: 100_000,
 
@@ -348,11 +347,6 @@ export const SUBSCRIPTION_PRICES = {
 // ============================================
 
 export const PRICING = {
-  QUOTA_REFERENCE_COST_PER_1M: TOKEN_PRICING.QUOTA_REFERENCE_COST_PER_1M,
-
-  // Embeddings are retired; this prices historical usage rows only.
-  OPENAI_EMBEDDING_PER_1M: 0.02,
-
   // Platform fees
   PLATFORM_FEE_FREE: PLATFORM_FEES.FREE,
   PLATFORM_FEE_PRO: PLATFORM_FEES.PRO,
@@ -370,17 +364,3 @@ export const PRICING = {
   TOKEN_PACK_SMALL_PRICE: SUBSCRIPTION_PRICES.TOKEN_PACK_SMALL,
   TOKEN_PACK_LARGE_PRICE: SUBSCRIPTION_PRICES.TOKEN_PACK_LARGE,
 } as const;
-
-export function getEmbeddingPricePer1M(
-  provider: "google" | "openai",
-  model: string,
-): number {
-  if (
-    provider === LEGACY_GOOGLE_MODELS.provider &&
-    model === LEGACY_GOOGLE_MODELS.embeddingModelId
-  )
-    return LEGACY_GOOGLE_MODELS.embeddingPer1M;
-  if (provider === "openai" && model === "text-embedding-3-small")
-    return PRICING.OPENAI_EMBEDDING_PER_1M;
-  throw new Error("Unsupported embedding provider/model identity");
-}

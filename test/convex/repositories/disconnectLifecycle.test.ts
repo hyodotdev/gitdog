@@ -324,6 +324,29 @@ describe("repository lifecycle fencing", () => {
         outcome: "accepted",
         createdAt: now,
       });
+      await ctx.db.insert("assistantTriggers", {
+        repositoryId,
+        githubUserId: 7,
+        source: "issue",
+        outcome: "accepted",
+        createdAt: now,
+      });
+      const keyId = await ctx.db.insert("projectApiKeys", {
+        repositoryId,
+        userId,
+        name: "CI key",
+        tokenHash: "a".repeat(64),
+        prefix: "gdk_aaaaaaaa",
+        scopes: ["read"],
+        createdAt: now,
+        expiresAt: now + 86_400_000,
+      });
+      await ctx.db.insert("projectApiKeyRequestWindows", {
+        keyId,
+        repositoryId,
+        windowStartedAt: now,
+        count: 1,
+      });
       for (let index = 0; index < 55; index++) {
         await ctx.db.insert("repoChunks", {
           repositoryId,
@@ -612,6 +635,14 @@ describe("repository lifecycle fencing", () => {
         .query("pullRequestCommands")
         .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
         .collect(),
+      triggers: await ctx.db
+        .query("assistantTriggers")
+        .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
+        .collect(),
+      keyRequests: await ctx.db
+        .query("projectApiKeyRequestWindows")
+        .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
+        .collect(),
       reviewRecords: await ctx.db
         .query("reviewRecords")
         .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
@@ -659,6 +690,8 @@ describe("repository lifecycle fencing", () => {
       queueStorageUrl: await ctx.storage.getUrl(seeded.queueStorageId),
     }));
     expect(final.commands).toHaveLength(0);
+    expect(final.triggers).toHaveLength(0);
+    expect(final.keyRequests).toHaveLength(0);
     expect(final.reviewRecords).toHaveLength(0);
     expect(final.repository).toBeNull();
     expect(final.chunks).toHaveLength(0);

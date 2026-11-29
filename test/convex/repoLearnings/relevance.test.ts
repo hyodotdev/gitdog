@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
 import {
-  getLearningEmbeddingPolicy,
   getLearningSearchLimit,
   isRelevantLearningScore,
-  mergeLearningResults,
   MIN_LEARNING_RELEVANCE_SCORE,
+  selectLearningResults,
 } from "../../../convex/repoLearnings/action";
 import {
   buildLearningContextForProvenance,
@@ -52,52 +51,23 @@ describe("repository learning relevance", () => {
     expect(getLearningSearchLimit(100)).toBe(20);
   });
 
-  it("defaults missing repository metadata to paid-only routing", () => {
-    expect(getLearningEmbeddingPolicy(null)).toEqual({
-      route: "paid",
-      allowPaidFallback: false,
-    });
-  });
+  it("deduplicates keyword results within the requested limit", () => {
+    const first = makeLearning("learning-1", "First match");
+    const second = makeLearning("learning-2", "Second match");
+    const third = makeLearning("learning-3", "Third match");
 
-  it("uses the paid route for every repository", () => {
-    expect(
-      getLearningEmbeddingPolicy({
-        githubVisibility: "public",
-        licenseSpdxId: "MIT",
-        licenseOsiApproved: true,
-      }),
-    ).toEqual({ route: "paid", allowPaidFallback: false });
-    expect(
-      getLearningEmbeddingPolicy({
-        githubVisibility: "public",
-      }),
-    ).toEqual({ route: "paid", allowPaidFallback: false });
-    expect(
-      getLearningEmbeddingPolicy({
-        githubVisibility: "private",
-        licenseSpdxId: "MIT",
-        licenseOsiApproved: true,
-      }),
-    ).toEqual({ route: "paid", allowPaidFallback: false });
-  });
-
-  it("deduplicates vector and keyword results within the requested limit", () => {
-    const vectorLearning = makeLearning("learning-1", "Vector match");
-    const keywordLearning = makeLearning("learning-2", "Keyword match");
-
-    const merged = mergeLearningResults(
-      [{ ...vectorLearning, score: 0.92 }],
-      [vectorLearning, keywordLearning],
+    const results = selectLearningResults(
+      [first, first, second, third],
       2,
       "private_user_input",
     );
 
-    expect(merged.map((learning) => learning._id)).toEqual([
-      vectorLearning._id,
-      keywordLearning._id,
+    expect(results.map((learning) => learning._id)).toEqual([
+      first._id,
+      second._id,
     ]);
-    expect(merged.map((learning) => learning.score)).toEqual([
-      0.92,
+    expect(results.map((learning) => learning.score)).toEqual([
+      MIN_LEARNING_RELEVANCE_SCORE,
       MIN_LEARNING_RELEVANCE_SCORE,
     ]);
   });
@@ -113,11 +83,7 @@ describe("repository learning relevance", () => {
       "Private dashboard guidance",
       "private_user_input",
     );
-    const publicResults = mergeLearningResults(
-      [
-        { ...privateLearning, score: 0.99 },
-        { ...publicLearning, score: 0.9 },
-      ],
+    const publicResults = selectLearningResults(
       [privateLearning, publicLearning],
       5,
       "public_github",
@@ -146,8 +112,7 @@ describe("repository learning relevance", () => {
       ),
     ];
 
-    const results = mergeLearningResults(
-      [],
+    const results = selectLearningResults(
       learnings,
       learnings.length,
       "private_user_input",

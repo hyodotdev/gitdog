@@ -18,6 +18,7 @@ import { requireStrictCurrentAiLegalAttestation } from "../legalAttestation";
 import { ChatBillingError } from "../chatBilling";
 import { getConfiguredGitdogMention } from "../../github/botIdentity";
 import { normalizeGitdogMentionBody } from "../../github/helpers";
+import { githubTextBlock, UNTRUSTED_TEXT_RULE } from "../untrustedText";
 
 /**
  * Check if a response seems incomplete or truncated
@@ -65,6 +66,8 @@ function isResponseIncomplete(response: string): boolean {
 // Built per call so a GITHUB_APP_SLUG change applies without a redeploy.
 function agenticSystemPrompt(): string {
   return `You are ${getConfiguredGitdogMention() ?? "the Gitdog bot"}, an AI-powered GitHub assistant analyzing issues for THIS SPECIFIC REPOSITORY.
+
+${UNTRUSTED_TEXT_RULE}
 
 ## ⛔ ABSOLUTE PROHIBITION - NEVER VIOLATE ⛔
 
@@ -716,6 +719,21 @@ const ISSUE_ANALYSIS_TYPES = new Set([
 ]);
 const MAX_REASONING_LENGTH = 12_000;
 const MAX_SUGGESTED_RESPONSE_LENGTH = 60_000;
+// Large organizations have hundreds of push collaborators; the prompt names
+// only the first ones (the owner comes first).
+const PROMPT_MAINTAINER_LIMIT = 20;
+
+/** The answer prompt's list of maintainers the model may mention. */
+export function renderMaintainerSection(maintainers: string[] = []): string {
+  if (maintainers.length === 0) {
+    return `\n## Repository Maintainers\nNo verified maintainer logins are available for this repository. Refer to maintainers generically (e.g., "the maintainer would need to weigh in") — do NOT @ mention anyone as the maintainer.\n`;
+  }
+  const logins = maintainers
+    .slice(0, PROMPT_MAINTAINER_LIMIT)
+    .map((login) => `@${login}`)
+    .join(", ");
+  return `\n## Repository Maintainers (verified GitHub users)\nThe following users are the actual mentionable maintainers of this repository: ${logins}.\n- Only @ mention these users when a maintainer reference is appropriate.\n- If the question requires a maintainer's judgment (roadmap, priority, design decisions), you MAY @ mention one of them, but keep it to a single mention and only when truly needed.\n- Do NOT @ mention any other handle as a "maintainer".\n`;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -808,6 +826,8 @@ export async function analyzeIssueWithTools(
     indexVersion?: number; // Stable repository index snapshot for every tool call
     embeddingDataProvenance?: EmbeddingDataProvenance;
     requestedByUserId?: Id<"users">;
+    // The caller already put each piece of GitHub text in a githubTextBlock.
+    bodyIsDelimited?: boolean;
   },
 ): Promise<{
   success: boolean;
@@ -1041,13 +1061,11 @@ If the remaining evidence is insufficient, say exactly what could not be verifie
       {
         role: "user",
         content: `You are analyzing an issue from THIS repository. You have direct access to explore the codebase using tools.
-${options?.repositoryLanguage ? `\n## Repository Information\n- **Primary Language**: ${options.repositoryLanguage}\n- ⛔ All code suggestions MUST be in ${options.repositoryLanguage} — NEVER use a different language\n` : ""}${
-          options?.maintainers && options.maintainers.length > 0
-            ? `\n## Repository Maintainers (verified GitHub users)\nThe following users are the actual mentionable maintainers of this repository: ${options.maintainers.map((m) => `@${m}`).join(", ")}.\n- Only @ mention these users when a maintainer reference is appropriate.\n- If the question requires a maintainer's judgment (roadmap, priority, design decisions), you MAY @ mention one of them, but keep it to a single mention and only when truly needed.\n- Do NOT @ mention any other handle as a "maintainer".\n`
-            : `\n## Repository Maintainers\nNo verified maintainer logins are available for this repository. Refer to maintainers generically (e.g., "the maintainer would need to weigh in") — do NOT @ mention anyone as the maintainer.\n`
-        }
-**Issue Title**: ${issue.title}
-**Issue Body**: ${issue.body || "(No description)"}
+${options?.repositoryLanguage ? `\n## Repository Information\n- **Primary Language**: ${options.repositoryLanguage}\n- ⛔ All code suggestions MUST be in ${options.repositoryLanguage} — NEVER use a different language\n` : ""}${renderMaintainerSection(options?.maintainers)}
+**Issue Title**:
+${githubTextBlock("issue_title", issue.title)}
+**Issue Body**:
+${options?.bodyIsDelimited ? issue.body : githubTextBlock("issue_body", issue.body || "(No description)")}
 
 ## Task-specific checklist
 1. Search the exact APIs, errors, packages, platforms, versions, and paths named in the issue. Read the relevant files before answering.

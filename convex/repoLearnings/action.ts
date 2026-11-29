@@ -3,15 +3,10 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { internalAction } from "../_generated/server";
 import {
-  EMBEDDING_DIMENSIONS,
-  EMBEDDING_MODEL,
-  EMBEDDING_PROVIDER,
   EmbeddingProviderError,
-  type EmbeddingPolicy,
   type EmbeddingRoute,
 } from "../_ai/legacyEmbeddings";
 import { requireStrictCurrentAiLegalAttestation } from "../_ai/legalAttestation";
-import { type RepositoryEmbeddingMetadata } from "../repositories/embeddingPolicy";
 import { v } from "convex/values";
 import {
   isLearningAllowedForSearch,
@@ -22,8 +17,6 @@ export type { LearningEmbeddingDataProvenance } from "./trust";
 
 const DEFAULT_LEARNING_SEARCH_LIMIT = 5;
 const MAX_LEARNING_SEARCH_LIMIT = 20;
-export const REPO_LEARNING_EMBEDDING_KEY =
-  `${EMBEDDING_PROVIDER}:${EMBEDDING_MODEL}:${EMBEDDING_DIMENSIONS}:search_result` as const;
 
 const DEFAULT_LEARNING_EMBEDDING_DATA_PROVENANCE =
   "private_user_input" as const;
@@ -135,34 +128,13 @@ export function getLearningSearchLimit(topK: number | undefined): number {
   return Math.min(Math.max(Math.trunc(topK), 1), MAX_LEARNING_SEARCH_LIMIT);
 }
 
-export function getLearningEmbeddingPolicy(
-  _repository: RepositoryEmbeddingMetadata | null,
-): EmbeddingPolicy {
-  return { route: "paid", allowPaidFallback: false };
-}
-
-export function mergeLearningResults(
-  vectorResults: Array<LearningWithScore>,
+export function selectLearningResults(
   keywordResults: Array<Doc<"repoLearnings">>,
   limit: number,
   requestProvenance: LearningEmbeddingDataProvenance,
 ): Array<LearningWithScore> {
   const merged: Array<LearningWithScore> = [];
   const seenIds = new Set<string>();
-
-  for (const learning of vectorResults) {
-    if (
-      seenIds.has(learning._id) ||
-      !isLearningAllowedForSearch(learning, requestProvenance)
-    ) {
-      continue;
-    }
-    seenIds.add(learning._id);
-    merged.push(learning);
-    if (merged.length === limit) {
-      return merged;
-    }
-  }
 
   for (const learning of keywordResults) {
     if (
@@ -243,7 +215,7 @@ export const createLearning = internalAction({
     // Learnings are stored for keyword search; no embedding is created.
     const publication = buildLearningEmbeddingPolicyPublication(
       repository,
-      getLearningEmbeddingPolicy(repository).route,
+      "paid",
     );
     await requireDirectRequesterLegalAttestation(ctx, requestedByUserId);
     const learningId = await ctx.runMutation(
@@ -323,11 +295,6 @@ export const searchLearnings = internalAction({
 
     await requireDirectRequesterLegalAttestation(ctx, args.requestedByUserId);
 
-    return mergeLearningResults(
-      [],
-      keywordResults,
-      topK,
-      embeddingDataProvenance,
-    );
+    return selectLearningResults(keywordResults, topK, embeddingDataProvenance);
   },
 });

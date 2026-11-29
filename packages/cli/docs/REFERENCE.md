@@ -90,7 +90,7 @@ gitdog --key-file /private/path/key.json keys check
 gitdog --key-file /private/path/key.json projects list
 gitdog --key-file /private/path/key.json init owner/repo
 gitdog --key-file /private/path/key.json config get --remote
-gitdog --key-file /private/path/key.json config set issueResponseStyle 'Be concise.'
+gitdog --key-file /private/path/key.json config set autoFormatIssue false
 gitdog --key-file /private/path/key.json config push --yes
 gitdog --key-file /private/path/key.json tickets list
 gitdog --key-file /private/path/key.json index files
@@ -99,7 +99,11 @@ gitdog --key-file /private/path/key.json index files
 Default scope is `read`. `--write` adds project settings and ticket
 delete/restore permissions. Keys access only their own project. Project/key
 creation, billing, member management and GitHub write approvals require an owner
-login. Failed key requests never fall back to a saved owner session.
+login, and so do the approval gates (`requireApproval`,
+`requireApprovalForDiscussions`, `requireApprovalForPullRequests`) and response
+styles (`issueResponseStyle`, `discussionResponseStyle`): a key may resend their
+current values, as `config push` does, but not change them. Failed key requests
+never fall back to a saved owner session.
 
 ```sh
 gitdog keys revoke KEY_ID --yes
@@ -122,13 +126,17 @@ in `X-Gitdog-Api-Key` with `Content-Type: application/json` and a body such as
 `{"kind":"query","path":"repositories/query:list","args":{}}`. Responses are
 `{"value":...}` or `{"error":{"code":"UNAUTHORIZED","message":"..."}}` with
 appropriate HTTP status codes. Every request checks the key and runs its
-operation in the same transaction.
+operation in the same transaction. Each key allows 60 requests a minute; more
+fail with HTTP 429 and `{"error":{"code":"RATE_LIMITED","message":"Too many
+requests: ..."}}` until the minute is over.
 
 Key operations cover project list/get/settings, indexing status/logs, cached
 files, learning counts, ticket list/pending/get/delete/restore and action reads.
-Ticket aggregation is bounded to 1,000 tickets per project and 500 actions per
-ticket (100 pending actions), with separate 4 MB ticket and 6 MB action read
-budgets; over-limit requests fail explicitly. Advanced `api call` secret issuance
+They return what the signed-in commands return: `tickets list` gives a page with
+`hasMore` and per-ticket `pendingActionCount`, and `tickets pending` scans up to
+1,000 open tickets and gives `total`. Ticket and action reads are bounded to 500
+actions per ticket and a 6 MB action read budget; over-limit requests fail
+explicitly. Read cached files with `{"kind":"action","path":"repoIndexing/fileContent:getFileContent",...}`. Advanced `api call` secret issuance
 is disabled: use `keys create` for secure file output. Custom backends must include the companion `apiKeys` functions, schema and HTTP route.
 
 ## Your own AI provider keys
@@ -168,10 +176,11 @@ never reads your local Claude Code or Codex credentials (`~/.claude`,
 `~/.codex`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), and redacts anything shaped
 like a provider key from its output. The key goes over HTTPS (plain HTTP only
 to a localhost backend) to the backend chosen by `--api-url`, `GITDOG_API_URL`
-or your login; `set` names that backend
-first when it is not Gitdog's default. Gitdog stores the key encrypted and
-never returns it. Usage on your key is not capped by Gitdog, so set a spend
-limit with your provider.
+or your login. When that is not Gitdog's default backend, `set` names it and
+asks for confirmation before it reads the key; where it cannot prompt (with
+`--stdin`, `--json` or outside a terminal) it stops unless you pass `--yes`.
+Gitdog stores the key encrypted and never returns it. Usage on your key is not
+capped by Gitdog, so set a spend limit with your provider.
 
 ## Configure every automation setting
 
@@ -201,10 +210,19 @@ replacing local settings. No-op pushes do not write to the server.
 | `requireApproval`              | `requireApprovalForDiscussions`          | Boolean |
 | `issueResponseStyle`           | `discussionResponseStyle`                | String  |
 
+| Pull request settings            | Type    | Default when unset |
+| -------------------------------- | ------- | ------------------ |
+| `pullRequestReviewsEnabled`      | Boolean | `false`            |
+| `pullRequestSuggestionsEnabled`  | Boolean | `true`             |
+| `requireApprovalForPullRequests` | Boolean | `false`            |
+
+A setting added by a newer Gitdog server is left out of what an older CLI
+reads, so a pinned CLI keeps working; setting it needs a CLI that knows it.
+
 ## Feature inventory
 
-The implementation was compared with every public function in the companion
-Gitdog backend. Friendly commands cover normal workflows; `api list`,
+The implementation was compared with every public function in the Gitdog
+backend (`convex/`). Friendly commands cover normal workflows; `api list`,
 `api describe` and `api call` expose the public API catalog. Internal functions
 are excluded. All authorization is enforced by the backend.
 
@@ -212,6 +230,8 @@ are excluded. All authorization is enforced by the backend.
 | ------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | Authentication           | `login`, `logout`, `whoami`, `doctor`                                                                      |
 | Projects                 | `init`, `use`, `status`, `open`, `projects list/available/create/get/reconnect/sync/enable/disable/delete` |
+| Project API keys         | `keys create/list/check/revoke`                                                                            |
+| Your own AI keys         | `provider-keys list/set/check/models/model/priority/remove`                                                |
 | Automation settings      | `config keys/get/set/pull/push`                                                                            |
 | Indexing and cached code | `index status/logs/files/file/restart/learnings`                                                           |
 | Issues and discussions   | `tickets list/pending/get/delete/restore`                                                                  |
@@ -224,10 +244,12 @@ are excluded. All authorization is enforced by the backend.
 | Plans and token packs    | `billing status/pricing/checkout`                                                                          |
 | Account                  | `account profile/sync/consent`                                                                             |
 | GitHub App access        | `github install/installations/verify/recover/bind/retry`                                                   |
+| Administration           | `admin status/stats/logs/payments/subscriptions/call` (administrator accounts only)                        |
 | Complete public API      | `api list/describe/call`                                                                                   |
 
 `repos` is an alias for `projects`. Firebase-style colon commands work too:
-`projects:list`, `projects:create`, `config:push`, `tickets:pending`.
+`projects:list`, `projects:create`, `config:push`, `tickets:pending`,
+`provider-keys:list`.
 
 ```sh
 gitdog tickets pending --type issue
@@ -251,8 +273,10 @@ gitdog billing checkout small
 
 Approval executes the approved action on GitHub. Project deletion disconnects
 the Gitdog project and removes cached Gitdog data; the GitHub repository is
-preserved. Team features and ownership restrictions follow the web app's plan
-and access rules. Checkout returns a secure link; purchasing requires completing
+preserved. `index file` prints the cached file's text in `content` (null for
+binary files); text past 1 MiB is cut and `truncated` is true. Invitations
+expire after 14 days; a member can always `team leave`. Team features and
+ownership restrictions follow the web app's plan and access rules. Checkout returns a secure link; purchasing requires completing
 the provider's checkout. In `usage summary`, `totalTokens` is the quota used:
 Claude Opus 5.5 counts each provider token twice, so it is larger than
 `totalInputTokens` plus `totalOutputTokens`, which are raw provider counts.
@@ -289,20 +313,22 @@ exit status. Commands requiring confirmation also need `--yes`. Browser login
 is interactive and rejects `--json`. `--help` and `--version` keep their standard
 text output.
 
-| Environment variable  | Purpose                                                                                                    |
-| --------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `GITDOG_API_KEY_FILE` | Project API key file; equivalent to `--key-file`                                                           |
-| `GITDOG_API_KEY`      | Raw project API key from a secret store; set `GITDOG_API_URL` too                                          |
-| `GITDOG_TOKEN`        | Supply an existing Gitdog/Convex bearer token for automation; it is never saved or automatically refreshed |
-| `GITDOG_CONFIG_DIR`   | Private credentials directory; defaults to `$XDG_CONFIG_HOME/gitdog` or `~/.config/gitdog`                 |
-| `GITDOG_API_URL`      | Explicit backend override; also available as `--api-url`                                                   |
-| `GITDOG_SITE_URL`     | Explicit website override; also available as `--site-url`                                                  |
-| `GITDOG_NO_BANNER=1`  | Hide the dog banner                                                                                        |
-| `NO_COLOR=1`          | Disable ANSI color                                                                                         |
+| Environment variable  | Purpose                                                                                                   |
+| --------------------- | --------------------------------------------------------------------------------------------------------- |
+| `GITDOG_API_KEY_FILE` | Project API key file; equivalent to `--key-file`                                                          |
+| `GITDOG_API_KEY`      | Raw project API key from a secret store; set `GITDOG_API_URL` too                                         |
+| `GITDOG_TOKEN`        | An existing Gitdog session token; it expires one hour after it was issued and is never saved or refreshed |
+| `GITDOG_CONFIG_DIR`   | Private credentials directory; defaults to `$XDG_CONFIG_HOME/gitdog` or `~/.config/gitdog`                |
+| `GITDOG_API_URL`      | Explicit backend override; also available as `--api-url`                                                  |
+| `GITDOG_HTTP_URL`     | Project API key endpoint origin; defaults to the API URL with `.convex.cloud` replaced by `.convex.site`  |
+| `GITDOG_SITE_URL`     | Explicit website override; also available as `--site-url`                                                 |
+| `GITDOG_NO_BANNER=1`  | Hide the dog banner                                                                                       |
+| `NO_COLOR=1`          | Disable ANSI color                                                                                        |
 
 `GITDOG_TOKEN` is a Gitdog session token, not a GitHub personal access token. Treat
-it as a secret and supply it through your CI secret store. This version does
-not issue long-lived service-account tokens. Browser sessions refresh
+it as a secret. It lasts one hour and the CLI never refreshes it, so an expired
+token is reported before any request; for CI and other long-running automation,
+use a project API key (`keys create`) instead. Browser sessions refresh
 automatically; rotation and logout are serialized with a credential lock.
 Sessions are bound to their API origin. Credential directories use mode `0700`
 and files use `0600` on POSIX systems; Windows uses the account's filesystem ACLs.
@@ -341,7 +367,7 @@ creation, settings round trips, command contracts and JSON errors. They do not
 sign in to or modify a live Gitdog account. Set `GITDOG_TEST_DIR` to place
 disposable fixtures on an external QA volume.
 
-The separate live development test requires the companion `gitdog.dev` checkout,
+The separate live development test runs from this repository and requires
 Convex administrator access, GitHub CLI access, and a public repository with at
 most 100 files that the development GitHub App can already access:
 
@@ -371,7 +397,9 @@ To prepare a package, run `npm pack`; the prepack hook builds `dist`.
 
 ## Release the CLI
 
-Update both versions in `package.json` and `src/ui.ts`, then merge to `main`.
+Update the version in `package.json` and `src/ui.ts`, and the pinned
+`gitdog@VERSION` and `terminal.svg?v=VERSION` in `README.md`, then merge to
+`main`.
 Publish a GitHub Release tagged `vVERSION`; the Release workflow validates and
 tests that commit, packs once, smoke-tests the archive on Node.js 22.14, then
 publishes the same archive through npm trusted publishing. Stable releases use
@@ -403,7 +431,8 @@ pull requests from the last 30 days their first review. The `reviews` commands m
 `@gitdogai review` (commits since the last review), `@gitdogai full review`
 and `@gitdogai resolve` (resolves Gitdog's threads); the CLI prints the result
 instead of replying on GitHub. On GitHub, commands go in the pull request
-conversation, not in replies inside a review thread. `@gitdogbot` (the app's
+conversation, not in replies inside a review thread, and only collaborators can
+comment `full review` or `resolve`. `@gitdogbot` (the app's
 former name), `@gitdogdev` and the `@gitdog` shorthand also work. `reviews request` asks
 before spending tokens (skip with `--yes`) and prints the queued review's action
 id. `reviews recheck` reruns a failed review on the latest commit without
@@ -415,7 +444,8 @@ commit. GitHub commit suggestions can be applied individually or as a batch by a
 or reviewers with write access. Disable them with
 `config set pullRequestSuggestionsEnabled false`. A review with no findings in
 fully reviewed changes posts at once and approves the reviewed commit when
-no review thread from anyone is open, no reviewer has requested changes and
+the pull request's author is the repository owner, an organization member or a
+collaborator, no review thread from anyone is open, no reviewer has requested changes and
 nothing from the discussion is left unaddressed (large pull requests reviewed
 in batches do not read the discussion); a later
 push, including updating the branch, withdraws the approval while pull

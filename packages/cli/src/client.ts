@@ -4,10 +4,11 @@ import type { Value } from "convex/values";
 import {
   SessionStore,
   tokenExpiresSoon,
+  tokenExpiry,
   tokensFromBundle,
   type Session,
 } from "./storage.js";
-import { asRecord } from "./ui.js";
+import { asRecord, unreachable } from "./ui.js";
 import { callWithProjectKey } from "./api-keys.js";
 
 export type Kind = "query" | "mutation" | "action";
@@ -20,7 +21,10 @@ export interface Api {
     args?: Args,
     options?: CallOptions,
   ): Promise<T>;
+  /** Throw unless the server still accepts the credentials in use. */
+  assertSignedIn?(): Promise<void>;
 }
+export const NOT_SIGNED_IN = "Not signed in. Run npx gitdog@latest login.";
 
 function remainingTimeout(deadline?: number): number {
   if (deadline === undefined) return 120_000;
@@ -37,14 +41,20 @@ export function httpClient(
   return new ConvexHttpClient(url, {
     logger: false,
     skipConvexDeploymentUrlCheck: true,
-    fetch: (input, init) =>
-      fetch(input, {
-        ...init,
-        redirect: "error",
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(timeout)])
-          : AbortSignal.timeout(timeout),
-      }),
+    fetch: async (input, init) => {
+      try {
+        return await fetch(input, {
+          ...init,
+          redirect: "error",
+          signal: signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(timeout)])
+            : AbortSignal.timeout(timeout),
+        });
+      } catch (error) {
+        // A caller that cancelled keeps its own reason.
+        throw signal?.aborted ? error : unreachable(url, error);
+      }
+    },
   });
 }
 
@@ -87,18 +97,47 @@ export class GitdogApi implements Api {
     this.client = httpClient(apiUrl);
   }
 
-  private async authenticate(deadline?: number): Promise<void> {
-    if (this.ready && (!this.session || !tokenExpiresSoon(this.session.token)))
+  private get projectKeyFile(): string | undefined {
+    return this.keyFile ?? process.env.GITDOG_API_KEY_FILE;
+  }
+  private get usesProjectKey(): boolean {
+    return Boolean(this.projectKeyFile || process.env.GITDOG_API_KEY);
+  }
+
+  /**
+   * The backend answers a session it no longer accepts with null or an empty
+   * list, not an error. Project keys are refused outright, so they pass.
+   */
+  async assertSignedIn(): Promise<void> {
+    if (
+      this.usesProjectKey ||
+      (await this.call<boolean>("query", "auth:isAuthenticated"))
+    )
       return;
+    throw new Error(
+      process.env.GITDOG_TOKEN
+        ? "Gitdog did not accept GITDOG_TOKEN. Unset it and run npx gitdog@latest login, or use a project API key (npx gitdog@latest keys create)."
+        : NOT_SIGNED_IN,
+    );
+  }
+
+  private async authenticate(deadline?: number): Promise<void> {
     const token = process.env.GITDOG_TOKEN;
     if (token) {
+      // Never refreshed, so its own expiry is the only warning there is.
+      const expiry = tokenExpiry(token);
+      if (expiry !== undefined && expiry <= Date.now())
+        throw new Error(
+          `GITDOG_TOKEN expired at ${new Date(expiry).toISOString()}. Session tokens last one hour and are not refreshed; for automation, use a project API key (npx gitdog@latest keys create).`,
+        );
       this.client.setAuth(token);
       this.ready = true;
       return;
     }
+    if (this.ready && (!this.session || !tokenExpiresSoon(this.session.token)))
+      return;
     const initial = await this.store.read();
-    if (!initial)
-      throw new Error("You are not logged in. Run npx gitdog@latest login.");
+    if (!initial) throw new Error(NOT_SIGNED_IN);
     if (initial.apiUrl !== this.apiUrl)
       throw new Error(
         "This session belongs to another API URL. Run npx gitdog@latest login --api-url <url> first.",
@@ -153,11 +192,10 @@ export class GitdogApi implements Api {
       options?.timeoutMs === undefined
         ? undefined
         : Date.now() + options.timeoutMs;
-    const keyFile = this.keyFile ?? process.env.GITDOG_API_KEY_FILE;
-    if (keyFile || process.env.GITDOG_API_KEY)
+    if (this.usesProjectKey)
       return callWithProjectKey<T>(
         this.apiUrl,
-        keyFile,
+        this.projectKeyFile,
         process.env.GITDOG_API_KEY,
         kind,
         path,

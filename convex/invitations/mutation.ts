@@ -6,7 +6,11 @@ import {
   getExactGitHubInstallation,
   isGitHubInstallationReady,
 } from "../github/installationAccess";
-import { isInvitationRepositoryAvailable } from "./availability";
+import {
+  isInvitationExpired,
+  isInvitationRepositoryAvailable,
+} from "./availability";
+import { userError } from "../_utils/userError";
 
 export const accept = mutation({
   args: {
@@ -15,26 +19,32 @@ export const accept = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     const invitation = await ctx.db.get(args.invitationId);
     if (!invitation) {
-      throw new Error("Invitation not found");
+      userError("NOT_FOUND", "Invitation not found");
     }
 
     if (invitation.inviteeUserId !== userId) {
-      throw new Error("This invitation is not for you");
+      userError("FORBIDDEN", "This invitation is not for you");
     }
 
     if (invitation.status !== "pending") {
-      throw new Error("Invitation is no longer pending");
+      userError("INVITATION_NOT_PENDING", "Invitation is no longer pending");
+    }
+    if (isInvitationExpired(invitation, Date.now())) {
+      userError(
+        "INVITATION_EXPIRED",
+        "Invitation has expired. Ask the owner to invite you again.",
+      );
     }
 
     // Get repository for notification and fail closed once it is unavailable.
     const repo = await ctx.db.get(invitation.repositoryId);
     if (!isInvitationRepositoryAvailable(repo)) {
-      throw new Error("Repository is no longer available");
+      userError("REPOSITORY_UNAVAILABLE", "Repository is no longer available");
     }
     const installation = await getExactGitHubInstallation(
       ctx,
@@ -45,10 +55,13 @@ export const accept = mutation({
       installation.userId !== repo.userId ||
       installation.installationId !== repo.installationId
     ) {
-      throw new Error("Repository is no longer available");
+      userError("REPOSITORY_UNAVAILABLE", "Repository is no longer available");
     }
     if (!(await hasLiveOwnerTeamEntitlement(ctx, repo.userId))) {
-      throw new Error("Repository owner Pro subscription is required");
+      userError(
+        "OWNER_PRO_REQUIRED",
+        "Repository owner Pro subscription is required",
+      );
     }
 
     const existingMember = await ctx.db
@@ -59,7 +72,10 @@ export const accept = mutation({
       .first();
 
     if (existingMember) {
-      throw new Error("User is already a member of this repository");
+      userError(
+        "ALREADY_MEMBER",
+        "User is already a member of this repository",
+      );
     }
 
     // Update invitation status
@@ -102,26 +118,26 @@ export const reject = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     const invitation = await ctx.db.get(args.invitationId);
     if (!invitation) {
-      throw new Error("Invitation not found");
+      userError("NOT_FOUND", "Invitation not found");
     }
 
     if (invitation.inviteeUserId !== userId) {
-      throw new Error("This invitation is not for you");
+      userError("FORBIDDEN", "This invitation is not for you");
     }
 
     if (invitation.status !== "pending") {
-      throw new Error("Invitation is no longer pending");
+      userError("INVITATION_NOT_PENDING", "Invitation is no longer pending");
     }
 
     // Get repository for notification
     const repo = await ctx.db.get(invitation.repositoryId);
     if (!repo) {
-      throw new Error("Repository not found");
+      userError("NOT_FOUND", "Repository not found");
     }
 
     // Update invitation status
@@ -153,21 +169,21 @@ export const cancel = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     const invitation = await ctx.db.get(args.invitationId);
     if (!invitation) {
-      throw new Error("Invitation not found");
+      userError("NOT_FOUND", "Invitation not found");
     }
 
     // Verify user is the one who sent the invitation
     if (invitation.invitedByUserId !== userId) {
-      throw new Error("Only the inviter can cancel this invitation");
+      userError("FORBIDDEN", "Only the inviter can cancel this invitation");
     }
 
     if (invitation.status !== "pending") {
-      throw new Error("Invitation is no longer pending");
+      userError("INVITATION_NOT_PENDING", "Invitation is no longer pending");
     }
 
     // Update invitation status

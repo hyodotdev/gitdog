@@ -15,10 +15,7 @@ import { scheduleRepositoryTreeSnapshotCleanup } from "../repoIndexing/treeSnaps
 import {
   assertRagChunkBatchWithinBudget,
   assertRagChunkStorageBounds,
-  MAX_RAG_EMBEDDING_CACHE_BATCHES_PER_REPOSITORY,
-  RAG_EMBEDDING_PROVIDER_MAX_ATTEMPTS,
   RAG_OLD_CHUNK_CLEANUP_BATCH_SIZE,
-  RAG_EMBEDDING_RESERVATION_MAX_WAITS,
 } from "./chunkBudget";
 import {
   getExactGitHubInstallation,
@@ -48,9 +45,6 @@ interface RagChunkInput {
   docstring?: string;
   contentHash: string;
   searchableText: string;
-  embedding?: Array<number>;
-  embeddingKey?: string;
-  embeddingInputMode?: "raw_v1" | "deidentified_v1";
 }
 
 type RagContinuationClaim = {
@@ -58,25 +52,6 @@ type RagContinuationClaim = {
   successCount: number;
   errorCount: number;
   processedFiles: number;
-};
-
-type RagEmbeddingPublicationExpectation = {
-  userId: Id<"users">;
-  installationId: number;
-  githubRepositoryId: number;
-  githubRepo: string;
-  githubVisibility?: "public" | "private" | "internal";
-  licenseKey?: string;
-  licenseSpdxId?: string;
-  licenseOsiApproved?: boolean;
-  repositoryMetadataCheckedAt?: number;
-  licenseOsiCheckedAt?: number;
-  embeddingBillingTier: "free" | "paid";
-  embeddingKey: string;
-  phase: "files" | "cleanup";
-  cursor?: string;
-  fileOffset: number;
-  chunkOffset: number;
 };
 
 async function hasReadyRepositoryInstallation(
@@ -114,52 +89,8 @@ const ragEmbeddingModeValidator = v.union(
   v.literal("keyword_only"),
 );
 
-const ragEmbeddingBillingTierValidator = v.union(
-  v.literal("free"),
-  v.literal("paid"),
-);
-
-const embeddingInputModeValidator = v.union(
-  v.literal("raw_v1"),
-  v.literal("deidentified_v1"),
-);
-
-export type LegalEligibilityBlockOutcome =
-  "blocked" | "legal_current" | "stale";
-
-function getEmbeddingInputModeForBillingTier(
-  billingTier: "free" | "paid" | undefined,
-): "raw_v1" | "deidentified_v1" | undefined {
-  return billingTier === "free"
-    ? "deidentified_v1"
-    : billingTier === "paid"
-      ? "raw_v1"
-      : undefined;
-}
-
 const RAG_TRANSIENT_RETRY_MAX_DELAY_MS = 5 * 60_000;
 const RAG_TRANSIENT_RETRY_MAX_ATTEMPT = 32;
-
-const ragEmbeddingPublicationExpectationValidator = v.object({
-  userId: v.id("users"),
-  installationId: v.number(),
-  githubRepositoryId: v.number(),
-  githubRepo: v.string(),
-  githubVisibility: v.optional(
-    v.union(v.literal("public"), v.literal("private"), v.literal("internal")),
-  ),
-  licenseKey: v.optional(v.string()),
-  licenseSpdxId: v.optional(v.string()),
-  licenseOsiApproved: v.optional(v.boolean()),
-  repositoryMetadataCheckedAt: v.optional(v.number()),
-  licenseOsiCheckedAt: v.optional(v.number()),
-  embeddingBillingTier: ragEmbeddingBillingTierValidator,
-  embeddingKey: v.string(),
-  phase: ragIndexPhaseValidator,
-  cursor: v.optional(v.string()),
-  fileOffset: v.number(),
-  chunkOffset: v.number(),
-});
 
 const ragChunkValidator = v.object({
   chunkId: v.string(),
@@ -176,11 +107,6 @@ const ragChunkValidator = v.object({
   docstring: v.optional(v.string()),
   contentHash: v.string(),
   searchableText: v.string(),
-  embedding: v.optional(v.array(v.number())),
-  embeddingKey: v.optional(v.string()),
-  embeddingInputMode: v.optional(
-    v.union(v.literal("raw_v1"), v.literal("deidentified_v1")),
-  ),
 });
 
 function ownsActiveRepositoryLifecycle(
@@ -193,105 +119,12 @@ function ownsActiveRepositoryLifecycle(
   );
 }
 
-function ownsExpectedRagEmbeddingWork(
-  repository: Doc<"repositories">,
-  indexVersion: number,
-  publication: RagEmbeddingPublicationExpectation,
-): boolean {
-  return (
-    ownsActiveRepositoryLifecycle(repository) &&
-    repository.indexVersion === indexVersion &&
-    repository.indexStatus === "completed" &&
-    repository.ragStatus === "indexing" &&
-    repository.ragEmbeddingMode === "openai" &&
-    repository.ragEmbeddingBillingTier === publication.embeddingBillingTier &&
-    repository.ragEmbeddingKey === publication.embeddingKey &&
-    repository.ragIndexPhase === publication.phase &&
-    repository.ragIndexCursor === publication.cursor &&
-    (repository.ragIndexFileOffset ?? 0) === publication.fileOffset &&
-    (repository.ragIndexChunkOffset ?? 0) === publication.chunkOffset &&
-    repository.ragContinuationToken === undefined
-  );
-}
-
-async function matchesRagEmbeddingPublicationPolicy(
-  ctx: MutationCtx,
-  repository: Doc<"repositories">,
-  publication: RagEmbeddingPublicationExpectation,
-): Promise<boolean> {
-  const installation = await getExactGitHubInstallation(
-    ctx,
-    publication.installationId,
-  );
-
-  return (
-    repository.userId === publication.userId &&
-    repository.installationId === publication.installationId &&
-    repository.githubRepositoryId === publication.githubRepositoryId &&
-    repository.githubRepo === publication.githubRepo &&
-    repository.githubVisibility === publication.githubVisibility &&
-    repository.licenseKey === publication.licenseKey &&
-    repository.licenseSpdxId === publication.licenseSpdxId &&
-    repository.licenseOsiApproved === publication.licenseOsiApproved &&
-    repository.repositoryMetadataCheckedAt ===
-      publication.repositoryMetadataCheckedAt &&
-    repository.licenseOsiCheckedAt === publication.licenseOsiCheckedAt &&
-    isGitHubInstallationReady(installation) &&
-    installation.userId === publication.userId
-  );
-}
-
-async function restartRagAfterEmbeddingPolicyChange(
-  ctx: MutationCtx,
-  repository: Doc<"repositories">,
-  indexVersion: number,
-): Promise<boolean> {
-  if (
-    !ownsActiveRepositoryLifecycle(repository) ||
-    repository.indexVersion !== indexVersion ||
-    repository.indexStatus !== "completed" ||
-    repository.ragStatus !== "indexing"
-  ) {
-    return false;
-  }
-
-  const now = Date.now();
-  await ctx.db.patch(repository._id, {
-    ragStatus: "pending",
-    ragError: undefined,
-    ragTotalChunks: 0,
-    ragIndexedChunks: 0,
-    ragFailedChunks: 0,
-    ragEmbeddingMode: undefined,
-    ragEmbeddingBillingTier: undefined,
-    ragEmbeddingKey: undefined,
-    ragEmbeddingError: undefined,
-    ragIndexPhase: undefined,
-    ragIndexCursor: undefined,
-    ragIndexFileOffset: undefined,
-    ragIndexChunkOffset: undefined,
-    ragContinuationToken: undefined,
-    ragProcessedFiles: undefined,
-    indexProgressAt: now,
-    updatedAt: now,
-  });
-  await ctx.scheduler.runAfter(
-    0,
-    internal.ragV2.action.generateChunkEmbeddings,
-    { repositoryId: repository._id, indexVersion },
-  );
-  return true;
-}
-
 /** Atomically claim one pending RAG generation. */
 export const claimRagGeneration = internalMutation({
   args: {
     repositoryId: v.id("repositories"),
     expectedIndexVersion: v.number(),
     embeddingMode: v.optional(ragEmbeddingModeValidator),
-    embeddingBillingTier: v.optional(ragEmbeddingBillingTierValidator),
-    embeddingKey: v.optional(v.string()),
-    embeddingError: v.optional(v.string()),
     legalEligibilityBlocked: v.optional(v.literal(true)),
   },
   returns: v.union(v.boolean(), v.literal("legal_current")),
@@ -337,11 +170,9 @@ export const claimRagGeneration = internalMutation({
       ragIndexedChunks: baselineChunks,
       ragFailedChunks: 0,
       ragEmbeddingMode: args.embeddingMode,
-      ragEmbeddingBillingTier:
-        args.embeddingMode === "openai" ? args.embeddingBillingTier : undefined,
-      ragEmbeddingKey:
-        args.embeddingMode === "keyword_only" ? undefined : args.embeddingKey,
-      ragEmbeddingError: args.embeddingError,
+      ragEmbeddingBillingTier: undefined,
+      ragEmbeddingKey: undefined,
+      ragEmbeddingError: undefined,
       ragLegalEligibilityBlockedAt:
         args.legalEligibilityBlocked === true ? now : undefined,
       ragLegalEligibilityBlockedIndexVersion:
@@ -372,21 +203,6 @@ export const claimRagGeneration = internalMutation({
     return true;
   },
 });
-
-function sanitizeEmbeddingError(error: string): string {
-  const redacted = error
-    .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[redacted]")
-    .replace(/(bearer\s+)[^\s,;]+/gi, "$1[redacted]")
-    .replace(
-      /((?:api[-_ ]?key|authorization|token)\s*[:=]\s*)[^\s,;]+/gi,
-      "$1[redacted]",
-    )
-    .replace(/\p{Cc}+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  return (redacted || "Embedding unavailable").slice(0, 500);
-}
 
 export type LegalEligibilityResumeOutcome = "scheduled" | "cleared" | "stale";
 
@@ -476,92 +292,6 @@ export async function resumeRagAfterLegalEligibilityAttestation(
   return "scheduled";
 }
 
-/** Atomically degrade one claimed work unit and yield it to a continuation. */
-export const degradeRagEmbeddingAndContinue = internalMutation({
-  args: {
-    repositoryId: v.id("repositories"),
-    expectedIndexVersion: v.number(),
-    expectedPhase: ragIndexPhaseValidator,
-    expectedCursor: v.optional(v.string()),
-    expectedFileOffset: v.number(),
-    expectedChunkOffset: v.number(),
-    error: v.string(),
-    continuationToken: v.string(),
-    totalChunks: v.number(),
-    successCount: v.number(),
-    errorCount: v.number(),
-    processedFiles: v.number(),
-  },
-  returns: v.boolean(),
-  handler: async (ctx, args): Promise<boolean> => {
-    const repo = await ctx.db.get(args.repositoryId);
-    if (
-      !repo ||
-      !ownsActiveRepositoryLifecycle(repo) ||
-      repo.indexVersion !== args.expectedIndexVersion ||
-      repo.indexStatus !== "completed" ||
-      repo.ragStatus !== "indexing" ||
-      repo.ragIndexPhase !== args.expectedPhase ||
-      repo.ragIndexCursor !== args.expectedCursor ||
-      (repo.ragIndexFileOffset ?? 0) !== args.expectedFileOffset ||
-      (repo.ragIndexChunkOffset ?? 0) !== args.expectedChunkOffset ||
-      repo.ragContinuationToken !== undefined ||
-      repo.ragTotalChunks !== args.totalChunks ||
-      repo.ragIndexedChunks !== args.successCount ||
-      repo.ragFailedChunks !== args.errorCount ||
-      repo.ragProcessedFiles !== args.processedFiles
-    ) {
-      return false;
-    }
-
-    const now = Date.now();
-    const watchdog = await armIndexWatchdog(ctx, {
-      repositoryId: args.repositoryId,
-      expectedIndexVersion: args.expectedIndexVersion,
-      previousScheduleId: repo.indexWatchdogScheduleId,
-      previousSequence: repo.indexWatchdogSequence,
-    });
-    await ctx.db.patch(args.repositoryId, {
-      ragEmbeddingMode: "keyword_only",
-      ragEmbeddingBillingTier: undefined,
-      ragEmbeddingKey: undefined,
-      ragEmbeddingError: sanitizeEmbeddingError(args.error),
-      ragContinuationToken: args.continuationToken,
-      ragTotalChunks: args.totalChunks,
-      ragIndexedChunks: args.successCount,
-      ragFailedChunks: args.errorCount,
-      ragProcessedFiles: args.processedFiles,
-      indexWatchdogToken: watchdog.token,
-      indexWatchdogScheduleId: watchdog.scheduleId,
-      indexWatchdogSequence: watchdog.sequence,
-      indexProgressAt: now,
-      updatedAt: now,
-    });
-    await ctx.scheduler.runAfter(
-      0,
-      internal.ragV2.action.generateChunkEmbeddings,
-      {
-        repositoryId: args.repositoryId,
-        indexVersion: args.expectedIndexVersion,
-        phase: args.expectedPhase,
-        cursor: args.expectedCursor,
-        fileOffset: args.expectedFileOffset,
-        chunkOffset: args.expectedChunkOffset,
-        claimToken: args.continuationToken,
-      },
-    );
-    await ctx.db.insert("repoIndexingLogs", {
-      repositoryId: args.repositoryId,
-      indexVersion: args.expectedIndexVersion,
-      level: "warning",
-      message:
-        "Semantic embeddings became unavailable; continuing with keyword search index",
-      createdAt: now,
-    });
-    return true;
-  },
-});
-
 /** Claim one exact scheduled RAG work unit before it performs side effects. */
 export const claimRagContinuation = internalMutation({
   args: {
@@ -572,17 +302,6 @@ export const claimRagContinuation = internalMutation({
     fileOffset: v.number(),
     chunkOffset: v.number(),
     continuationToken: v.string(),
-    embeddingPolicyTransition: v.optional(
-      v.object({
-        expectedRepositoryMetadataCheckedAt: v.optional(v.number()),
-        expectedRagEmbeddingBillingTier: v.optional(
-          ragEmbeddingBillingTierValidator,
-        ),
-        expectedEmbeddingInputMode: v.optional(embeddingInputModeValidator),
-        nextRagEmbeddingBillingTier: ragEmbeddingBillingTierValidator,
-        nextEmbeddingInputMode: embeddingInputModeValidator,
-      }),
-    ),
   },
   returns: v.union(
     v.null(),
@@ -595,7 +314,6 @@ export const claimRagContinuation = internalMutation({
   ),
   handler: async (ctx, args): Promise<RagContinuationClaim | null> => {
     const repo = await ctx.db.get(args.repositoryId);
-    const transition = args.embeddingPolicyTransition;
     if (
       !repo ||
       !ownsActiveRepositoryLifecycle(repo) ||
@@ -606,45 +324,8 @@ export const claimRagContinuation = internalMutation({
       repo.ragIndexCursor !== args.cursor ||
       (repo.ragIndexFileOffset ?? 0) !== args.fileOffset ||
       (repo.ragIndexChunkOffset ?? 0) !== args.chunkOffset ||
-      repo.ragContinuationToken !== args.continuationToken ||
-      (transition !== undefined &&
-        (transition.expectedEmbeddingInputMode !==
-          getEmbeddingInputModeForBillingTier(
-            transition.expectedRagEmbeddingBillingTier,
-          ) ||
-          transition.nextEmbeddingInputMode !==
-            getEmbeddingInputModeForBillingTier(
-              transition.nextRagEmbeddingBillingTier,
-            )))
+      repo.ragContinuationToken !== args.continuationToken
     ) {
-      return null;
-    }
-
-    if (
-      transition !== undefined &&
-      (repo.repositoryMetadataCheckedAt !==
-        transition.expectedRepositoryMetadataCheckedAt ||
-        repo.ragEmbeddingBillingTier !==
-          transition.expectedRagEmbeddingBillingTier)
-    ) {
-      await restartRagAfterEmbeddingPolicyChange(
-        ctx,
-        repo,
-        args.expectedIndexVersion,
-      );
-      return null;
-    }
-
-    if (
-      transition !== undefined &&
-      transition.expectedEmbeddingInputMode !==
-        transition.nextEmbeddingInputMode
-    ) {
-      await restartRagAfterEmbeddingPolicyChange(
-        ctx,
-        repo,
-        args.expectedIndexVersion,
-      );
       return null;
     }
 
@@ -661,11 +342,6 @@ export const claimRagContinuation = internalMutation({
     });
     await ctx.db.patch(args.repositoryId, {
       ragContinuationToken: undefined,
-      ...(transition
-        ? {
-            ragEmbeddingBillingTier: transition.nextRagEmbeddingBillingTier,
-          }
-        : {}),
       indexWatchdogToken: watchdog.token,
       indexWatchdogScheduleId: watchdog.scheduleId,
       indexWatchdogSequence: watchdog.sequence,
@@ -702,22 +378,14 @@ export const advanceRagGeneration = internalMutation({
     processedFiles: v.number(),
     retryDelayMs: v.optional(v.number()),
     transientFileFetchAttempt: v.optional(v.number()),
-    embeddingProviderAttempt: v.optional(v.number()),
-    embeddingQueueAttempt: v.optional(v.number()),
   },
   returns: v.boolean(),
   handler: async (ctx, args): Promise<boolean> => {
     const retryDelay = args.retryDelayMs;
     const sourceRetryAttempt = args.transientFileFetchAttempt;
-    const embeddingRetryAttempt = args.embeddingProviderAttempt;
-    const queueAttempt = args.embeddingQueueAttempt;
     const hasRetryDelay = retryDelay !== undefined;
-    const retryAttemptCount =
-      Number(sourceRetryAttempt !== undefined) +
-      Number(embeddingRetryAttempt !== undefined) +
-      Number(queueAttempt !== undefined);
     if (
-      hasRetryDelay !== retryAttemptCount >= 1 ||
+      hasRetryDelay !== (sourceRetryAttempt !== undefined) ||
       (retryDelay !== undefined &&
         (!Number.isSafeInteger(retryDelay) ||
           retryDelay < 1_000 ||
@@ -725,15 +393,7 @@ export const advanceRagGeneration = internalMutation({
       (sourceRetryAttempt !== undefined &&
         (!Number.isSafeInteger(sourceRetryAttempt) ||
           sourceRetryAttempt < 1 ||
-          sourceRetryAttempt > RAG_TRANSIENT_RETRY_MAX_ATTEMPT)) ||
-      (embeddingRetryAttempt !== undefined &&
-        (!Number.isSafeInteger(embeddingRetryAttempt) ||
-          embeddingRetryAttempt < 2 ||
-          embeddingRetryAttempt > RAG_EMBEDDING_PROVIDER_MAX_ATTEMPTS)) ||
-      (queueAttempt !== undefined &&
-        (!Number.isSafeInteger(queueAttempt) ||
-          queueAttempt < 1 ||
-          queueAttempt > RAG_EMBEDDING_RESERVATION_MAX_WAITS))
+          sourceRetryAttempt > RAG_TRANSIENT_RETRY_MAX_ATTEMPT))
     ) {
       throw new Error("invalid RAG continuation retry schedule");
     }
@@ -799,12 +459,6 @@ export const advanceRagGeneration = internalMutation({
               transientFileFetchAttempt: sourceRetryAttempt,
             }
           : {}),
-        ...(embeddingRetryAttempt !== undefined
-          ? { embeddingProviderAttempt: embeddingRetryAttempt }
-          : {}),
-        ...(queueAttempt !== undefined
-          ? { embeddingQueueAttempt: queueAttempt }
-          : {}),
       },
     );
 
@@ -852,15 +506,12 @@ async function upsertChunkDocument(
       exports: chunk.exports,
       signature: chunk.signature,
       docstring: chunk.docstring,
-      embedding: chunk.embedding,
-      embeddingKey: chunk.embeddingKey,
-      embeddingInputMode: chunk.embeddingInputMode,
-      embeddingScopeKey: chunk.embeddingKey
-        ? `${repositoryIndexKey}:${chunk.embeddingKey}`
-        : undefined,
-      embeddingLanguageScopeKey: chunk.embeddingKey
-        ? `${repositoryIndexKey}:${chunk.embeddingKey}:${chunk.language}`
-        : undefined,
+      // Drop any vector left by an index pass from before embeddings retired.
+      embedding: undefined,
+      embeddingKey: undefined,
+      embeddingInputMode: undefined,
+      embeddingScopeKey: undefined,
+      embeddingLanguageScopeKey: undefined,
       searchableText: chunk.searchableText,
       contentHash: chunk.contentHash,
       indexVersion,
@@ -885,15 +536,6 @@ async function upsertChunkDocument(
     exports: chunk.exports,
     signature: chunk.signature,
     docstring: chunk.docstring,
-    embedding: chunk.embedding,
-    embeddingKey: chunk.embeddingKey,
-    embeddingInputMode: chunk.embeddingInputMode,
-    embeddingScopeKey: chunk.embeddingKey
-      ? `${repositoryIndexKey}:${chunk.embeddingKey}`
-      : undefined,
-    embeddingLanguageScopeKey: chunk.embeddingKey
-      ? `${repositoryIndexKey}:${chunk.embeddingKey}:${chunk.language}`
-      : undefined,
     searchableText: chunk.searchableText,
     contentHash: chunk.contentHash,
     indexVersion,
@@ -1165,12 +807,9 @@ export const upsertChunks = internalMutation({
     repositoryId: v.id("repositories"),
     chunks: v.array(ragChunkValidator),
     indexVersion: v.number(),
-    embeddingPublication: v.optional(
-      ragEmbeddingPublicationExpectationValidator,
-    ),
   },
-  handler: async (ctx, args): Promise<Array<Id<"repoChunks">> | null> => {
-    assertRagChunkBatchWithinBudget(args.chunks, false);
+  handler: async (ctx, args): Promise<Array<Id<"repoChunks">>> => {
+    assertRagChunkBatchWithinBudget(args.chunks);
     const repo = await ctx.db.get(args.repositoryId);
     if (!repo) {
       throw new Error("repository not found");
@@ -1186,43 +825,6 @@ export const upsertChunks = internalMutation({
       throw new Error(
         `stale RAG chunk upsert for index version ${args.indexVersion}`,
       );
-    }
-
-    const publishesEmbeddings = args.chunks.some(
-      (chunk) =>
-        chunk.embedding !== undefined || chunk.embeddingKey !== undefined,
-    );
-    if (publishesEmbeddings) {
-      if (
-        !args.embeddingPublication ||
-        args.chunks.some(
-          (chunk) =>
-            !chunk.embedding ||
-            chunk.embeddingKey !== args.embeddingPublication?.embeddingKey,
-        )
-      ) {
-        throw new Error("RAG embedding publication is invalid");
-      }
-      const policyMatches = await matchesRagEmbeddingPublicationPolicy(
-        ctx,
-        repo,
-        args.embeddingPublication,
-      );
-      const ownsWork = ownsExpectedRagEmbeddingWork(
-        repo,
-        args.indexVersion,
-        args.embeddingPublication,
-      );
-      if (!ownsWork || !policyMatches) {
-        if (!policyMatches) {
-          await restartRagAfterEmbeddingPolicyChange(
-            ctx,
-            repo,
-            args.indexVersion,
-          );
-        }
-        return null;
-      }
     }
 
     const repositoryIndexKey = buildRepositoryIndexKey(
@@ -1342,58 +944,6 @@ export const cleanupRagGeneration = internalMutation({
       cleared: pending.length,
       hasMore: pending.length === RAG_PENDING_CLEAR_BATCH_SIZE,
     };
-  },
-});
-
-/** Keep only the newest bounded set of durable provider batches per repo. */
-export const trimEmbeddingBatchCache = internalMutation({
-  args: { repositoryId: v.id("repositories") },
-  handler: async (
-    ctx,
-    args,
-  ): Promise<{ deleted: number; hasMore: boolean }> => {
-    const newest = await ctx.db
-      .query("ragEmbeddingBatches")
-      .withIndex("by_repository", (q) =>
-        q.eq("repositoryId", args.repositoryId),
-      )
-      .order("desc")
-      .take(MAX_RAG_EMBEDDING_CACHE_BATCHES_PER_REPOSITORY + 1);
-    if (newest.length <= MAX_RAG_EMBEDDING_CACHE_BATCHES_PER_REPOSITORY) {
-      return { deleted: 0, hasMore: false };
-    }
-
-    await ctx.db.delete(newest[newest.length - 1]._id);
-    await ctx.scheduler.runAfter(
-      0,
-      internal.ragV2.internalMutation.trimEmbeddingBatchCache,
-      { repositoryId: args.repositoryId },
-    );
-    return { deleted: 1, hasMore: true };
-  },
-});
-
-/** Delete one potentially large cache document per transaction. */
-export const deleteEmbeddingBatchCachePage = internalMutation({
-  args: { repositoryId: v.id("repositories") },
-  handler: async (ctx, args): Promise<number> => {
-    const cached = await ctx.db
-      .query("ragEmbeddingBatches")
-      .withIndex("by_repository", (q) =>
-        q.eq("repositoryId", args.repositoryId),
-      )
-      .first();
-    if (!cached) {
-      return 0;
-    }
-
-    await ctx.db.delete(cached._id);
-    await ctx.scheduler.runAfter(
-      0,
-      internal.ragV2.internalMutation.deleteEmbeddingBatchCachePage,
-      { repositoryId: args.repositoryId },
-    );
-    return 1;
   },
 });
 

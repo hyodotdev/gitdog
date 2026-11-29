@@ -178,7 +178,9 @@ describe("user legal eligibility attestation", () => {
         ...confirmation,
         displayedTermsVersion: "2025-01-01",
       }),
-    ).rejects.toThrow("LEGAL_POLICY_VERSION_MISMATCH");
+    ).rejects.toMatchObject({
+      data: { code: "LEGAL_POLICY_VERSION_MISMATCH" },
+    });
     await expect(
       authenticated.mutation(api.users.mutation.attestLegalEligibility, {
         ...confirmation,

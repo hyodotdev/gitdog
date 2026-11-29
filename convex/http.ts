@@ -10,6 +10,7 @@ import {
   handleIssueCommentEvent,
   handleDiscussionEvent,
   handleDiscussionCommentEvent,
+  handleOwnerMembershipEvent,
   handlePushEvent,
 } from "./github/webhook";
 import { handleLemonSqueezyWebhook } from "./lemonSqueezy/webhook";
@@ -77,9 +78,6 @@ http.route({
       hasSignature: !!signature,
     });
 
-    // Get the raw body for signature verification
-    const body = await request.text();
-
     // Verify webhook signature
     const secret = process.env.GITHUB_WEBHOOK_SECRET;
     if (!secret) {
@@ -93,6 +91,7 @@ http.route({
       );
     }
 
+    // An unsigned request is refused before its body is read.
     if (!signature) {
       console.error("Missing webhook signature");
       return new Response(JSON.stringify({ error: "Missing signature" }), {
@@ -100,6 +99,9 @@ http.route({
         headers: { "Content-Type": "application/json" },
       });
     }
+
+    // Get the raw body for signature verification
+    const body = await request.text();
 
     // Verify HMAC signature
     const isValid = await verifyWebhookSignature(signature, body, secret);
@@ -138,7 +140,7 @@ http.route({
         break;
 
       case "issues":
-        await handleIssuesEvent(ctx, payload);
+        await handleIssuesEvent(ctx, payload, deliveryId);
         break;
 
       case "issue_comment":
@@ -146,7 +148,7 @@ http.route({
         break;
 
       case "discussion":
-        await handleDiscussionEvent(ctx, payload);
+        await handleDiscussionEvent(ctx, payload, deliveryId);
         break;
 
       case "discussion_comment":
@@ -159,6 +161,14 @@ http.route({
 
       case "push":
         await handlePushEvent(ctx, payload);
+        break;
+
+      // Delivered only to an app with the optional Members organization
+      // permission and these events; without them the daily owner check
+      // covers the installation.
+      case "organization":
+      case "member":
+        await handleOwnerMembershipEvent(ctx, payload);
         break;
 
       default:

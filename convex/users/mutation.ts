@@ -10,6 +10,7 @@ import {
   LEGAL_POLICY_VERSION_MISMATCH_CODE,
 } from "./legal";
 import { resumeRagAfterLegalEligibilityAttestation } from "../ragV2/internalMutation";
+import { userError } from "../_utils/userError";
 
 const LEGAL_ELIGIBILITY_RESUME_PAGE_SIZE = 10;
 
@@ -25,7 +26,7 @@ export const attestLegalEligibility = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
     if (
       !canAcceptDisplayedLegalPolicyVersion(
@@ -37,7 +38,8 @@ export const attestLegalEligibility = mutation({
         CURRENT_PRIVACY_POLICY_VERSION,
       )
     ) {
-      throw new Error(
+      userError(
+        "LEGAL_POLICY_VERSION_MISMATCH",
         `${LEGAL_POLICY_VERSION_MISMATCH_CODE}: Policies changed after this page loaded`,
       );
     }
@@ -154,7 +156,7 @@ export const createOrUpdateProfile = internalMutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     const existing = await ctx.db
@@ -191,13 +193,13 @@ export const ensureProfileFromAuth = mutation({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     // Get user from auth table
     const user = await ctx.db.get(userId);
     if (!user) {
-      throw new Error("User not found");
+      userError("NOT_FOUND", "User not found");
     }
 
     // For now, use the user's name as github username

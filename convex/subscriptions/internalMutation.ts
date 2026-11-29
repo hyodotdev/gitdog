@@ -9,12 +9,15 @@ import { hasOpenUsageReservation } from "../_ai/chatBilling";
 import { readQuotaTokenUsage } from "../tokenUsage/quota";
 import {
   checkBillingBoundaryProviderHolds,
+  ensureBillingBoundary,
+  getEarliestPendingBillingBoundary,
   INVOICE_BOUNDARY_TOLERANCE_MS,
+  MAX_MONTHLY_BOUNDARY_SPAN_MS,
   readCurrentTrustedProPurchasedTokenLiability,
   RENEWAL_INVOICE_WALLET_UNDERFUNDED_REASON,
   settleAllEndedTrustedProQuotas,
   settleEndedTrustedProSubscriptionQuota,
-  synchronizeBillingBoundaryQueue as synchronizeExactBillingBoundaryQueue,
+  synchronizeBillingBoundaryQueue,
   TerminalProQuotaUnavailableError,
 } from "./billingBoundaries";
 import { PRICING } from "../_ai/config";
@@ -35,7 +38,6 @@ import {
 const PAYMENT_ID_PATTERN = /^[1-9]\d*$/;
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
 const SETTLEMENT_FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/;
-const MAX_MONTHLY_BOUNDARY_SPAN_MS = 35 * 24 * 60 * 60 * 1000;
 const RENEWAL_INVOICE_BOUNDARY_NOT_DUE_REASON =
   "Subscription billing boundary has not been reached yet";
 
@@ -67,6 +69,7 @@ type LemonSubscriptionState = {
   providerCreatedAt: number;
   providerUpdatedAt: number;
   periodEnd: number;
+  providerPastDue?: boolean;
 };
 
 async function scheduleTerminalQuotaSettlement(
@@ -329,6 +332,7 @@ async function enforceTrustedSubscriptionReplacementPolicy(
       subscriptionId: Id<"subscriptions">;
       outcome: "manual_review";
     }
+  | { outcome: "rejected"; reason: string }
   | undefined
 > {
   const rows = await getUserWalletRows(ctx, args.userId);
@@ -340,8 +344,13 @@ async function enforceTrustedSubscriptionReplacementPolicy(
     ) {
       continue;
     }
-    if (row.status === "active" || row.periodEnd > args.now) {
-      throw new Error("User already has an active trusted subscription");
+    // Only the period decides: an admin-reactivated row keeps "active" after
+    // its period ends, and then it only needs settling.
+    if (row.periodEnd > args.now) {
+      return {
+        outcome: "rejected",
+        reason: "User already has an active trusted subscription",
+      };
     }
     const settlement = await settleEndedTrustedProSubscriptionQuota(
       ctx,
@@ -351,6 +360,8 @@ async function enforceTrustedSubscriptionReplacementPolicy(
     if (settlement.status === "manual_review") {
       return { subscriptionId: row._id, outcome: "manual_review" };
     }
+    // Usage from the ended period is still finalizing. Throwing fails the
+    // webhook, so Lemon Squeezy retries once it has settled.
     if (settlement.status !== "settled") {
       throw new Error("Ended Pro subscription quota is not settled");
     }
@@ -360,61 +371,6 @@ async function enforceTrustedSubscriptionReplacementPolicy(
     });
   }
   return undefined;
-}
-
-async function ensureBillingBoundary(
-  ctx: MutationCtx,
-  args: {
-    subscriptionId: Id<"subscriptions">;
-    periodStart: number;
-    periodEnd: number;
-    providerUpdatedAt: number;
-    now: number;
-  },
-): Promise<void> {
-  if (args.periodEnd <= args.periodStart) {
-    throw new Error("Invalid subscription billing boundary");
-  }
-  const existing = await ctx.db
-    .query("subscriptionBillingBoundaries")
-    .withIndex("by_subscription_and_period_end", (q) =>
-      q
-        .eq("subscriptionId", args.subscriptionId)
-        .eq("periodEnd", args.periodEnd),
-    )
-    .take(2);
-  if (existing.length > 1) {
-    throw new Error("Duplicate subscription billing boundaries");
-  }
-  if (existing[0]) {
-    if (existing[0].periodStart !== args.periodStart) {
-      throw new Error("Conflicting subscription billing boundary");
-    }
-    return;
-  }
-  await ctx.db.insert("subscriptionBillingBoundaries", {
-    subscriptionId: args.subscriptionId,
-    periodStart: args.periodStart,
-    periodEnd: args.periodEnd,
-    providerUpdatedAt: args.providerUpdatedAt,
-    status: "pending",
-    createdAt: args.now,
-    updatedAt: args.now,
-  });
-}
-
-async function synchronizeBillingBoundaryQueue(
-  ctx: MutationCtx,
-  subscription: Doc<"subscriptions">,
-  args: LemonSubscriptionState,
-  now: number,
-): Promise<boolean> {
-  return await synchronizeExactBillingBoundaryQueue(
-    ctx,
-    subscription,
-    args,
-    now,
-  );
 }
 
 function assertConfiguredProVariant(variantId: string): void {
@@ -534,8 +490,9 @@ async function syncLemonSubscriptionInTransaction(
   ctx: MutationCtx,
   args: LemonSubscriptionState,
 ): Promise<{
-  subscriptionId: Id<"subscriptions">;
-  outcome: "applied" | "duplicate" | "stale" | "manual_review";
+  subscriptionId?: Id<"subscriptions">;
+  outcome: "applied" | "duplicate" | "stale" | "manual_review" | "rejected";
+  reason?: string;
 }> {
   validateLemonSubscriptionState(args);
   const [trustedWebhook, trustedAdminOverride] = await Promise.all([
@@ -585,6 +542,7 @@ async function syncLemonSubscriptionInTransaction(
       lemonSqueezyVariantId: args.lemonSqueezyVariantId,
       providerCreatedAt: args.providerCreatedAt,
       providerUpdatedAt: args.providerUpdatedAt,
+      ...(args.providerPastDue ? { providerPastDue: true } : {}),
       proEntitlementProvenance: {
         source: "lemon_squeezy_webhook",
         verifiedAt: now,
@@ -683,6 +641,9 @@ async function syncLemonSubscriptionInTransaction(
       now,
     },
   );
+  if (replacementBlock?.outcome === "rejected") {
+    throw new Error(replacementBlock.reason);
+  }
   if (replacementBlock) return replacementBlock;
   const reconciliationRequired = await synchronizeBillingBoundaryQueue(
     ctx,
@@ -695,6 +656,7 @@ async function syncLemonSubscriptionInTransaction(
     lemonSqueezyVariantId: args.lemonSqueezyVariantId,
     providerCreatedAt: args.providerCreatedAt,
     providerUpdatedAt: args.providerUpdatedAt,
+    providerPastDue: args.providerPastDue || undefined,
     proEntitlementProvenance: {
       source: "lemon_squeezy_webhook",
       verifiedAt: now,
@@ -745,6 +707,7 @@ export const syncLemonSqueezySubscription = internalMutation({
     providerCreatedAt: v.number(),
     providerUpdatedAt: v.number(),
     periodEnd: v.number(),
+    providerPastDue: v.optional(v.boolean()),
   },
   handler: syncLemonSubscriptionInTransaction,
 });
@@ -1209,18 +1172,89 @@ export const recordSubscriptionInvoiceRefundManualReview = internalMutation({
   },
 });
 
-async function getEarliestPendingBillingBoundary(
-  ctx: MutationCtx,
-  subscriptionId: Id<"subscriptions">,
-): Promise<Doc<"subscriptionBillingBoundaries"> | null> {
-  return await ctx.db
-    .query("subscriptionBillingBoundaries")
-    .withIndex("by_subscription_status_and_period_end", (q) =>
-      q.eq("subscriptionId", subscriptionId).eq("status", "pending"),
-    )
-    .order("asc")
-    .first();
-}
+/**
+ * Keep a durable trace of a signed payment event that cannot be applied, so
+ * the webhook can acknowledge it without losing a charged customer.
+ */
+export const recordWebhookEventManualReview = internalMutation({
+  args: {
+    eventName: v.string(),
+    providerResourceId: v.string(),
+    userId: v.optional(v.string()),
+    lemonSqueezySubscriptionId: v.optional(v.string()),
+    amountCents: v.optional(v.number()),
+    currency: v.optional(v.string()),
+    reason: v.string(),
+    fingerprintKeyAttestation: v.string(),
+    settlementKeyFingerprint: v.string(),
+    identityFingerprint: v.string(),
+  },
+  handler: async (ctx, args) => {
+    await assertAndPinSettlementConfiguration(ctx, args);
+    assertSettlementFingerprint(
+      args.settlementKeyFingerprint,
+      "webhook event settlement key fingerprint",
+    );
+    assertSettlementFingerprint(
+      args.identityFingerprint,
+      "webhook event identity fingerprint",
+    );
+    const existing = await getSettlementManualReview(
+      ctx,
+      args.settlementKeyFingerprint,
+    );
+    if (existing) {
+      if (
+        existing.reviewType !== "webhook_event" ||
+        existing.identityFingerprint !== args.identityFingerprint
+      ) {
+        throw new Error("Webhook event replay does not match manual review");
+      }
+      // The same event failing again after an admin resolved it needs a look.
+      if (existing.status === "resolved") {
+        await ctx.db.patch(existing._id, {
+          status: "open",
+          reason: `${args.eventName}: ${args.reason}`.slice(0, 300),
+          resolutionAction: undefined,
+          resolutionNote: undefined,
+          resolutionEvidenceReference: undefined,
+          resolvedAt: undefined,
+          resolvedBy: undefined,
+          updatedAt: Date.now(),
+        });
+        console.error("Resolved payment webhook event needs review again:", {
+          eventName: args.eventName,
+          reason: args.reason,
+        });
+      }
+      return { outcome: "manual_review" as const };
+    }
+    const normalizedUserId = args.userId
+      ? ctx.db.normalizeId("users", args.userId)
+      : null;
+    const user = normalizedUserId ? await ctx.db.get(normalizedUserId) : null;
+    const now = Date.now();
+    await createSettlementManualReview(ctx, {
+      settlementKeyFingerprint: args.settlementKeyFingerprint,
+      identityFingerprint: args.identityFingerprint,
+      reviewType: "webhook_event",
+      providerResourceId: args.providerResourceId,
+      ...(user ? { userId: user._id } : {}),
+      lemonSqueezySubscriptionId: args.lemonSqueezySubscriptionId,
+      amountCents: args.amountCents,
+      currency: args.currency,
+      reason: `${args.eventName}: ${args.reason}`.slice(0, 300),
+      expiresAt: getFiveYearExpiration(now),
+      createdAt: now,
+      updatedAt: now,
+    });
+    console.error("Payment webhook event needs manual review:", {
+      eventName: args.eventName,
+      reason: args.reason,
+    });
+    return { outcome: "manual_review" as const };
+  },
+});
 
 async function assertNoBillingBoundaryReview(
   ctx: MutationCtx,

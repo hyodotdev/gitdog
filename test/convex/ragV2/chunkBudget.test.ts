@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildRagChunkPublicationBatches,
   estimateRagChunkPublicationBytes,
-  estimateRagEmbeddingCacheBytes,
   getUtf8ByteLength,
   MAX_RAG_CHUNK_CODE_BYTES,
-  MAX_RAG_EMBEDDING_CACHE_BYTES,
   MAX_RAG_PROVIDER_BATCH_ITEMS,
   MAX_RAG_PUBLICATION_BYTES,
   MAX_RAG_SEARCHABLE_TEXT_BYTES,
@@ -90,7 +88,7 @@ describe("RAG chunk byte budgets", () => {
     expect(normalized.at(-1)?.code).toContain("stored-tail-marker");
   });
 
-  it("does not split multibyte code points or exceed publication/cache budgets", () => {
+  it("does not split multibyte code points or exceed publication budgets", () => {
     const source = `export function localized() { return "${"한글🙂".repeat(
       85_000,
     )}다국어-tail"; }`;
@@ -98,10 +96,6 @@ describe("RAG chunk byte budgets", () => {
     const batches = buildRagChunkPublicationBatches(
       normalized,
       (chunk) => chunk,
-      {
-        includeMissingEmbeddings: true,
-        cacheEmbeddings: true,
-      },
     );
 
     expect(getUtf8ByteLength(source)).toBeLessThan(MAX_RAG_SOURCE_BYTES);
@@ -113,12 +107,9 @@ describe("RAG chunk byte budgets", () => {
         (batch) =>
           batch.length <= MAX_RAG_PROVIDER_BATCH_ITEMS &&
           batch.reduce(
-            (total, chunk) =>
-              total + estimateRagChunkPublicationBytes(chunk, true),
+            (total, chunk) => total + estimateRagChunkPublicationBytes(chunk),
             0,
-          ) <= MAX_RAG_PUBLICATION_BYTES &&
-          estimateRagEmbeddingCacheBytes(batch.length) <=
-            MAX_RAG_EMBEDDING_CACHE_BYTES,
+          ) <= MAX_RAG_PUBLICATION_BYTES,
       ),
     ).toBe(true);
   });

@@ -17,10 +17,13 @@ export function showToast(
 
   toasts.value = [...toasts.value, toast];
 
-  // Auto-dismiss after 3 seconds
-  setTimeout(() => {
-    toasts.value = toasts.value.filter((t) => t.id !== id);
-  }, 3000);
+  // Errors stay longer so they can be read before they disappear
+  setTimeout(
+    () => {
+      toasts.value = toasts.value.filter((t) => t.id !== id);
+    },
+    type === "error" ? 10_000 : 3000,
+  );
 }
 
 export function dismissToast(id: string) {

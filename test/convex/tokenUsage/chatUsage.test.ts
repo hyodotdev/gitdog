@@ -36,8 +36,6 @@ const modules = {
     import("../../../convex/_generated/api"),
   "../../../convex/_ai/chatBilling.ts": () =>
     import("../../../convex/_ai/chatBilling"),
-  "../../../convex/_ai/embeddingBilling.ts": () =>
-    import("../../../convex/_ai/embeddingBilling"),
   "../../../convex/tokenUsage/internalMutation.ts": () =>
     import("../../../convex/tokenUsage/internalMutation"),
   "../../../convex/admin/paymentMutation.ts": () =>
@@ -589,7 +587,7 @@ describe("AI chat usage reservations", () => {
       });
     });
 
-    // Each reserved token holds RESERVATION_QUOTA_WEIGHT quota tokens.
+    // Each reserved token holds getReservationQuotaWeight() quota tokens.
     const chat = reservationArgs(fixture, "pro-prepaid-chat", 1, {
       inputTokenLimit: 20,
       outputTokenLimit: 10,
@@ -2959,12 +2957,12 @@ describe("AI chat usage reservations", () => {
     ).resolves.toEqual(result);
   });
 
-  it("keeps ceiling-exceeding billed evidence ambiguous and permits a corrected retry", async () => {
+  it("charges ceiling-exceeding billed evidence at the reservation ceiling", async () => {
     const t = convexTest(schema, modules);
     const fixture = await insertFixture(t);
     const adminUserId = await insertAdminUser(t);
     const admin = await asUser(t, adminUserId);
-    const subscriptionId = await insertTrustedProWallet(t, fixture.userId, 100);
+    await insertTrustedProWallet(t, fixture.userId, 100);
     const billed = reservationArgs(fixture, "reconcile-over-ceiling", 1, {
       inputTokenLimit: 10,
       outputTokenLimit: 10,
@@ -2991,55 +2989,32 @@ describe("AI chat usage reservations", () => {
         providerRequestId: "request-over-ceiling",
       }),
     ).resolves.toBe(true);
+    await expect(markStarted(t, waiting)).resolves.toBe(false);
 
-    for (const [actualInputTokens, actualOutputTokens] of [
-      [11, 5],
-      [5, 11],
-    ] as const) {
-      await expect(
-        admin.mutation(api.admin.paymentMutation.reconcileChatUsage, {
-          reservationKey: billed.reservationKey,
-          evidenceSource: "anthropic_usage_report",
-          evidenceReference: "usage-row-over-ceiling",
-          outcome: {
-            kind: "known_billed",
-            actualInputTokens,
-            actualOutputTokens,
-            providerRequestId: "request-over-ceiling",
-          },
-        }),
-      ).rejects.toThrow(
-        "Known billed AI usage exceeds its reservation ceiling and requires manual reconciliation",
-      );
-    }
-
-    await t.run(async (ctx) => {
-      const reservation = await ctx.db
-        .query("chatUsageReservations")
-        .withIndex("by_reservation_key", (q) =>
-          q.eq("reservationKey", billed.reservationKey),
-        )
-        .unique();
-      if (!reservation) throw new Error("chat reservation missing");
-      await ctx.db.patch(reservation._id, { reservedTokens: 14 });
-    });
-    await expect(
-      admin.mutation(api.admin.paymentMutation.reconcileChatUsage, {
-        reservationKey: billed.reservationKey,
-        evidenceSource: "anthropic_usage_report",
-        evidenceReference: "usage-row-over-ceiling",
-        outcome: {
-          kind: "known_billed",
-          actualInputTokens: 10,
-          actualOutputTokens: 5,
-          providerRequestId: "request-over-ceiling",
-        },
-      }),
-    ).rejects.toThrow(
-      "Known billed AI usage exceeds its reservation ceiling and requires manual reconciliation",
+    const reconcileArgs = {
+      reservationKey: billed.reservationKey,
+      evidenceSource: "anthropic_usage_report" as const,
+      evidenceReference: "usage-row-over-ceiling",
+      outcome: {
+        kind: "known_billed" as const,
+        actualInputTokens: 25,
+        actualOutputTokens: 5,
+        providerRequestId: "request-over-ceiling",
+      },
+    };
+    const result = await admin.mutation(
+      api.admin.paymentMutation.reconcileChatUsage,
+      reconcileArgs,
     );
+    expect(result).toMatchObject({ status: "finalized" });
+    await expect(
+      admin.mutation(
+        api.admin.paymentMutation.reconcileChatUsage,
+        reconcileArgs,
+      ),
+    ).resolves.toEqual(result);
 
-    const unresolved = await t.run(async (ctx) => ({
+    const settled = await t.run(async (ctx) => ({
       usage: await ctx.db
         .query("tokenUsage")
         .withIndex("by_chat_reservation", (q) =>
@@ -3052,53 +3027,16 @@ describe("AI chat usage reservations", () => {
           q.eq("reservationKey", billed.reservationKey),
         )
         .unique(),
-      waiting: await ctx.db
-        .query("chatUsageReservations")
-        .withIndex("by_reservation_key", (q) =>
-          q.eq("reservationKey", waiting.reservationKey),
-        )
-        .unique(),
-      subscription: await ctx.db.get(subscriptionId),
     }));
-    expect(unresolved.usage).toBeNull();
-    expect(unresolved.billed).toMatchObject({
-      status: "ambiguous",
-      releaseReason: "ambiguous_provider_attempt",
-      providerRequestId: "request-over-ceiling",
-      reservedTokens: 14,
-    });
-    expect(unresolved.billed?.reconciliation).toBeUndefined();
-    expect(unresolved.waiting).toMatchObject({ status: "pending" });
-    expect(unresolved.waiting?.providerStartedAt).toBeUndefined();
-    expect(unresolved.subscription?.purchasedTokens).toBe(100);
-    await expect(markStarted(t, waiting)).resolves.toBe(false);
-
-    await t.run(async (ctx) => {
-      const reservation = await ctx.db
-        .query("chatUsageReservations")
-        .withIndex("by_reservation_key", (q) =>
-          q.eq("reservationKey", billed.reservationKey),
-        )
-        .unique();
-      if (!reservation) throw new Error("chat reservation missing");
-      await ctx.db.patch(reservation._id, { reservedTokens: 20 });
-    });
-
-    const corrected = await admin.mutation(
-      api.admin.paymentMutation.reconcileChatUsage,
-      {
-        reservationKey: billed.reservationKey,
-        evidenceSource: "anthropic_usage_report",
-        evidenceReference: "usage-row-over-ceiling",
-        outcome: {
-          kind: "known_billed",
-          actualInputTokens: 10,
-          actualOutputTokens: 5,
-          providerRequestId: "request-over-ceiling",
-        },
+    expect(settled.usage).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+    expect(settled.billed).toMatchObject({
+      status: "finalized",
+      reconciliation: {
+        outcome: "known_billed",
+        actualInputTokens: 25,
+        actualOutputTokens: 5,
       },
-    );
-    expect(corrected).toMatchObject({ status: "finalized" });
+    });
     await expect(markStarted(t, waiting)).resolves.toBe(true);
   });
 
@@ -3298,19 +3236,24 @@ it("keeps a deadline-crossing in-flight request retryable without dispatching an
 });
 
 it("waits for another request on the account when given a wait budget", async () => {
-  // Only the wait poll is held back; convex-test keeps its real timers.
-  const polls: Array<() => void> = [];
+  // Only the wait polls are held back; convex-test keeps its real timers.
+  const pollDelays = [2_000, 5_000, 10_000];
+  const polls: Array<{ delay: number; resume: () => void }> = [];
   const realSetTimeout = globalThis.setTimeout;
+  /** Let the next poll proceed and return how long it asked to wait. */
   const poll = async () => {
     await vi.waitFor(() => expect(polls.length).toBeGreaterThan(0));
-    polls.shift()?.();
+    const next = polls.shift()!;
+    next.resume();
+    return next.delay;
   };
   vi.spyOn(globalThis, "setTimeout").mockImplementation(((
     callback: () => void,
     delay?: number,
   ) => {
-    if (delay !== 2_000) return realSetTimeout(callback, delay);
-    polls.push(callback);
+    if (delay === undefined || !pollDelays.includes(delay))
+      return realSetTimeout(callback, delay);
+    polls.push({ delay, resume: callback });
     return 0;
   }) as typeof setTimeout);
   try {
@@ -3361,21 +3304,22 @@ it("waits for another request on the account when given a wait budget", async ()
     await expect(second()).rejects.toMatchObject({
       reason: "provider_attempt_in_progress",
     });
+    // The second poll would back off to five seconds, but the budget only
+    // has two left.
     const expired = expect(second(4_000)).rejects.toMatchObject({
       reason: "provider_attempt_in_progress",
     });
-    await poll();
-    await poll();
+    expect([await poll(), await poll()]).toEqual([2_000, 2_000]);
     await expired;
     expect(fast).not.toHaveBeenCalled();
 
-    const waiting = second(10_000);
-    await poll();
+    const waiting = second(17_000);
+    expect([await poll(), await poll()]).toEqual([2_000, 5_000]);
     await vi.waitFor(() => expect(polls).toHaveLength(1));
     expect(fast).not.toHaveBeenCalled();
     finishFirst();
     await first;
-    await poll();
+    expect(await poll()).toBe(10_000);
     await expect(waiting).resolves.toMatchObject({
       providerRequestId: "second",
     });

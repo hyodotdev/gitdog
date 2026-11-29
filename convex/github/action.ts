@@ -1,5 +1,6 @@
 import { action, internalAction, type ActionCtx } from "../_generated/server";
 import { getAuthUserId } from "../_utils/auth";
+import { userError } from "../_utils/userError";
 import { api, internal } from "../_generated/api";
 import { v } from "convex/values";
 import {
@@ -28,8 +29,6 @@ import {
 } from "./accessVerification";
 
 const RECONCILIATION_PAGE_SIZE = 50;
-const RECONCILIATION_STALE_AFTER_MS = 10 * 60 * 1_000;
-const ACCESS_REMOVAL_STALE_AFTER_MS = 5 * 60 * 1_000;
 const REPOSITORY_REMOVAL_BATCH_SIZE = 50;
 const TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT = 6;
 const TICKET_STATE_RECONCILIATION_MAX_RETRY_DELAY_MS = 60 * 1_000;
@@ -368,20 +367,6 @@ export const prepareRestoredRepositoryIndex = internalAction({
   },
 });
 
-/** Recover a restore-index action that failed before it could reschedule itself. */
-export const recoverPendingAccessRestoreIndexes = internalAction({
-  args: {},
-  handler: async (ctx): Promise<void> => {
-    const repositories = await ctx.runQuery(
-      internal.repositories.internalQuery.listDueAccessRestoreIndexRetries,
-      { now: Date.now() },
-    );
-    for (const repository of repositories) {
-      await attemptRestoredRepositoryIndex(ctx, repository._id);
-    }
-  },
-});
-
 type StoredRepositoryRemoval = {
   githubRepositoryId: number;
 };
@@ -491,101 +476,6 @@ export const continueRepositoryRemovalJob = internalAction({
           failureKind: isPermanent ? "permanent" : "transient",
           deletePayload: isPermanent && error.shouldDeletePayload === true,
           errorMessage,
-        },
-      );
-    }
-  },
-});
-
-export const recoverRepositoryRemovalJobs = internalAction({
-  args: {},
-  handler: async (ctx): Promise<void> => {
-    const jobs = await ctx.runQuery(
-      internal.github.internalQuery.listDueRepositoryRemovalJobs,
-      { now: Date.now() },
-    );
-    for (const job of jobs) {
-      await ctx.scheduler.runAfter(
-        0,
-        internal.github.action.continueRepositoryRemovalJob,
-        { jobId: job._id },
-      );
-    }
-  },
-});
-
-/** Recover an installation access-removal continuation that disappeared. */
-export const recoverInstallationAccessRemovals = internalAction({
-  args: {},
-  handler: async (ctx): Promise<void> => {
-    const staleBefore = Date.now() - ACCESS_REMOVAL_STALE_AFTER_MS;
-    const removals = await ctx.runQuery(
-      internal.github.internalQuery.listStaleInstallationAccessRemovals,
-      { staleBefore },
-    );
-    for (const removal of removals) {
-      const claimed = await ctx.runMutation(
-        internal.github.internalMutation.claimStaleInstallationAccessRemoval,
-        { ...removal, staleBefore },
-      );
-      if (!claimed) continue;
-      await ctx.scheduler.runAfter(
-        0,
-        internal.repositories.internalMutation
-          .continueInstallationAccessRemoval,
-        removal,
-      );
-    }
-  },
-});
-
-/** Recover stale signed-webhook attestations without opening repository access. */
-export const recoverInstallationWebhookAccessStateAttestations = internalAction(
-  {
-    args: {},
-    handler: async (ctx): Promise<{ checked: number; scheduled: number }> => {
-      if (!process.env.GITHUB_APP_ID || !process.env.GITHUB_APP_PRIVATE_KEY) {
-        return { checked: 0, scheduled: 0 };
-      }
-
-      const now = Date.now();
-      const attestations = await ctx.runQuery(
-        internal.github.internalQuery
-          .listStaleInstallationWebhookAccessStateAttestations,
-        { now },
-      );
-      let scheduled = 0;
-      for (const attestation of attestations) {
-        const recovered = await ctx.runMutation(
-          internal.github.internalMutation
-            .recoverStaleInstallationWebhookAccessStateAttestation,
-          { ...attestation, now },
-        );
-        if (recovered) scheduled++;
-      }
-      return { checked: attestations.length, scheduled };
-    },
-  },
-);
-
-/** Recover a reconciliation whose scheduled continuation was lost. */
-export const recoverRepositoryAccessReconciliations = internalAction({
-  args: {},
-  handler: async (ctx): Promise<void> => {
-    const now = Date.now();
-    const staleBefore = now - RECONCILIATION_STALE_AFTER_MS;
-    const reconciliations = await ctx.runQuery(
-      internal.github.internalQuery.listStaleRepositoryAccessReconciliations,
-      { now, staleBefore },
-    );
-    for (const reconciliation of reconciliations) {
-      await ctx.runMutation(
-        internal.github.internalMutation
-          .recoverStaleRepositoryAccessReconciliation,
-        {
-          ...reconciliation,
-          now,
-          staleBefore,
         },
       );
     }
@@ -880,7 +770,7 @@ function parseUserRepositoryListCursor(
       page: parsed.page,
     };
   } catch {
-    throw new Error("Invalid repository list cursor");
+    userError("BAD_REQUEST", "Invalid repository list cursor");
   }
 }
 
@@ -899,7 +789,7 @@ async function listUserRepositoriesPage(
 }> {
   const userId = await getAuthUserId(ctx);
   if (!userId) {
-    throw new Error("Not authenticated");
+    userError("UNAUTHORIZED", "Not authenticated");
   }
 
   const reconnectTarget = args.reconnectRepositoryId
@@ -908,7 +798,7 @@ async function listUserRepositoriesPage(
       })
     : undefined;
   if (args.reconnectRepositoryId !== undefined && !reconnectTarget) {
-    throw new Error("Reconnect target is unavailable");
+    userError("REPOSITORY_UNAVAILABLE", "Reconnect target is unavailable");
   }
 
   // Check if user has GitHub App installed (get ALL installations)
@@ -991,9 +881,11 @@ async function listUserRepositoriesPage(
         continueCursor: getNextInstallationCursor(),
       };
     }
-    throw new Error("Unable to load repositories from GitHub", {
-      cause: error,
-    });
+    console.error("GitHub installation token request failed", { status });
+    userError(
+      "INSTALLATION_NOT_READY",
+      "Unable to load repositories from GitHub",
+    );
   }
 
   const response = await fetch(
@@ -1024,7 +916,8 @@ async function listUserRepositoriesPage(
         continueCursor: getNextInstallationCursor(),
       };
     }
-    throw new Error(
+    userError(
+      "INSTALLATION_NOT_READY",
       `Unable to load repositories from GitHub (${response.status})`,
     );
   }
@@ -1112,11 +1005,11 @@ async function refreshInstallationBinding(
 ): Promise<InstallationRefreshResult> {
   const userId = await getAuthUserId(ctx);
   if (!userId) {
-    throw new Error("Not authenticated");
+    userError("UNAUTHORIZED", "Not authenticated");
   }
 
   if (!Number.isSafeInteger(args.installationId) || args.installationId <= 0) {
-    throw new Error("Installation not available");
+    userError("INSTALLATION_NOT_READY", "Installation not available");
   }
 
   const existing = await ctx.runQuery(
@@ -1127,7 +1020,10 @@ async function refreshInstallationBinding(
     return { status: "not_bound_yet" as const };
   }
   if (existing?.accessSuspendedAt !== undefined) {
-    throw new Error("GitHub installation access is unavailable");
+    userError(
+      "INSTALLATION_NOT_READY",
+      "GitHub installation access is unavailable",
+    );
   }
 
   const oauthAttestation = existing
@@ -1220,7 +1116,10 @@ async function refreshInstallationBinding(
     (accountRecord.id as number).toString() !==
       oauthAttestation!.githubAccountId
   ) {
-    throw new Error("GitHub installation owner does not match authorization");
+    userError(
+      "FORBIDDEN",
+      "GitHub installation owner does not match authorization",
+    );
   }
 
   const result = await ctx.runMutation(
@@ -1247,7 +1146,7 @@ async function refreshInstallationBinding(
     (existing && result.status !== "updated") ||
     (!existing && result.status !== "created" && result.status !== "updated")
   ) {
-    throw new Error("Installation not available");
+    userError("INSTALLATION_NOT_READY", "Installation not available");
   }
 
   return { status: "bound" as const, installationId: args.installationId };

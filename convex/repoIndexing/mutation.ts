@@ -6,14 +6,16 @@ import {
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { getAuthUserId } from "../_utils/auth";
-import { v } from "convex/values";
+import { compareValues, v } from "convex/values";
 import {
   coalesceIndexSyncSource,
   matchesCurrentIndexSource,
   getIncrementalIndexEligibility,
   hasIncrementalIndexWorkInProgress,
   INDEXING_STALE_THRESHOLD_MS,
+  usesRepositoryIndex,
 } from "./readiness";
+import { REMOVED_FILE_MAP_VERSION } from "./fileMaps";
 import { armIndexWatchdog, cancelIndexWatchdog } from "./watchdog";
 import {
   getRepositoryTreeSnapshotPagesBytes,
@@ -219,6 +221,8 @@ export const updateIndexingStatus = internalMutation({
     };
 
     if (args.status === "indexing") {
+      // The tree is read after this point, so it covers every deferred push.
+      updates.indexSyncDeferred = undefined;
       updates.indexRateLimitRetryToken = undefined;
       updates.indexRateLimitRetryAt = undefined;
       updates.indexIdentityVerifiedVersion = undefined;
@@ -1227,6 +1231,7 @@ export const beginIndexTreeSnapshot = internalMutation({
     treeSha: v.string(),
     totalFiles: v.number(),
     totalPages: v.number(),
+    pathOrdered: v.optional(v.boolean()),
   },
   handler: async (
     ctx,
@@ -1257,6 +1262,7 @@ export const beginIndexTreeSnapshot = internalMutation({
         existing.treeSha !== args.treeSha ||
         existing.totalFiles !== args.totalFiles ||
         existing.totalPages !== args.totalPages ||
+        (existing.pathOrdered === true) !== (args.pathOrdered === true) ||
         existing.status === "deleting"
       ) {
         return null;
@@ -1280,6 +1286,7 @@ export const beginIndexTreeSnapshot = internalMutation({
       treeSha: args.treeSha,
       totalFiles: args.totalFiles,
       totalPages: args.totalPages,
+      ...(args.pathOrdered === true ? { pathOrdered: true } : {}),
       nextPageIndex: 0,
       status: "building",
       createdAt: now,
@@ -1612,13 +1619,16 @@ const fileBlobPublicationArgs = {
   isText: v.boolean(),
 };
 
-type FileBlobPublicationArgs = {
+type FileBlobPublicationIdentity = {
   repositoryId: Id<"repositories">;
   expectedUserId: Id<"users">;
   expectedInstallationId: number;
   expectedGithubRepositoryId: number;
   expectedGithubRepo: string;
   expectedIndexVersion: number;
+};
+
+type FileBlobPublicationArgs = FileBlobPublicationIdentity & {
   filePath: string;
   sha256: string;
   language?: string;
@@ -1628,7 +1638,7 @@ type FileBlobPublicationArgs = {
 
 async function ownsExactFileBlobPublication(
   ctx: MutationCtx,
-  args: FileBlobPublicationArgs,
+  args: FileBlobPublicationIdentity,
 ): Promise<boolean> {
   const [repository, installation] = await Promise.all([
     ctx.db.get(args.repositoryId),
@@ -1717,31 +1727,131 @@ export function isUnchangedFileMap(
 }
 
 export const MAX_UNCHANGED_FILE_MAP_BATCH = 64;
+export const FILE_MAP_RANGE_SCAN_LIMIT = 512;
+
+const fileMapBatchArgs = {
+  repositoryId: v.id("repositories"),
+  expectedUserId: v.id("users"),
+  expectedInstallationId: v.number(),
+  expectedGithubRepositoryId: v.number(),
+  expectedGithubRepo: v.string(),
+  expectedIndexVersion: v.number(),
+  files: v.array(
+    v.object({
+      filePath: v.string(),
+      sha256: v.string(),
+      language: v.optional(v.string()),
+      size: v.number(),
+      isText: v.boolean(),
+    }),
+  ),
+};
+
+/**
+ * Compare consecutive files of a path-ordered tree with the stored maps of
+ * the same path range, without writing the unchanged ones. The range starts
+ * after `afterPath` and ends at the last file, or at the end of the
+ * repository when `toEnd` is set; a stored path in it that is not among the
+ * files has left the tree. Returns the paths that still need the per-file
+ * blob workflow, or "stale" when the generation lost ownership.
+ * `resumeAfter` is set when the range held more maps than one transaction
+ * scans: call again from there with the files after it.
+ */
+export const diffFileMapRange = internalMutation({
+  args: {
+    ...fileMapBatchArgs,
+    afterPath: v.optional(v.string()),
+    toEnd: v.boolean(),
+  },
+  returns: v.union(
+    v.literal("stale"),
+    v.object({
+      changedPaths: v.array(v.string()),
+      resumeAfter: v.optional(v.string()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    if (args.files.length > MAX_UNCHANGED_FILE_MAP_BATCH) {
+      throw new Error("File map batch is too large");
+    }
+    let lastPath = args.afterPath;
+    for (const file of args.files) {
+      if (
+        lastPath !== undefined &&
+        compareValues(lastPath, file.filePath) >= 0
+      ) {
+        throw new Error("File map batch is not in path order");
+      }
+      lastPath = file.filePath;
+    }
+    if (!(await ownsExactFileBlobPublication(ctx, args))) {
+      return "stale" as const;
+    }
+    if (args.files.length === 0 && !args.toEnd) {
+      return { changedPaths: [] };
+    }
+
+    const scanned = await ctx.db
+      .query("repoFileMap")
+      .withIndex("by_repository_and_path", (q) => {
+        const maps = q.eq("repositoryId", args.repositoryId);
+        const lower =
+          args.afterPath === undefined
+            ? maps
+            : maps.gt("filePath", args.afterPath);
+        return args.toEnd || lastPath === undefined
+          ? lower
+          : lower.lte("filePath", lastPath);
+      })
+      .take(FILE_MAP_RANGE_SCAN_LIMIT + 1);
+    const resumeAfter =
+      scanned.length > FILE_MAP_RANGE_SCAN_LIMIT
+        ? scanned[FILE_MAP_RANGE_SCAN_LIMIT - 1].filePath
+        : undefined;
+    const files = new Map(
+      args.files
+        .filter(
+          (file) =>
+            resumeAfter === undefined ||
+            compareValues(file.filePath, resumeAfter) <= 0,
+        )
+        .map((file) => [file.filePath, file]),
+    );
+    const changedPaths = new Set(files.keys());
+    for (const fileMap of scanned.slice(0, FILE_MAP_RANGE_SCAN_LIMIT)) {
+      const file = files.get(fileMap.filePath);
+      const removed = fileMap.indexVersion === REMOVED_FILE_MAP_VERSION;
+      if (!file) {
+        if (!removed) {
+          await ctx.db.patch(fileMap._id, {
+            indexVersion: REMOVED_FILE_MAP_VERSION,
+          });
+        }
+      } else if (isUnchangedFileMap(fileMap, file)) {
+        changedPaths.delete(fileMap.filePath);
+        if (removed) {
+          await ctx.db.patch(fileMap._id, {
+            indexVersion: args.expectedIndexVersion,
+          });
+        }
+      }
+    }
+    return {
+      changedPaths: [...changedPaths],
+      ...(resumeAfter === undefined ? {} : { resumeAfter }),
+    };
+  },
+});
 
 /**
  * Carry every unchanged file of one tree page into the new generation in a
- * single transaction. Only the generation number of each map row changes;
- * blobs and chunks are not touched. Returns the paths that still need the
- * per-file blob workflow, or "stale" when the generation lost ownership.
+ * single transaction, for trees that are not path-ordered. Only the
+ * generation number of each map row changes; blobs and chunks are not
+ * touched. Returns the paths that still need the per-file blob workflow, or
+ * "stale" when the generation lost ownership.
  */
 export const reuseUnchangedFileMaps = internalMutation({
-  args: {
-    repositoryId: v.id("repositories"),
-    expectedUserId: v.id("users"),
-    expectedInstallationId: v.number(),
-    expectedGithubRepositoryId: v.number(),
-    expectedGithubRepo: v.string(),
-    expectedIndexVersion: v.number(),
-    files: v.array(
-      v.object({
-        filePath: v.string(),
-        sha256: v.string(),
-        language: v.optional(v.string()),
-        size: v.number(),
-        isText: v.boolean(),
-      }),
-    ),
-  },
+  args: fileMapBatchArgs,
   returns: v.union(
     v.literal("stale"),
     v.object({ changedPaths: v.array(v.string()) }),
@@ -1750,14 +1860,8 @@ export const reuseUnchangedFileMaps = internalMutation({
     if (args.files.length > MAX_UNCHANGED_FILE_MAP_BATCH) {
       throw new Error("Unchanged file map batch is too large");
     }
-    const first = args.files[0];
-    if (!first) return { changedPaths: [] };
-    if (
-      !(await ownsExactFileBlobPublication(ctx, {
-        ...args,
-        ...first,
-      }))
-    ) {
+    if (args.files.length === 0) return { changedPaths: [] };
+    if (!(await ownsExactFileBlobPublication(ctx, args))) {
       return "stale" as const;
     }
     const changedPaths: string[] = [];
@@ -1939,6 +2043,9 @@ export const continueFileMapCleanup = internalMutation({
     totalFiles: v.number(),
     deletedTotal: v.optional(v.number()),
     deferralCount: v.optional(v.number()),
+    // The generation compared a path-ordered tree, so kept maps were not
+    // restamped and only the maps it marked as removed are stale.
+    pathOrdered: v.optional(v.boolean()),
   },
   handler: async (
     ctx,
@@ -2009,11 +2116,12 @@ export const continueFileMapCleanup = internalMutation({
     const batchSize = 100;
     const oldFileMaps = await ctx.db
       .query("repoFileMap")
-      .withIndex("by_index_version", (q) =>
-        q
-          .eq("repositoryId", args.repositoryId)
-          .lt("indexVersion", args.expectedIndexVersion),
-      )
+      .withIndex("by_index_version", (q) => {
+        const maps = q.eq("repositoryId", args.repositoryId);
+        return args.pathOrdered === true
+          ? maps.eq("indexVersion", REMOVED_FILE_MAP_VERSION)
+          : maps.lt("indexVersion", args.expectedIndexVersion);
+      })
       .take(batchSize);
 
     // A path missing from the new tree loses its chunks with its map row.
@@ -2085,11 +2193,18 @@ export const continueFileMapCleanup = internalMutation({
     }
 
     await scheduleRepositoryTreeSnapshotCleanup(ctx, repo.indexTreeSnapshotId);
+    await deleteOldIndexingLogs(ctx, {
+      repositoryId: args.repositoryId,
+      beforeIndexVersion: args.expectedIndexVersion,
+    });
     await ctx.db.patch(args.repositoryId, {
       ...liveChunks,
       indexStatus: "completed",
       indexError: undefined,
       lastIndexedAt: now,
+      ...(args.pathOrdered === true
+        ? { fileMapLayout: "path_v1" as const }
+        : {}),
       ragStatus: "pending",
       ragError: undefined,
       ragTotalChunks: 0,
@@ -2196,34 +2311,51 @@ export const cleanupOldChunks = internalMutation({
   },
 });
 
-export const deleteFileBlobIfStale = internalMutation({
+const STALE_FILE_BLOB_BATCH_SIZE = 100;
+
+/**
+ * Evict one bounded batch of blobs last accessed before `threshold`, in a
+ * single transaction.
+ */
+export const deleteStaleFileBlobs = internalMutation({
   args: {
-    blobId: v.id("repoFileBlobs"),
     threshold: v.number(),
   },
-  handler: async (ctx, args): Promise<boolean> => {
-    const blob = await ctx.db.get(args.blobId);
-    if (!blob || blob.lastAccessedAt >= args.threshold) {
-      return false;
+  handler: async (ctx, args): Promise<{ checked: number; deleted: number }> => {
+    if (!Number.isFinite(args.threshold)) {
+      return { checked: 0, deleted: 0 };
     }
+    const staleBlobs = await ctx.db
+      .query("repoFileBlobs")
+      .withIndex("by_last_accessed", (q) =>
+        q.lt("lastAccessedAt", args.threshold),
+      )
+      .take(STALE_FILE_BLOB_BATCH_SIZE);
 
-    const referencedFile = await ctx.db
-      .query("repoFileMap")
-      .withIndex("by_sha256", (q) => q.eq("sha256", blob.sha256))
-      .first();
-    if (referencedFile) {
-      // Unchanged files reuse their blobs without touching them, so a
-      // referenced blob is rechecked once per REFERENCED_BLOB_RECHECK_MS
-      // instead of coming back into the stale window every week.
-      await ctx.db.patch(args.blobId, {
-        lastAccessedAt: Date.now() + REFERENCED_BLOB_RECHECK_MS,
-      });
-      return false;
+    let deleted = 0;
+    for (const blob of staleBlobs) {
+      const referencedFile = await ctx.db
+        .query("repoFileMap")
+        .withIndex("by_sha256", (q) => q.eq("sha256", blob.sha256))
+        .first();
+      if (referencedFile) {
+        // Unchanged files reuse their blobs without touching them, so a
+        // referenced blob is rechecked once per REFERENCED_BLOB_RECHECK_MS
+        // instead of coming back into the stale window every week.
+        await ctx.db.patch(blob._id, {
+          lastAccessedAt: Date.now() + REFERENCED_BLOB_RECHECK_MS,
+        });
+        continue;
+      }
+
+      // A stored file that is already gone must not fail the whole batch.
+      if ((await ctx.db.system.get(blob.storageId)) !== null) {
+        await ctx.storage.delete(blob.storageId);
+      }
+      await ctx.db.delete(blob._id);
+      deleted++;
     }
-
-    await ctx.storage.delete(blob.storageId);
-    await ctx.db.delete(args.blobId);
-    return true;
+    return { checked: staleBlobs.length, deleted };
   },
 });
 
@@ -2254,6 +2386,8 @@ export const prepareIncrementalIndex = internalMutation({
     ),
     // Owner-requested sync: rebuild every path's chunks.
     fullRebuild: v.optional(v.boolean()),
+    // Push and periodic syncs: wait until an assistant uses the index.
+    onlyIfIndexUsed: v.optional(v.boolean()),
   },
   handler: async (
     ctx,
@@ -2349,6 +2483,25 @@ export const prepareIncrementalIndex = internalMutation({
       return {
         success: false,
         error: "repository already indexes this commit",
+        queued: false,
+      };
+    }
+
+    if (args.onlyIfIndexUsed === true && !usesRepositoryIndex(repo.settings)) {
+      if (repo.indexSyncDeferred !== true) {
+        await ctx.db.patch(repo._id, { indexSyncDeferred: true });
+        await ctx.db.insert("repoIndexingLogs", {
+          repositoryId: repo._id,
+          indexVersion: repo.indexVersion,
+          level: "info",
+          message:
+            "New commits are not indexed while the issue and discussion assistants are off",
+          createdAt: Date.now(),
+        });
+      }
+      return {
+        success: false,
+        error: "no assistant uses the repository index",
         queued: false,
       };
     }
@@ -2534,6 +2687,47 @@ export const startQueuedIncrementalIndex = internalMutation({
 
     return { scheduled: true as const, newVersion };
   },
+});
+
+export const OLD_INDEXING_LOG_CLEANUP_BATCH_SIZE = 200;
+
+/**
+ * Delete one bounded batch of the logs of earlier generations, which no
+ * screen shows, and schedule the next batch while more remain.
+ */
+async function deleteOldIndexingLogs(
+  ctx: MutationCtx,
+  args: { repositoryId: Id<"repositories">; beforeIndexVersion: number },
+): Promise<number> {
+  const logs = await ctx.db
+    .query("repoIndexingLogs")
+    .withIndex("by_repository_and_version", (q) =>
+      q
+        .eq("repositoryId", args.repositoryId)
+        .lt("indexVersion", args.beforeIndexVersion),
+    )
+    .take(OLD_INDEXING_LOG_CLEANUP_BATCH_SIZE);
+  for (const log of logs) {
+    await ctx.db.delete(log._id);
+  }
+  if (logs.length === OLD_INDEXING_LOG_CLEANUP_BATCH_SIZE) {
+    await ctx.scheduler.runAfter(
+      0,
+      internal.repoIndexing.mutation.cleanupOldIndexingLogs,
+      args,
+    );
+  }
+  return logs.length;
+}
+
+/** Continue deleting the logs of earlier generations after one completes. */
+export const cleanupOldIndexingLogs = internalMutation({
+  args: {
+    repositoryId: v.id("repositories"),
+    beforeIndexVersion: v.number(),
+  },
+  returns: v.number(),
+  handler: deleteOldIndexingLogs,
 });
 
 /**

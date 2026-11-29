@@ -12,7 +12,11 @@ export type ApiErrorCode =
   | "FORBIDDEN"
   | "BAD_REQUEST"
   | "NOT_FOUND"
+  | "RATE_LIMITED"
   | "UNSUPPORTED_OPERATION";
+
+export const API_KEY_RATE_WINDOW_MS = 60_000;
+export const API_KEY_REQUESTS_PER_WINDOW = 60;
 export function apiError(code: ApiErrorCode, message: string): never {
   throw new ConvexError({ code, message });
 }
@@ -78,7 +82,8 @@ export async function authorizeKey(
     .query("projectApiKeys")
     .withIndex("by_hash", (q) => q.eq("tokenHash", tokenHash))
     .unique();
-  if (!key || key.revokedAt !== undefined || key.expiresAt <= Date.now())
+  const now = Date.now();
+  if (!key || key.revokedAt !== undefined || key.expiresAt <= now)
     apiError("UNAUTHORIZED", "Invalid, expired or revoked API key.");
   const repository = await ctx.db.get(key.repositoryId);
   if (
@@ -90,7 +95,45 @@ export async function authorizeKey(
   await requireConnectedRepository(ctx, repository);
   if (!key.scopes.includes(scope))
     apiError("FORBIDDEN", "This API key does not grant the required scope.");
-  if (key.lastUsedAt === undefined || key.lastUsedAt < Date.now() - 60_000)
-    await ctx.db.patch(key._id, { lastUsedAt: Date.now() });
+  if (key.lastUsedAt === undefined || key.lastUsedAt < now - 60_000)
+    await ctx.db.patch(key._id, { lastUsedAt: now });
   return { key, repository };
+}
+
+/**
+ * Count one request against its key's fixed one-minute window. The gateway
+ * commits this before running the request, so a request that fails still
+ * counts. An unknown key is left to the gateway to refuse.
+ */
+export async function countKeyRequest(ctx: MutationCtx, tokenHash: string) {
+  const key = await ctx.db
+    .query("projectApiKeys")
+    .withIndex("by_hash", (q) => q.eq("tokenHash", tokenHash))
+    .unique();
+  const now = Date.now();
+  // A dead key is refused without a write, so it costs no more than a read.
+  if (!key || key.revokedAt !== undefined || key.expiresAt <= now) return;
+  const window = await ctx.db
+    .query("projectApiKeyRequestWindows")
+    .withIndex("by_key", (q) => q.eq("keyId", key._id))
+    .unique();
+  if (!window) {
+    await ctx.db.insert("projectApiKeyRequestWindows", {
+      keyId: key._id,
+      repositoryId: key.repositoryId,
+      windowStartedAt: now,
+      count: 1,
+    });
+    return;
+  }
+  if (now - window.windowStartedAt >= API_KEY_RATE_WINDOW_MS) {
+    await ctx.db.patch(window._id, { windowStartedAt: now, count: 1 });
+    return;
+  }
+  if (window.count >= API_KEY_REQUESTS_PER_WINDOW)
+    apiError(
+      "RATE_LIMITED",
+      `Too many requests: a project API key allows ${API_KEY_REQUESTS_PER_WINDOW} requests a minute. Try again shortly.`,
+    );
+  await ctx.db.patch(window._id, { count: window.count + 1 });
 }

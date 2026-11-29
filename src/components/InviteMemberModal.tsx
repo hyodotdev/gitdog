@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "../../convex/_generated/api";
 import { Id } from "../../convex/_generated/dataModel";
 import { cn } from "../utils/cn";
+import { getInviteErrorMessage } from "../utils/errorMessages";
 import { showToast } from "../utils/signals/toast";
 import { Modal } from "./uis/Modal";
 
@@ -25,33 +26,6 @@ export function InviteMemberModal({
 
   const createInvitation = useAction(api.invitations.action.create);
 
-  const getErrorMessage = (error: unknown): string => {
-    if (!(error instanceof Error)) {
-      return t("common.error");
-    }
-
-    const message = error.message;
-
-    // Map Convex error messages to i18n keys
-    switch (true) {
-      case message.includes("Pro subscription required"):
-        return t("team.proRequired");
-      case message.includes("User not found"):
-        return t("team.inviteModal.userNotFound");
-      case message.includes("already a member"):
-        return t("team.inviteModal.alreadyMember");
-      case message.includes("already pending"):
-        return t("team.inviteModal.alreadyInvited");
-      case message.includes("Only repository owner"):
-        return t("team.ownerOnly");
-      case message.includes("Repository is no longer available"):
-      case message.includes("GitHub App installation is not ready"):
-        return t("team.inviteModal.repositoryUnavailable");
-      default:
-        return t("team.inviteModal.inviteFailed");
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -72,7 +46,7 @@ export function InviteMemberModal({
       setGithubUsername("");
       onClose();
     } catch (err) {
-      setError(getErrorMessage(err));
+      setError(getInviteErrorMessage(err, t));
     } finally {
       setIsSubmitting(false);
     }

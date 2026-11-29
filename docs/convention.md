@@ -14,7 +14,6 @@
 - [State Management](#state-management)
 - [Styling Guidelines](#styling-guidelines)
 - [Internationalization (i18n)](#internationalization-i18n)
-- [File Upload Guidelines](#file-upload-guidelines)
 - [Security Guidelines](#security-guidelines)
 - [Performance Guidelines](#performance-guidelines)
 
@@ -24,7 +23,7 @@
 
 ### File Organization
 
-- **DO NOT** create barrel export files (e.g., `projects.ts`, `users.ts`, etc.) in the convex root directory
+- **DO NOT** create barrel export files (e.g., `repositories.ts`, `users.ts`, etc.) in the convex root directory
 - Organize Convex functions in subdirectories with `query.ts`, `mutation.ts`, and `action.ts` files
 - Example structure:
 
@@ -33,13 +32,14 @@
     users/
       query.ts
       mutation.ts
-    projects/
-      query.ts
-      mutation.ts
-    tickets/
+      action.ts
+    repositories/
       query.ts
       mutation.ts
       action.ts
+    tickets/
+      query.ts
+      mutation.ts
   ```
 
 ### Function Syntax
@@ -73,15 +73,15 @@
 
   ```typescript
   // Queries
-  const projects = useQuery(api.projects.query.list);
+  const repositories = useQuery(api.repositories.query.list);
   const user = useQuery(api.users.query.getCurrentUser);
 
   // Mutations
-  const createProject = useMutation(api.projects.mutation.create);
-  const updateProfile = useMutation(api.users.mutation.updateProfile);
+  const updateSettings = useMutation(api.repositories.mutation.updateSettings);
+  const markAsRead = useMutation(api.notifications.mutation.markAsRead);
 
   // Actions
-  const sendEmail = useAction(api.notifications.action.sendEmail);
+  const approve = useAction(api.ticketActions.action.approve);
   ```
 
 ### Authentication in Convex Functions
@@ -143,7 +143,7 @@ const items = await paginatedCollect(
 
 #### Why This Matters
 
-Tables with large documents (e.g., `repoChunks` with embedding vectors) can easily exceed 16MB when collecting all rows. The `paginatedCollect` utility handles this by:
+Tables with large documents (e.g., `repoChunks`, which store code content) can easily exceed 16MB when collecting all rows. The `paginatedCollect` utility handles this by:
 
 1. Normalizing `maxItems` to a finite integer between 0 and 10,000
 2. Calling `.take(maxItems)` once so rows after that bound are not read
@@ -156,7 +156,7 @@ The default item cap does not guarantee that the result fits within 16MB. Use a 
 Keep nested reads small even though bounded `.take()` queries can coexist in one function:
 
 ```typescript
-import { paginatedCollect, paginatedQuery } from "../_utils/pagination";
+import { paginatedCollect } from "../_utils/pagination";
 
 // ✅ Bound the outer read and use a small local bound for nested reads
 const tickets = await paginatedCollect(
@@ -166,20 +166,18 @@ const tickets = await paginatedCollect(
 const ticketsWithActions = await Promise.all(
   tickets.map(async (ticket) => {
     const actions = await ctx.db
-      .query("actions")
+      .query("ticketActions")
       .withIndex("by_ticket", (q) => q.eq("ticketId", ticket._id))
       .take(25);
     return { ...ticket, actions };
   }),
 );
 
-// ✅ For complete traversal, expose one cursor-paginated query and continue it
-// across separate function calls.
-const page = await paginatedQuery(ctx.db.query("files"), {
-  pageSize: 100,
-  cursor: null,
-});
-// Pass page.cursor into the next function call while page.hasMore is true.
+// ✅ For complete traversal, read one cursor page per function call.
+const page = await ctx.db
+  .query("repoFileMap")
+  .paginate({ numItems: 100, cursor: args.cursor });
+// Pass page.continueCursor into the next call until page.isDone is true.
 ```
 
 ---
@@ -332,7 +330,7 @@ if (isError) return <Error message={error} />;
 - **NEVER use `any` type** - it defeats the purpose of TypeScript
 - **Always define proper types**, even for complex objects
 - **Use `unknown` if the type is truly unknown**, then narrow it with type guards
-- **In Convex schemas**, only use `v.any()` for database fields that store truly dynamic data (e.g., `details`, `executionResult` in schema)
+- **In Convex schemas**, only use `v.any()` for database fields that store truly dynamic data (e.g., `proposedChanges`, `executionResult` in schema)
 - **In Convex mutations/queries args**, ALWAYS define specific object shapes with `v.object()`
 - Examples:
 
@@ -387,7 +385,7 @@ if (isError) return <Error message={error} />;
   - ✅ `type User = { name: string; email: string; }` (use type for object shapes)
   - ✅ `type Config = { apiKey: string; model?: string; }` (use type for configs)
   - ✅ `interface AiProvider { chat(...): Promise<...>; }` (interface for class contract)
-  - ✅ `class GrokProvider implements AiProvider { ... }` (class implements interface)
+  - ✅ `class ClaudeProvider implements AiProvider { ... }` (class implements interface)
   - ❌ `interface IAiProvider { ... }` (don't prefix with I)
   - ❌ `interface User { name: string; }` (use type instead for plain objects)
   - ❌ `type AiProvider = { chat(...): ... }` (use interface for class contracts)
@@ -407,15 +405,13 @@ if (isError) return <Error message={error} />;
 
 - Use functional components with TypeScript type aliases for plain prop object shapes
 - Page components go in `src/pages/[route]/index.tsx`
-- Screen-level components (Hero, Features, etc.) go directly in the page folder
-  - Example: `src/pages/home/Hero.tsx` NOT `src/pages/home/components/Hero.tsx`
+- Screen-level components go directly in the page folder
+  - Example: `src/pages/home/LandingPage.tsx` NOT `src/pages/home/components/LandingPage.tsx`
 - Small reusable UI components are organized by type in `src/components/`:
   - **UI components** (buttons, inputs, indicators) → `src/components/uis/`
-    - Examples: `LoadingIndicator.tsx`, `Snackbar.tsx`, `AuthButton.tsx`
-  - **Modals** → `src/components/modals/`
-    - Examples: `IntroModal.tsx`, `ConfirmModal.tsx`
-  - **Layout components** → `src/components/`
-    - Examples: `Layout.tsx`, `Header.tsx`, `Footer.tsx`
+    - Examples: `LoadingIndicator.tsx`, `Button.tsx`, `Modal.tsx`, `Toast.tsx`
+  - **Layouts and shared feature components** → `src/components/`
+    - Examples: `Layout.tsx`, `AdminLayout.tsx`, `InviteMemberModal.tsx`
 - Keep one component per file
 - Example:
 
@@ -484,12 +480,14 @@ if (isError) return <Error message={error} />;
 - Signal files should export the signal and any helper functions
 - Keep signal logic simple and focused on one concern per file
 - Use `computed` for derived state
-- Use `effect` for side effects (localStorage, subscriptions, etc.)
+- Use `effect` outside components for global side effects (localStorage, subscriptions, etc.), and `useSignalEffect` inside components
+- Call `useSignals()` at the top of every component that reads a signal value
 
 ### Usage Example
 
 ```typescript
 import { signal, computed, effect } from "@preact/signals-react";
+import { useSignals } from "@preact/signals-react/runtime";
 
 // Define signals
 export const count = signal(0);
@@ -500,8 +498,9 @@ effect(() => {
   localStorage.setItem("count", count.value.toString());
 });
 
-// In components, use signals directly
+// In components, call useSignals() before reading signal values
 function Counter() {
+  useSignals();
   return (
     <button onClick={() => count.value++}>
       {count.value} x 2 = {double.value}
@@ -807,38 +806,6 @@ function MyComponent() {
 
 ---
 
-## File Upload Guidelines
-
-### Image Handling and Implementation
-
-- Use Convex storage for file uploads
-- Generate upload URLs with mutations
-- Clean up unused files
-- Support image formats: JPEG, PNG, GIF, WebP
-- Use `generateUploadUrl` mutation from Convex
-- Upload to storage, then save file reference in `files` table
-- Handle upload progress and errors
-- Store file metadata (size, type, etc.)
-
-### Upload Example
-
-```typescript
-// Generate upload URL
-const uploadUrl = await generateUploadUrl();
-
-// Upload file
-const response = await fetch(uploadUrl, {
-  method: "POST",
-  body: file,
-});
-const { storageId } = await response.json();
-
-// Save file reference
-await saveFile({ storageId, fileName, fileSize, contentType });
-```
-
----
-
 ## Security Guidelines
 
 ### Input Validation and Access Control
@@ -848,7 +815,7 @@ await saveFile({ storageId, fileName, fileSize, contentType });
 - Use Convex validators for runtime type checking
 - Never trust client-side data
 - Check permissions in every query/mutation
-- Use role-based access control (owner, maintainer, etc.)
+- Use role-based access control (repository owner or invited `viewer`)
 - Verify document ownership before allowing operations
 - Always authenticate users with `getAuthUserId(ctx)`
 

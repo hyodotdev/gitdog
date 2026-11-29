@@ -23,27 +23,6 @@ export type EmbeddingPolicy = {
   allowPaidFallback: boolean;
 };
 
-export type EmbeddingKeys = {
-  freeApiKey?: string;
-  paidApiKey?: string;
-};
-
-export type EmbeddingDocument = {
-  title?: string;
-  content: string;
-};
-
-export type EmbeddingClientOptions = {
-  fetch?: typeof globalThis.fetch;
-  beforeProviderRequest?: (route: EmbeddingRoute) => Promise<void>;
-  sleep?: (milliseconds: number) => Promise<void>;
-  now?: () => number;
-  timeoutMs?: number;
-  maxAttempts?: number;
-  retryBaseDelayMs?: number;
-  retryMaxDelayMs?: number;
-};
-
 export class EmbeddingProviderError extends Error {
   readonly provider: "google" | "openai";
   readonly kind: EmbeddingErrorKind;

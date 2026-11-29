@@ -10,6 +10,8 @@ import {
   type ActionCtx,
 } from "../../../convex/_generated/server";
 import * as githubHelpers from "../../../convex/github/helpers";
+import { recoverStaleInstallationWebhookAccessStateAttestation } from "../../../convex/github/internalMutation";
+import { listStaleInstallationWebhookAccessStateAttestations } from "../../../convex/github/internalQuery";
 import {
   handleInstallationEvent,
   handleInstallationRepositoriesEvent,
@@ -553,50 +555,6 @@ describe("GitHub installation ownership persistence", () => {
     });
   });
 
-  it("does not clear a newer suspension after stale reconciliation", async () => {
-    vi.useFakeTimers();
-    const t = convexTest(schema, modules);
-    const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
-    await insertInstallation(t, ownerId, 345);
-    await t.mutation(
-      internal.github.internalMutation.markInstallationSuspended,
-      { installationId: 345 },
-    );
-    const suspensionEpoch = await t.run(async (ctx) => {
-      const installation = await ctx.db
-        .query("githubInstallations")
-        .withIndex("by_installation_id", (q) => q.eq("installationId", 345))
-        .first();
-      if (installation?.accessSuspendedAt === undefined) {
-        throw new Error("Suspension fixture missing");
-      }
-      return installation.accessSuspendedAt;
-    });
-    const newerEpoch = await t.mutation(
-      internal.github.internalMutation.markInstallationSuspended,
-      { installationId: 345 },
-    );
-
-    expect(newerEpoch).not.toBe(suspensionEpoch);
-    expect(
-      await t.mutation(
-        internal.github.internalMutation
-          .markInstallationActiveAfterReconciliation,
-        {
-          installationId: 345,
-          expectedAccessSuspendedAt: suspensionEpoch,
-        },
-      ),
-    ).toBe(false);
-    const installation = await t.run(async (ctx) =>
-      ctx.db
-        .query("githubInstallations")
-        .withIndex("by_installation_id", (q) => q.eq("installationId", 345))
-        .first(),
-    );
-    expect(installation?.accessSuspendedAt).toBe(newerEpoch);
-  });
-
   it("allows the verified owner to refresh metadata without changing ownership", async () => {
     vi.useFakeTimers();
     const t = convexTest(schema, modules);
@@ -757,7 +715,12 @@ describe("authenticated installation refresh", () => {
       (await asUser(t, userId)).action(api.github.action.saveInstallation, {
         installationId: 906,
       }),
-    ).rejects.toThrow("GitHub installation owner does not match authorization");
+    ).rejects.toMatchObject({
+      data: {
+        code: "FORBIDDEN",
+        message: "GitHub installation owner does not match authorization",
+      },
+    });
     const stored = await t.run(async (ctx) =>
       ctx.db
         .query("githubInstallations")
@@ -1521,8 +1484,8 @@ describe("invalid installation cleanup", () => {
       }
     });
     vi.advanceTimersByTime(6 * 60 * 1_000);
-    await t.action(
-      internal.github.action.recoverInstallationAccessRemovals,
+    await t.mutation(
+      internal.github.internalMutation.recoverInstallationAccessRemovals,
       {},
     );
     await t.finishAllScheduledFunctions(() => vi.advanceTimersToNextTimer());
@@ -1934,7 +1897,14 @@ describe("invalid installation cleanup", () => {
         api.github.action.listUserRepositories,
         {},
       ),
-    ).rejects.toThrow("Unable to load repositories from GitHub");
+    ).rejects.toMatchObject({
+      data: {
+        code: "INSTALLATION_NOT_READY",
+        message: expect.stringContaining(
+          "Unable to load repositories from GitHub",
+        ),
+      },
+    });
     const state = await t.run(async (ctx) => ({
       installation: await ctx.db
         .query("githubInstallations")
@@ -2696,7 +2666,7 @@ describe("durable installation repository reconciliation", () => {
               repositoryAccessReconciliationEpoch: 103,
               repositoryAccessReconciliationNextPage: 1,
               repositoryAccessReconciliationRetryCount: 10,
-              repositoryAccessReconciliationNextAttemptAt: now + 1,
+              repositoryAccessReconciliationNextAttemptAt: now + 60_000,
               repositoryAccessReconciliationExpectedSuspendedAt: null,
               repositoryAccessReconciliationPhase: "fetching",
               updatedAt: now,
@@ -2706,12 +2676,12 @@ describe("durable installation repository reconciliation", () => {
       }
     });
 
-    await t.action(
-      internal.github.action.recoverRepositoryAccessReconciliations,
+    await t.mutation(
+      internal.github.internalMutation.recoverRepositoryAccessReconciliations,
       {},
     );
-    await t.action(
-      internal.github.action.recoverRepositoryAccessReconciliations,
+    await t.mutation(
+      internal.github.internalMutation.recoverRepositoryAccessReconciliations,
       {},
     );
 
@@ -2767,7 +2737,7 @@ describe("durable installation repository reconciliation", () => {
       ),
     ).toMatchObject({
       repositoryAccessReconciliationRetryCount: 10,
-      repositoryAccessReconciliationNextAttemptAt: now + 1,
+      repositoryAccessReconciliationNextAttemptAt: now + 60_000,
       updatedAt: now,
     });
   });
@@ -3002,10 +2972,8 @@ describe("signed installation webhook ownership binding", () => {
     });
 
     await expect(
-      t.query(
-        internal.github.internalQuery
-          .listStaleInstallationWebhookAccessStateAttestations,
-        { now },
+      t.run((ctx) =>
+        listStaleInstallationWebhookAccessStateAttestations(ctx, now),
       ),
     ).resolves.toEqual([
       {
@@ -3119,8 +3087,8 @@ describe("signed installation webhook ownership binding", () => {
     ) as typeof fetch;
 
     expect(
-      await t.action(
-        internal.github.action
+      await t.mutation(
+        internal.github.internalMutation
           .recoverInstallationWebhookAccessStateAttestations,
         {},
       ),
@@ -3529,8 +3497,8 @@ describe("signed installation webhook ownership binding", () => {
     });
 
     expect(
-      await t.action(
-        internal.github.action
+      await t.mutation(
+        internal.github.internalMutation
           .recoverInstallationWebhookAccessStateAttestations,
         {},
       ),
@@ -3552,8 +3520,8 @@ describe("signed installation webhook ownership binding", () => {
     ) as typeof fetch;
 
     expect(
-      await t.action(
-        internal.github.action
+      await t.mutation(
+        internal.github.internalMutation
           .recoverInstallationWebhookAccessStateAttestations,
         {},
       ),
@@ -3611,16 +3579,14 @@ describe("signed installation webhook ownership binding", () => {
     );
     expect(currentGeneration).not.toBe(staleGeneration);
     expect(
-      await t.mutation(
-        internal.github.internalMutation
-          .recoverStaleInstallationWebhookAccessStateAttestation,
-        {
+      await t.run((ctx) =>
+        recoverStaleInstallationWebhookAccessStateAttestation(ctx, {
           installationId,
           generation: staleGeneration,
           expectedRetryCount: 12,
           expectedFailure: "github_request",
           now: Date.now() + 1_000,
-        },
+        }),
       ),
     ).toBe(false);
 
@@ -3681,12 +3647,14 @@ describe("signed installation webhook ownership binding", () => {
         ).length,
     );
 
-    const first = await t.action(
-      internal.github.action.recoverInstallationWebhookAccessStateAttestations,
+    const first = await t.mutation(
+      internal.github.internalMutation
+        .recoverInstallationWebhookAccessStateAttestations,
       {},
     );
-    const second = await t.action(
-      internal.github.action.recoverInstallationWebhookAccessStateAttestations,
+    const second = await t.mutation(
+      internal.github.internalMutation
+        .recoverInstallationWebhookAccessStateAttestations,
       {},
     );
     const scheduled = await t.run(async (ctx) =>

@@ -1,6 +1,7 @@
 import { action } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { getAuthUserId } from "../_utils/auth";
+import { userError } from "../_utils/userError";
 import { v } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import { resolveVerifiedRepositoryAccess } from "../github/repositoryIdentity";
@@ -15,7 +16,7 @@ export const recheck = action({
   args: { actionId: v.id("ticketActions") },
   handler: async (ctx, args): Promise<Id<"ticketActions">> => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
+    if (!userId) userError("UNAUTHORIZED", "Not authenticated");
     const state = await ctx.runQuery(
       internal.pullRequests.internalQuery.get,
       args,
@@ -25,9 +26,9 @@ export const recheck = action({
       state.ticket.userId !== userId ||
       state.repository.userId !== userId
     )
-      throw new Error("Review not found or not authorized");
+      userError("NOT_FOUND", "Review not found or not authorized");
     if (state.action.status !== "failed")
-      throw new Error("Only a failed review can be rechecked");
+      userError("REVIEW_NOT_FAILED", "Only a failed review can be rechecked");
     await requireCurrentAiLegalAttestation(ctx, userId);
     const access = await resolveVerifiedRepositoryAccess(
       ctx,
@@ -36,8 +37,15 @@ export const recheck = action({
     const observedAt = Date.now();
     const pr = await getPullRequest(access, state.ticket.githubNumber);
     if (isBotPullRequestAuthor(pr.user))
-      throw new Error("Bot-authored pull requests are not reviewed");
-    if (pr.draft) throw new Error("Draft pull requests cannot be rechecked");
+      userError(
+        "BOT_PULL_REQUEST",
+        "Bot-authored pull requests are not reviewed",
+      );
+    if (pr.draft)
+      userError(
+        "DRAFT_PULL_REQUEST",
+        "Draft pull requests cannot be rechecked",
+      );
     return await ctx.runMutation(
       internal.pullRequests.internalMutation.queueVerification,
       {
@@ -75,7 +83,7 @@ export const command = action({
   },
   handler: async (ctx, args): Promise<PullRequestCommandResult> => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
+    if (!userId) userError("UNAUTHORIZED", "Not authenticated");
     const ticket = await ctx.runQuery(
       internal.pullRequests.internalQuery.getTicket,
       { ticketId: args.ticketId },
@@ -86,7 +94,7 @@ export const command = action({
       ticket.userId !== userId ||
       !ticket.repositoryId
     )
-      throw new Error("Pull request not found or not authorized");
+      userError("NOT_FOUND", "Pull request not found or not authorized");
     if (args.command !== "resolve")
       await requireCurrentAiLegalAttestation(ctx, userId);
     const access = await resolveVerifiedRepositoryAccess(

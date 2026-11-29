@@ -174,62 +174,6 @@ describe("duplicate GitHub installation fail-closed behavior", () => {
     expect(repository?.indexIdentityVerifiedVersion).toBeUndefined();
   });
 
-  it("rejects RAG vector publication from a duplicated installation", async () => {
-    const t = convexTest(schema, modules);
-    const fixture = await insertDuplicateFixture(t, 903);
-
-    const result = await t.mutation(
-      internal.ragV2.internalMutation.upsertChunks,
-      {
-        repositoryId: fixture.repositoryId,
-        indexVersion: 3,
-        chunks: [
-          {
-            chunkId: "duplicate-installation",
-            path: "index.ts",
-            language: "typescript",
-            code: "export const denied = true;",
-            startLine: 1,
-            endLine: 1,
-            symbols: ["denied"],
-            contentHash: "duplicate-installation",
-            searchableText: "denied",
-            embedding: [0.1],
-            embeddingKey: "embedding-key",
-          },
-        ],
-        embeddingPublication: {
-          userId: fixture.ownerId,
-          installationId: fixture.installationId,
-          githubRepositoryId: fixture.githubRepositoryId,
-          githubRepo: "owner/repo",
-          githubVisibility: "public",
-          licenseKey: "mit",
-          licenseSpdxId: "MIT",
-          licenseOsiApproved: true,
-          repositoryMetadataCheckedAt: fixture.now,
-          licenseOsiCheckedAt: fixture.now,
-          embeddingBillingTier: "free",
-          embeddingKey: "embedding-key",
-          phase: "files",
-          fileOffset: 0,
-          chunkOffset: 0,
-        },
-      },
-    );
-    const chunks = await t.run(async (ctx) =>
-      ctx.db
-        .query("repoChunks")
-        .withIndex("by_repository", (q) =>
-          q.eq("repositoryId", fixture.repositoryId),
-        )
-        .take(2),
-    );
-
-    expect(result).toBeNull();
-    expect(chunks).toEqual([]);
-  });
-
   it.each([
     { deleteInstallationAfterPause: false, installationId: 904 },
     { deleteInstallationAfterPause: true, installationId: 905 },

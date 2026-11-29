@@ -14,8 +14,12 @@ import {
   CURRENT_PRIVACY_POLICY_VERSION,
 } from "../../../convex/users/legal";
 import { drainScheduledFunctions } from "../scheduling";
-import { REVIEW_BATCH_TOKEN_ESTIMATE } from "../../../convex/pullRequests/github";
-import { PRICING, getFreeIncludedTokens } from "../../../convex/_ai/config";
+import { reviewBatchTokenEstimate } from "../../../convex/pullRequests/github";
+import {
+  CLAUDE_API_ENDS_AT,
+  PRICING,
+  getFreeIncludedTokens,
+} from "../../../convex/_ai/config";
 import { encryptProviderKey } from "../../../convex/providerApiKeys/crypto";
 import { asUser } from "../../helpers/auth";
 const modules = import.meta.glob("../../../convex/**/*.ts");
@@ -333,6 +337,26 @@ describe("review commands", () => {
       );
       await drainScheduledFunctions(f.t);
       expect(r.posted()).toContain("Only repository collaborators");
+    });
+    it("resolves threads for a collaborator but refuses a fork author", async () => {
+      const f = await fixture();
+      const r = await replies(f);
+      const resolve = vi
+        .spyOn(pullRequestGitHub, "resolveOwnThreads")
+        .mockResolvedValue({ open: 2, resolved: 2 });
+      await deliver(
+        f,
+        { body: "@gitdogbot resolve", author_association: "CONTRIBUTOR" },
+        1,
+      );
+      await drainScheduledFunctions(f.t);
+      expect(resolve).not.toHaveBeenCalled();
+      expect(r.posted()).toContain("**Review threads not resolved**");
+      expect(r.posted()).toContain("Only repository collaborators");
+      await deliver(f, { id: 501, body: "@gitdogbot resolve" });
+      await drainScheduledFunctions(f.t);
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(r.posted()).toContain("**Resolved 2 Gitdog review threads.**");
     });
     it("answers an unknown command with the list of commands", async () => {
       const f = await fixture();
@@ -652,6 +676,120 @@ describe("review commands", () => {
       await settle(f, actionId);
       expect(f.statusComments.update).not.toHaveBeenCalled();
     });
+    // A review that ended with a "Reviewing" comment already on GitHub.
+    async function ended(patch: Partial<Doc<"ticketActions">> = {}) {
+      const f = await fixture();
+      await withAccess(f);
+      const actionId = (await f.observe())!;
+      await f.t.run((ctx) =>
+        ctx.db.patch(actionId, {
+          statusCommentId: 55,
+          status: "failed",
+          errorMessage: "Review exceeded its processing deadline",
+          ...patch,
+        }),
+      );
+      const retries = async () =>
+        (
+          await f.t.run((ctx) =>
+            ctx.db.system.query("_scheduled_functions").collect(),
+          )
+        ).filter(
+          (job) =>
+            job.name.includes("settleStatusComment") &&
+            job.state.kind === "pending",
+        );
+      return { ...f, actionId, retries };
+    }
+    it.each([
+      [
+        "GitHub refuses the edit",
+        (f: Awaited<ReturnType<typeof ended>>) =>
+          f.statusComments.update.mockRejectedValueOnce(
+            new Error("Failed to update issue comment (HTTP 502)"),
+          ),
+      ],
+      [
+        "the repository access cannot be verified",
+        () =>
+          vi
+            .mocked(repositoryIdentity.resolveVerifiedRepositoryAccess)
+            .mockRejectedValueOnce(
+              new Error("Repository installation access is not active"),
+            ),
+      ],
+    ])("settles again later when %s", async (_case, fail) => {
+      const f = await ended();
+      fail(f);
+      await settle(f, f.actionId);
+      expect(await f.retries()).toMatchObject([
+        { args: [{ actionId: f.actionId, attempt: 1 }] },
+      ]);
+      await drainScheduledFunctions(f.t);
+      expect(f.statusComments.update.mock.calls.at(-1)?.[3]).toContain(
+        "**Review not completed**",
+      );
+      expect(await f.retries()).toHaveLength(0);
+    });
+    it("stops settling after a bounded number of retries", async () => {
+      const f = await ended();
+      f.statusComments.update.mockRejectedValue(
+        new Error("Failed to update issue comment (HTTP 502)"),
+      );
+      await settle(f, f.actionId);
+      await drainScheduledFunctions(f.t);
+      // The first attempt and three retries, 30 seconds, 2 and 8 minutes on.
+      expect(f.statusComments.update).toHaveBeenCalledTimes(4);
+      expect(await f.retries()).toHaveLength(0);
+    });
+    it("posts the outcome again when its status comment was deleted", async () => {
+      const f = await ended();
+      f.statusComments.update.mockRejectedValue(
+        new Error("Failed to update issue comment (HTTP 404)"),
+      );
+      await settle(f, f.actionId);
+      expect(f.statusComments.add.mock.calls[0][3]).toContain(
+        "**Review not completed**",
+      );
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.statusCommentId,
+      ).toBe(901);
+      expect(await f.retries()).toHaveLength(0);
+    });
+    it("forgets a deleted status comment nobody waits on", async () => {
+      const f = await ended({ reviewCancelled: true });
+      f.statusComments.update.mockRejectedValue(
+        new Error("Failed to update issue comment (HTTP 404)"),
+      );
+      await settle(f, f.actionId);
+      expect(f.statusComments.add).not.toHaveBeenCalled();
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.statusCommentId,
+      ).toBeUndefined();
+    });
+    it("never repeats a post GitHub may have accepted", async () => {
+      const f = await ended({ statusCommentId: undefined });
+      f.statusComments.add.mockRejectedValueOnce(
+        new Error("Failed to add issue comment (HTTP 502)"),
+      );
+      await expect(settle(f, f.actionId)).rejects.toThrow("HTTP 502");
+      expect(await f.retries()).toHaveLength(0);
+      expect(f.statusComments.add).toHaveBeenCalledTimes(1);
+    });
+    it("removes its own post when a concurrent settle recorded one first", async () => {
+      const f = await ended({ statusCommentId: undefined });
+      f.statusComments.add.mockImplementationOnce(async () => {
+        await f.t.run((ctx) =>
+          ctx.db.patch(f.actionId, { statusCommentId: 7 }),
+        );
+        return 901;
+      });
+      await settle(f, f.actionId);
+      expect(f.statusComments.remove.mock.calls[0][2]).toBe(901);
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.statusCommentId,
+      ).toBe(7);
+    });
     it("settles a review that ended before its comment was recorded", async () => {
       const f = await fixture();
       const actionId = (await f.observe())!;
@@ -720,6 +858,46 @@ describe("review commands", () => {
       );
       await settle(f, actionId);
       expect(f.statusComments.add).not.toHaveBeenCalled();
+    });
+    it("does not offer a retry when nothing in the pull request could be read", async () => {
+      // A pull request that changed only a 564 KB lockfile.
+      const f = await ended({
+        reviewFailureKind: "unreadable",
+        errorMessage:
+          "AI generation and evidence validation: The review finished without inspecting a changed file at the reviewed commit. Files over 40 KB, binary files and diffs without reviewable lines cannot be inspected. No review was published.",
+      });
+      await settle(f, f.actionId);
+      expect(f.statusComments.update.mock.calls[0][3]).toBe(
+        `**Review not completed** for ${source.headSha}\n\nGitdog could not read the changes in this pull request. Binary files and files too large to show around their diff cannot be reviewed.`,
+      );
+    });
+    it("records why a post that timed out cannot be asked for again", async () => {
+      const f = await fixture();
+      const [posting, generating] = [
+        (await f.observe())!,
+        (await f.observe({ ...source, headSha: "c".repeat(40) }))!,
+      ];
+      await f.t.run((ctx) =>
+        ctx.db.patch(posting, { status: "approved", executionClaimedAt: 5 }),
+      );
+      for (const [actionId, claimedAt] of [
+        [posting, 5],
+        [generating, undefined],
+      ] as const)
+        await f.t.mutation(internal.pullRequests.internalMutation.expire, {
+          actionId,
+          claimedAt,
+        });
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(posting)))?.reviewFailureKind,
+      ).toBe("publication_unconfirmed");
+      expect(await f.t.run((ctx) => ctx.db.get(generating))).toMatchObject({
+        status: "failed",
+        errorMessage: "Review exceeded its processing deadline",
+      });
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(generating)))?.reviewFailureKind,
+      ).toBeUndefined();
     });
   });
   it("pauses a commenter who sends too many commands", async () => {
@@ -1104,7 +1282,37 @@ describe("PR review durable lifecycle", () => {
         status: "failed",
         errorMessage:
           "Review covers at most 300 changed files; split this PR for complete coverage",
+        reviewFailureKind: "too_large",
       });
+    });
+    it.each([
+      [
+        "a pull request without a changed file as unreadable",
+        [{ merge_base_commit: { sha: source.baseSha }, files: [] }],
+        undefined,
+        "unreadable",
+      ],
+      [
+        "a GitHub rate limit",
+        [],
+        new helpers.GitHubAppRateLimitError("Read pull request diff", 100, 403),
+        "github_rate_limit",
+      ],
+      [
+        "no kind for a failure the owner cannot act on",
+        [
+          {
+            merge_base_commit: { sha: source.baseSha },
+            files: [{ ...changedFile, additions: 5 }],
+          },
+        ],
+        undefined,
+        undefined,
+      ],
+    ])("records %s", async (_case, responses, failure, kind) => {
+      const action = await generate([pullRequest, ...responses], failure);
+      expect(action?.status).toBe("failed");
+      expect(action?.reviewFailureKind).toBe(kind);
     });
     it("explains that a PR diff exceeds the review budget", async () => {
       const oversized = {
@@ -1123,6 +1331,7 @@ describe("PR review durable lifecycle", () => {
         status: "failed",
         errorMessage:
           "Pull request diff exceeds the review budget; split this PR",
+        reviewFailureKind: "too_large",
         reviewFailureDetails:
           "Stage · Source preflight\nReason · Pull request diff exceeds the review budget; split this PR",
       });
@@ -1493,6 +1702,30 @@ describe("open pull requests when reviews turn on", () => {
     );
     expect(await scheduled(f, "internalAction:observe")).toHaveLength(1);
   });
+  it("grants a new account its trial before checking it can pay", async () => {
+    const f = await fixture();
+    await f.t.run(async (ctx) => {
+      for (const grant of await ctx.db.query("trialCreditGrants").collect())
+        await ctx.db.delete(grant._id);
+    });
+    vi.spyOn(
+      repositoryIdentity,
+      "resolveVerifiedRepositoryAccess",
+    ).mockRejectedValue(new Error("Stop after the allowance check"));
+    const allowance = vi.spyOn(
+      subscriptionQueries,
+      "checkAccountTokenAllowance",
+    );
+    await f.t.action(
+      internal.pullRequests.internalAction.reviewOpenPullRequests,
+      { repositoryId: f.repositoryId },
+    );
+    const grants = await f.t.run((ctx) =>
+      ctx.db.query("trialCreditGrants").collect(),
+    );
+    expect(grants).toHaveLength(1);
+    expect(allowance).toHaveBeenCalled();
+  });
   it("does nothing for a repository with reviews off", async () => {
     const f = await fixture();
     const github = await import("../../../convex/pullRequests/github");
@@ -1577,7 +1810,12 @@ describe("bot review quota protection at the live GitHub boundary", () => {
         (await asUser(f.t, f.userId)).action(api.pullRequests.action.recheck, {
           actionId,
         }),
-      ).rejects.toThrow("Bot-authored pull requests are not reviewed");
+      ).rejects.toMatchObject({
+        data: {
+          code: "BOT_PULL_REQUEST",
+          message: "Bot-authored pull requests are not reviewed",
+        },
+      });
       expect(f.provider).not.toHaveBeenCalled();
     },
   );
@@ -1700,7 +1938,8 @@ async function publicationFixture(
     repo: "repo",
     token: "fixture-token",
   });
-  const live = vi.spyOn(github, "getPullRequest").mockResolvedValue({
+  // The owner's own pull request, which a clean review may approve.
+  const pullRequest = {
     id: 1,
     number: 12,
     state: "open",
@@ -1711,7 +1950,11 @@ async function publicationFixture(
     head: { sha: source.headSha },
     base: { sha: source.baseSha, repo: { id: 123 } },
     changed_files: 1,
-  });
+    author_association: "OWNER",
+  };
+  const live = vi
+    .spyOn(github, "getPullRequest")
+    .mockResolvedValue(pullRequest);
   vi.spyOn(github, "snapshot").mockResolvedValue({
     headSha: source.headSha,
     baseSha: source.baseSha,
@@ -1738,7 +1981,7 @@ async function publicationFixture(
       html_url: "https://github.com/owner/repo/pull/12#pullrequestreview-77",
     }),
   );
-  return { ...f, actionId, live, fetch };
+  return { ...f, actionId, live, fetch, pullRequest };
 }
 afterEach(() => vi.restoreAllMocks());
 it("publishes one COMMENT review with native suggestions against the exact head", async () => {
@@ -1809,12 +2052,19 @@ describe("approval", () => {
       errors?: boolean;
       author?: string;
       reviews?: unknown[];
+      // The author's permission, or null when GitHub cannot be asked.
+      permission?: string | null;
     } = {},
   ) {
     const helpers = await import("../../../convex/github/helpers");
     return vi
       .mocked(helpers.fetchGitHubAppJsonWithRetry)
       .mockImplementation(async (url) => {
+        if (url.endsWith("/permission")) {
+          if (graphql.permission === null)
+            throw new Error("Permission unavailable");
+          return { permission: graphql.permission ?? "write" } as never;
+        }
         if (url.endsWith("/graphql") && graphql.failed)
           throw new Error("GraphQL unavailable");
         if (url.includes("/dismissals") && graphql.dismissFails)
@@ -1952,16 +2202,8 @@ describe("approval", () => {
         : answer(url, ...rest),
     );
     f.live.mockResolvedValue({
-      id: 1,
-      number: 12,
-      state: "open",
-      draft: false,
-      title: source.title,
-      body: source.body,
-      user: { login: "author" },
+      ...f.pullRequest,
       head: { sha: "d".repeat(40) },
-      base: { sha: source.baseSha, repo: { id: 123 } },
-      changed_files: 1,
     });
     await f.t.action(internal.pullRequests.internalAction.publish, {
       actionId: f.actionId,
@@ -1972,6 +2214,145 @@ describe("approval", () => {
       commit_id: source.headSha,
     });
   });
+  it.each(["OWNER", "MEMBER", "COLLABORATOR"])(
+    "approves a clean review of a pull request by a repository %s",
+    async (author_association) => {
+      const f = await publicationFixture(true, 0);
+      await github([]);
+      f.live.mockResolvedValue({ ...f.pullRequest, author_association });
+      await f.t.action(internal.pullRequests.internalAction.publish, {
+        actionId: f.actionId,
+        manual: false,
+      });
+      expect(JSON.parse(f.fetch.mock.calls[0][1]!.body as string).event).toBe(
+        "APPROVE",
+      );
+    },
+  );
+  it.each([
+    ["MEMBER", "read"],
+    ["COLLABORATOR", "none"],
+    ["MEMBER", null],
+  ])(
+    "only comments for a %s author whose push access reads %j",
+    async (author_association, permission) => {
+      const f = await publicationFixture(true, 0);
+      const calls = await github([], { permission });
+      f.live.mockResolvedValue({ ...f.pullRequest, author_association });
+      await f.t.action(internal.pullRequests.internalAction.publish, {
+        actionId: f.actionId,
+        manual: false,
+      });
+      expect(JSON.parse(f.fetch.mock.calls[0][1]!.body as string).event).toBe(
+        "COMMENT",
+      );
+      expect(
+        calls.mock.calls.some(([url]) =>
+          url.endsWith("/collaborators/author/permission"),
+        ),
+      ).toBe(true);
+    },
+  );
+  it.each(["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE", ""])(
+    "only comments on a clean review of a pull request by an author GitHub calls %j",
+    async (author_association) => {
+      const f = await publicationFixture(true, 0);
+      const calls = await github([]);
+      f.live.mockResolvedValue({ ...f.pullRequest, author_association });
+      expect(
+        await f.t.action(internal.pullRequests.internalAction.publish, {
+          actionId: f.actionId,
+          manual: false,
+        }),
+      ).toEqual({ success: true });
+      const request = JSON.parse(f.fetch.mock.calls[0][1]!.body as string);
+      expect(request.event).toBe("COMMENT");
+      expect(request.body).toContain("**No issues found**");
+      expect(request.body).toContain("Not a merge approval");
+      expect(request.body).not.toContain("Approved");
+      // No approval is tracked, and the thread read it would need is skipped.
+      expect(
+        (await f.t.run((ctx) => ctx.db.query("tickets").first()))
+          ?.pullRequestApprovedSha,
+      ).toBeUndefined();
+      expect(calls.mock.calls.some(([url]) => url.endsWith("/graphql"))).toBe(
+        false,
+      );
+    },
+  );
+  it("does not approve when the author stops being trusted before the post", async () => {
+    const f = await publicationFixture(true, 0);
+    await github([]);
+    f.live
+      .mockResolvedValueOnce(f.pullRequest)
+      .mockResolvedValue({ ...f.pullRequest, author_association: "NONE" });
+    await f.t.action(internal.pullRequests.internalAction.publish, {
+      actionId: f.actionId,
+      manual: false,
+    });
+    expect(JSON.parse(f.fetch.mock.calls[0][1]!.body as string).event).toBe(
+      "COMMENT",
+    );
+  });
+  // The first review posted findings as threads; they were resolved and an
+  // unrelated line was pushed. Only a trusted author's follow-up approves.
+  it.each([
+    ["CONTRIBUTOR", "COMMENT"],
+    ["COLLABORATOR", "APPROVE"],
+  ])(
+    "posts a clean follow-up after resolved findings for a %s author as %s",
+    async (author_association, event) => {
+      const f = await publicationFixture();
+      await f.t.run((ctx) =>
+        ctx.db.patch(f.actionId, {
+          status: "completed",
+          executionResult: { published: true, inlineFindings: true },
+          proposedChanges: {
+            source,
+            mergeBaseSha: source.baseSha,
+            findings,
+            changedFiles: 1,
+            uncoveredFiles: 0,
+            coverageComplete: true,
+            excludedPaths: [],
+          },
+        }),
+      );
+      const next = { ...source, headSha: "e".repeat(40) };
+      const actionId = (await f.request(next))!;
+      await f.t.mutation(internal.pullRequests.internalMutation.propose, {
+        actionId,
+        source: next,
+        findings: [],
+        excludedPaths: [],
+        filesRead: ["head:README.md"],
+        coverage: { changedFiles: 1, uncoveredFiles: 0, since: source.headSha },
+      });
+      await github([{ isResolved: true }]);
+      f.live.mockResolvedValue({
+        ...f.pullRequest,
+        head: { sha: next.headSha },
+        author_association,
+      });
+      f.fetch.mockClear();
+      f.fetch.mockResolvedValue(
+        Response.json({
+          id: 78,
+          commit_id: next.headSha,
+          body: `<!-- gitdog-pr-review:${actionId} -->`,
+          html_url:
+            "https://github.com/owner/repo/pull/12#pullrequestreview-78",
+        }),
+      );
+      await f.t.action(internal.pullRequests.internalAction.publish, {
+        actionId,
+        manual: false,
+      });
+      expect(JSON.parse(f.fetch.mock.calls[0][1]!.body as string).event).toBe(
+        event,
+      );
+    },
+  );
   it("posts a comment when GitHub refuses the approval", async () => {
     const f = await publicationFixture(true, 0);
     await github([]);
@@ -2326,6 +2707,21 @@ describe("approval", () => {
       (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.executionResult,
     ).toEqual({ published: false, reason: "no_new_changes" });
   });
+  it("posts nothing for a no-change follow-up of an untrusted author", async () => {
+    const f = await noChangeFollowUp();
+    await github([]);
+    f.live.mockResolvedValue({
+      ...f.pullRequest,
+      head: { sha: f.next.headSha },
+      author_association: "CONTRIBUTOR",
+    });
+    f.fetch.mockClear();
+    expect(await f.publish()).toEqual({ success: true });
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect(
+      (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.executionResult,
+    ).toEqual({ published: false, reason: "no_new_changes" });
+  });
   it("does not approve again after a push that only deleted files", async () => {
     const f = await noChangeFollowUp(1);
     expect(
@@ -2377,9 +2773,9 @@ describe("approval", () => {
       actionId: f.actionId,
       manual: true,
     });
-    expect(
-      (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.errorMessage,
-    ).toContain("requires inspection");
+    const action = await f.t.run((ctx) => ctx.db.get(f.actionId));
+    expect(action?.errorMessage).toContain("requires inspection");
+    expect(action?.reviewFailureKind).toBe("publication_unconfirmed");
   });
   it("records a review GitHub refused as not published, so it can be retried", async () => {
     const f = await publicationFixture();
@@ -3050,7 +3446,7 @@ describe("explicit verification of failed reviews", () => {
 describe("batched PR reviews", () => {
   const ASKED_AGAIN = /\/(retry|openai)$/;
   // Holds are in quota tokens, so they scale with the model weight.
-  const BATCH = REVIEW_BATCH_TOKEN_ESTIMATE;
+  const BATCH = reviewBatchTokenEstimate();
   const tokens = (n: number) => n.toLocaleString("en-US");
   async function batchFixture(
     failedPage?: number | number[],
@@ -3373,6 +3769,13 @@ describe("batched PR reviews", () => {
     ).toBeNull();
   });
 
+  it("holds batches at the weight of the models that serve reviews now", async () => {
+    vi.setSystemTime(CLAUDE_API_ENDS_AT);
+    const f = await batchFixture(undefined, 2, 10_000_000, [], 3);
+    await f.generate();
+    // Only the fallback model, at weight 1, serves once the Claude route ends.
+    expect((await f.getAction())?.reviewQuotaHold).toBe(2 * 100_000);
+  });
   it("reviews a 3-file PR over the diff budget in batches and publishes one review", async () => {
     const f = await batchFixture(undefined, 2, 10_000_000, [], 3);
     await f.generate();
@@ -3507,6 +3910,7 @@ describe("batched PR reviews", () => {
       status: "failed",
       errorMessage:
         "Not enough tokens remain for this pull request review. No review was published.",
+      reviewFailureKind: "token_limit",
     });
     expect(action?.reviewFailureDetails).toContain("Stage · Token quota check");
     expect(action?.reviewFailureDetails).toContain(
@@ -3535,6 +3939,7 @@ describe("batched PR reviews", () => {
       status: "failed",
       errorMessage:
         "The token balance could not be verified for this pull request review. No review was published.",
+      reviewFailureKind: "balance_unverified",
       reviewFailureDetails:
         "Stage · Token quota check (review batch 1)\nReason · The token quota check did not complete, so the review did not start.",
     });
@@ -3655,6 +4060,7 @@ describe("batched PR reviews", () => {
       status: "failed",
       errorMessage:
         "Not enough tokens remain for this pull request review. No review was published.",
+      reviewFailureKind: "token_limit",
     });
     expect(action?.reviewFailureDetails).toContain(
       "Stage · Token quota check (review batch 3)",
@@ -3713,8 +4119,37 @@ describe("batched PR reviews", () => {
     for (const page of [undefined, 2, 3, 4]) await f.generate(page);
     const action = await f.getAction();
     expect(action?.status).toBe("failed");
+    expect(action?.reviewFailureKind).toBe("unreadable");
     expect(action?.reviewBatch).toBeUndefined();
     expect(action?.reviewFailureDetails).toContain("review batch 4");
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+  it("offers a retry when every batch failed on files it could read", async () => {
+    const { ChatProviderRequestError } =
+      await import("../../../convex/_ai/providerErrors");
+    // Two large diffs, one of them a deletion, batch 32 files. Only the
+    // first page has code to review, and the model fails on both its groups.
+    const f = await batchFixture(
+      -1,
+      1,
+      10_000_000,
+      [16],
+      32,
+      () => new ChatProviderRequestError("Unreadable output", "billed"),
+    );
+    for (const [page, group] of [
+      [undefined, undefined],
+      [1, 1],
+      [2, undefined],
+      [2, 1],
+    ])
+      await f.generate(page, group);
+    const action = await f.getAction();
+    expect(action?.status).toBe("failed");
+    expect(action?.errorMessage).toContain(
+      "finished without inspecting a changed file",
+    );
+    expect(action?.reviewFailureKind).toBeUndefined();
     expect(f.fetch).not.toHaveBeenCalled();
   });
 
@@ -3972,9 +4407,10 @@ describe("batched PR reviews", () => {
     expect(f.batches).toEqual([]);
     const urls = f.fetch.mock.calls.map(([url]) => String(url));
     expect(urls.some((url) => url.includes("/reviews"))).toBe(false);
-    expect(f.statusComments.add.mock.calls.at(-1)?.[3]).toContain(
-      "**No new changes to review**",
-    );
+    const body = f.statusComments.add.mock.calls.at(-1)?.[3];
+    expect(body).toContain("**No new changes to review**");
+    // The author may not run a full review, so the advice names who can.
+    expect(body).toContain("A collaborator can comment");
     expect(await f.t.run((ctx) => ctx.db.get(f.nextId))).toMatchObject({
       status: "completed",
       executionResult: { published: false, reason: "no_new_changes" },

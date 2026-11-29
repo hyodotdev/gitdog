@@ -7,7 +7,7 @@ import schema from "../../../convex/schema";
 import { hasOpenUsageReservation } from "../../../convex/_ai/chatBilling";
 import {
   LEGACY_GOOGLE_MODELS,
-  RESERVATION_QUOTA_WEIGHT,
+  getReservationQuotaWeight,
 } from "../../../convex/_ai/config";
 import { getDefaultAiModel } from "../../../convex/_ai/model";
 import {
@@ -198,7 +198,7 @@ describe("legacy Google usage", () => {
         .unique();
       expect(row).toMatchObject({
         status: "ambiguous",
-        reservedTokens: 2000 * RESERVATION_QUOTA_WEIGHT,
+        reservedTokens: 2000 * getReservationQuotaWeight(),
       });
       expect(row?.usageId).toBeUndefined();
       expect(row?.reconciliation).toBeUndefined();
@@ -210,7 +210,12 @@ describe("legacy Google usage", () => {
     const f = await insertFixture(t);
     await seedHold(
       t,
-      argsFor(f, "large-old-hold", "google", 49950 / RESERVATION_QUOTA_WEIGHT),
+      argsFor(
+        f,
+        "large-old-hold",
+        "google",
+        49950 / getReservationQuotaWeight(),
+      ),
     );
     expect(
       await t.mutation(
@@ -267,8 +272,8 @@ describe("legacy Google usage", () => {
         updatedAt: now,
       });
     });
-    // Embeddings are retired: the cleanup cron releases this hold, and it
-    // no longer counts against quota or blocks a chat provider start.
+    // Embeddings are retired: this hold no longer counts against quota or
+    // blocks a chat provider start.
     expect(
       await t.mutation(
         internal._ai.chatBilling.reserveChatUsage,
@@ -318,50 +323,30 @@ async function enableRepositoryAccess(
   });
 }
 describe("retrieval without embedding credentials", () => {
-  it.each([false, true])(
-    "completes keyword indexing with old credentials, continuation=%s",
-    async (continuation) => {
-      vi.useFakeTimers();
-      const t = convexTest(schema, modules);
-      const f = await insertFixture(t);
-      await enableRepositoryAccess(t, f);
-      await t.run(async (ctx) => {
-        await ctx.db.patch(f.repositoryId, {
-          ragStatus: continuation ? "indexing" : "pending",
-          ragEmbeddingMode: continuation ? "openai" : undefined,
-          ragEmbeddingKey: continuation ? CODE_EMBEDDING_KEY : undefined,
-          ragEmbeddingBillingTier: continuation ? "paid" : undefined,
-          ragIndexPhase: continuation ? "files" : undefined,
-          ragIndexFileOffset: continuation ? 0 : undefined,
-          ragIndexChunkOffset: continuation ? 0 : undefined,
-          ragContinuationToken: continuation ? "old-token" : undefined,
-          ragProcessedFiles: continuation ? 0 : undefined,
-        });
-      });
-      const fetch = vi
-        .spyOn(globalThis, "fetch")
-        .mockRejectedValue(new Error("No external requests expected"));
-      await t.action(internal.ragV2.action.generateChunkEmbeddings, {
-        repositoryId: f.repositoryId,
-        ...(continuation
-          ? {
-              indexVersion: 1,
-              phase: "files" as const,
-              claimToken: "old-token",
-            }
-          : {}),
-      });
-      await drainScheduledFunctions(t);
-      const repo = await t.run((ctx) => ctx.db.get(f.repositoryId));
-      expect(repo).toMatchObject({
-        ragStatus: "completed",
-        ragEmbeddingMode: "keyword_only",
-        ragIndexedChunks: 0,
-      });
-      expect(repo?.ragEmbeddingKey).toBeUndefined();
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
+  it("completes keyword indexing with old credentials", async () => {
+    vi.useFakeTimers();
+    const t = convexTest(schema, modules);
+    const f = await insertFixture(t);
+    await enableRepositoryAccess(t, f);
+    await t.run(async (ctx) => {
+      await ctx.db.patch(f.repositoryId, { ragStatus: "pending" });
+    });
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("No external requests expected"));
+    await t.action(internal.ragV2.action.generateChunkEmbeddings, {
+      repositoryId: f.repositoryId,
+    });
+    await drainScheduledFunctions(t);
+    const repo = await t.run((ctx) => ctx.db.get(f.repositoryId));
+    expect(repo).toMatchObject({
+      ragStatus: "completed",
+      ragEmbeddingMode: "keyword_only",
+      ragIndexedChunks: 0,
+    });
+    expect(repo?.ragEmbeddingKey).toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it("searches old vector indexes and publishes/retrieves learnings through keywords", async () => {
     const t = convexTest(schema, modules);
     const f = await insertFixture(t);

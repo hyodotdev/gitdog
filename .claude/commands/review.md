@@ -38,7 +38,7 @@
 ### 6. 프로젝트 컨벤션
 
 - UI: border-radius 없음 (rectangular)
-- Color: Black/white monochrome
+- Color: Black and white with the `#FF8C42` accent and status colors
 - Font: Space Grotesk (brand), Inter (body)
 - State: Signals (global), useState (local)
 

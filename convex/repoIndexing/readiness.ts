@@ -1,3 +1,6 @@
+import { internal } from "../_generated/api";
+import type { Doc } from "../_generated/dataModel";
+import type { MutationCtx } from "../_generated/server";
 import type { RepositoryIndexStatus } from "../repositories/aiReadiness";
 
 export type IncrementalIndexReadinessInput = {
@@ -11,6 +14,39 @@ export type IncrementalIndexReadinessInput = {
 export const INDEXING_STALE_THRESHOLD_MS = 12 * 60 * 1000;
 
 export type IndexSource = { commitSha: string; defaultBranch: string };
+
+/**
+ * Only issue and discussion answers read the repository index; pull request
+ * reviews read GitHub directly.
+ */
+export function usesRepositoryIndex(settings: {
+  issueAssistantEnabled: boolean;
+  discussionAssistantEnabled: boolean;
+}): boolean {
+  return settings.issueAssistantEnabled || settings.discussionAssistantEnabled;
+}
+
+/**
+ * Pushes are not indexed while no assistant uses the index. Each path that
+ * turns an assistant on calls this to index what was skipped.
+ */
+export async function indexDeferredPushes(
+  ctx: Pick<MutationCtx, "scheduler">,
+  repository: Doc<"repositories">,
+  settings: Doc<"repositories">["settings"],
+): Promise<void> {
+  if (
+    repository.indexSyncDeferred !== true ||
+    usesRepositoryIndex(repository.settings) ||
+    !usesRepositoryIndex(settings)
+  )
+    return;
+  await ctx.scheduler.runAfter(
+    0,
+    internal.repoIndexing.mutation.prepareIncrementalIndex,
+    { repositoryId: repository._id },
+  );
+}
 
 export function matchesCurrentIndexSource(
   repository: {

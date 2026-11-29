@@ -16,6 +16,7 @@ import {
   type VerifiedRepositoryAccess,
 } from "./repositoryIdentity";
 import { extractExecutionMarkerKey } from "../ticketActions/executionRecovery";
+import { readDeliveryId } from "../githubTriggers/deliveries";
 import { handlePullRequestCommentEvent } from "../pullRequests/webhook";
 
 const REMOVAL_JOB_MAX_REPOSITORIES = 5_000;
@@ -180,6 +181,35 @@ export async function handleInstallationEvent(
     }
     await gateInstallationAccessStateForAttestation(ctx, installationId);
   }
+}
+
+/**
+ * Handle GitHub organization and member events. When the account that changed
+ * is the one an installation is bound to, its access is checked now instead
+ * of at the next daily run. GitHub sends these only to an app with the
+ * Members organization permission, which Gitdog does not require.
+ */
+export async function handleOwnerMembershipEvent(
+  ctx: ActionCtx,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const installationId = isRecord(payload.installation)
+    ? readPositiveSafeInteger(payload.installation.id)
+    : undefined;
+  // organization events carry membership.user, member events carry member.
+  const account = isRecord(payload.membership)
+    ? payload.membership.user
+    : payload.member;
+  const githubAccountId = isRecord(account)
+    ? readPositiveSafeInteger(account.id)
+    : undefined;
+  if (installationId === undefined || githubAccountId === undefined) {
+    return;
+  }
+  await ctx.runMutation(internal.github.ownerAccess.checkInstallationOwner, {
+    installationId,
+    githubAccountId: githubAccountId.toString(),
+  });
 }
 
 /**
@@ -468,6 +498,93 @@ function readPositiveSafeInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0
     ? value
     : undefined;
+}
+
+type TicketEventTarget = {
+  installation: { id: number };
+  repository: { id: number; full_name: string };
+};
+
+/**
+ * The installation and repository of an issue or discussion event. A signed
+ * event can still lack them, such as one sent to a repository webhook.
+ */
+function readTicketEventTarget(
+  payload: Record<string, unknown>,
+): TicketEventTarget | null {
+  const installationId = isRecord(payload.installation)
+    ? readPositiveSafeInteger(payload.installation.id)
+    : undefined;
+  const repository = isRecord(payload.repository)
+    ? payload.repository
+    : undefined;
+  const repositoryId = readPositiveSafeInteger(repository?.id);
+  const fullName = readNonEmptyString(repository?.full_name);
+  return installationId !== undefined &&
+    repositoryId !== undefined &&
+    fullName !== undefined
+    ? {
+        installation: { id: installationId },
+        repository: { id: repositoryId, full_name: fullName },
+      }
+    : null;
+}
+
+function isTicketPayload(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    readPositiveSafeInteger(value.number) !== undefined &&
+    typeof value.title === "string" &&
+    typeof value.html_url === "string" &&
+    (value.body === null ||
+      value.body === undefined ||
+      typeof value.body === "string") &&
+    isRecord(value.user) &&
+    typeof value.user.login === "string"
+  );
+}
+
+/**
+ * Bots open and rewrite issues on their own schedule, such as a dependency
+ * dashboard, so their content never starts assistant work. Gitdog's own
+ * edits still reach the ticket job, which recognizes its formatting marker.
+ */
+function isBotTicketContent(
+  ticket: { user: { type?: unknown } },
+  sender: { login?: unknown; type?: unknown } | undefined,
+): boolean {
+  return (
+    ticket.user.type === "Bot" ||
+    (sender?.type === "Bot" &&
+      !(typeof sender.login === "string" && isGitdogBot(sender.login)))
+  );
+}
+
+/**
+ * The association that decides whether the sender's trigger is limited. The
+ * payload carries only the author's association, so it applies to the author
+ * alone; GitHub lets nobody else edit an issue or discussion without triage
+ * or write access, so another editor is trusted.
+ */
+function senderAssociation(
+  ticket: { user: { login: string }; author_association?: unknown },
+  sender: { login?: unknown } | undefined,
+): { authorAssociation?: string } {
+  if (typeof sender?.login === "string" && sender.login !== ticket.user.login)
+    return { authorAssociation: "COLLABORATOR" };
+  return typeof ticket.author_association === "string"
+    ? { authorAssociation: ticket.author_association }
+    : {};
+}
+
+function isCommentPayload(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    readPositiveSafeInteger(value.id) !== undefined &&
+    typeof value.body === "string" &&
+    isRecord(value.user) &&
+    typeof value.user.login === "string"
+  );
 }
 
 type DirectGitHubUser = {
@@ -779,29 +896,32 @@ export async function handleRepositoryEvent(
 export async function handleIssuesEvent(
   ctx: ActionCtx,
   payload: Record<string, unknown>,
+  deliveryId?: string | null,
 ): Promise<void> {
   console.log("Issues event:", payload.action);
 
+  const target = readTicketEventTarget(payload);
+  if (!target || !isTicketPayload(payload.issue)) {
+    console.log("Ignoring issues event without an installation or issue");
+    return;
+  }
+  const { installation, repository } = target;
+  const delivery = readDeliveryId(deliveryId);
   const issue = payload.issue as {
     number: number;
     title: string;
     body: string | null;
     html_url: string;
-    user: { login: string };
+    user: { login: string; type?: unknown };
+    author_association?: unknown;
     state?: unknown;
     updated_at?: unknown;
-  };
-  const repository = payload.repository as {
-    id: number;
-    full_name: string;
-  };
-  const installation = payload.installation as {
-    id: number;
   };
   const githubStateUpdatedAt = readGitHubStateUpdatedAt(issue.updated_at);
   const githubState = readGitHubTicketState(issue.state);
   const sender = payload.sender as
-    { login?: unknown; type?: unknown } | undefined;
+    { id?: unknown; login?: unknown; type?: unknown } | undefined;
+  const githubUserId = readPositiveSafeInteger(sender?.id);
   const trustedExecutionKey =
     payload.action === "edited" &&
     typeof sender?.login === "string" &&
@@ -809,6 +929,14 @@ export async function handleIssuesEvent(
     isGitdogBot(sender.login)
       ? extractExecutionMarkerKey(issue.body ?? "")
       : null;
+
+  if (
+    (payload.action === "opened" || payload.action === "edited") &&
+    isBotTicketContent(issue, sender)
+  ) {
+    console.log("Ignoring issue content written by a bot");
+    return;
+  }
 
   if (payload.action === "opened" || payload.action === "edited") {
     // Handle issue with ticket system in background
@@ -830,6 +958,9 @@ export async function handleIssuesEvent(
         issueUrl: issue.html_url,
         issueAuthor: issue.user.login,
         action: payload.action as string,
+        ...(delivery ? { deliveryId: delivery } : {}),
+        ...(githubUserId !== undefined ? { githubUserId } : {}),
+        ...senderAssociation(issue, sender),
         ...(trustedExecutionKey ? { trustedExecutionKey } : {}),
         ...(githubState !== undefined ? { githubState } : {}),
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
@@ -899,6 +1030,17 @@ export async function handleIssueCommentEvent(
     return;
   }
 
+  const target = readTicketEventTarget(payload);
+  if (
+    !target ||
+    !isCommentPayload(payload.comment) ||
+    !isRecord(payload.issue) ||
+    readPositiveSafeInteger(payload.issue.number) === undefined
+  ) {
+    console.log("Ignoring issue comment without an installation or comment");
+    return;
+  }
+  const { installation, repository } = target;
   const comment = payload.comment as {
     id: number;
     body: string;
@@ -911,11 +1053,6 @@ export async function handleIssueCommentEvent(
     body: string | null;
     html_url: string;
   };
-  const repository = payload.repository as {
-    id: number;
-    full_name: string;
-  };
-  const installation = payload.installation as { id: number };
 
   // Ignore comments from bots (including our own)
   if (comment.user.type === "Bot") {
@@ -1023,6 +1160,7 @@ export async function handleIssueCommentEvent(
       ticketId: existingTicket._id,
       commentId: comment.id,
       requestedByUserId,
+      githubUserId: sender.id,
       commentBody: comment.body,
       commentAuthor: comment.user.login,
       commentAuthorRole: comment.author_association,
@@ -1045,29 +1183,34 @@ export async function handleIssueCommentEvent(
 export async function handleDiscussionEvent(
   ctx: ActionCtx,
   payload: Record<string, unknown>,
+  deliveryId?: string | null,
 ): Promise<void> {
   console.log("Discussion event:", payload.action);
 
+  const target = readTicketEventTarget(payload);
+  if (!target || !isTicketPayload(payload.discussion)) {
+    console.log(
+      "Ignoring discussion event without an installation or discussion",
+    );
+    return;
+  }
+  const { installation, repository } = target;
+  const delivery = readDeliveryId(deliveryId);
   const discussion = payload.discussion as {
     number: number;
     title: string;
     body: string | null;
     html_url: string;
-    user: { login: string };
+    user: { login: string; type?: unknown };
+    author_association?: unknown;
     state?: unknown;
     updated_at?: unknown;
-  };
-  const repository = payload.repository as {
-    id: number;
-    full_name: string;
-  };
-  const installation = payload.installation as {
-    id: number;
   };
   const githubStateUpdatedAt = readGitHubStateUpdatedAt(discussion.updated_at);
   const githubState = readGitHubTicketState(discussion.state);
   const sender = payload.sender as
-    { login?: unknown; type?: unknown } | undefined;
+    { id?: unknown; login?: unknown; type?: unknown } | undefined;
+  const githubUserId = readPositiveSafeInteger(sender?.id);
   const trustedExecutionKey =
     payload.action === "edited" &&
     typeof sender?.login === "string" &&
@@ -1075,6 +1218,14 @@ export async function handleDiscussionEvent(
     isGitdogBot(sender.login)
       ? extractExecutionMarkerKey(discussion.body ?? "")
       : null;
+
+  if (
+    (payload.action === "created" || payload.action === "edited") &&
+    isBotTicketContent(discussion, sender)
+  ) {
+    console.log("Ignoring discussion content written by a bot");
+    return;
+  }
 
   if (payload.action === "created" || payload.action === "edited") {
     // Handle discussion with ticket system in background
@@ -1096,6 +1247,9 @@ export async function handleDiscussionEvent(
         discussionUrl: discussion.html_url,
         discussionAuthor: discussion.user.login,
         action: payload.action as string,
+        ...(delivery ? { deliveryId: delivery } : {}),
+        ...(githubUserId !== undefined ? { githubUserId } : {}),
+        ...senderAssociation(discussion, sender),
         ...(trustedExecutionKey ? { trustedExecutionKey } : {}),
         ...(githubState !== undefined ? { githubState } : {}),
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
@@ -1242,6 +1396,19 @@ export async function handleDiscussionCommentEvent(
     return;
   }
 
+  const target = readTicketEventTarget(payload);
+  if (
+    !target ||
+    !isCommentPayload(payload.comment) ||
+    !isRecord(payload.discussion) ||
+    readPositiveSafeInteger(payload.discussion.number) === undefined
+  ) {
+    console.log(
+      "Ignoring discussion comment without an installation or comment",
+    );
+    return;
+  }
+  const { installation, repository } = target;
   const comment = payload.comment as {
     id: number;
     body: string;
@@ -1254,13 +1421,6 @@ export async function handleDiscussionCommentEvent(
     title: string;
     body: string | null;
     html_url: string;
-  };
-  const repository = payload.repository as {
-    id: number;
-    full_name: string;
-  };
-  const installation = payload.installation as {
-    id: number;
   };
 
   // Ignore comments from bots (including our own)
@@ -1377,6 +1537,7 @@ export async function handleDiscussionCommentEvent(
       ticketId: existingTicket._id,
       commentId: comment.id,
       requestedByUserId,
+      githubUserId: sender.id,
       commentNodeId: comment.node_id, // GraphQL node ID for replying to this comment
       commentBody: comment.body,
       commentAuthor: comment.user.login,

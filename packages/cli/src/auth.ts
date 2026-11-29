@@ -4,7 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { httpClient, invoke } from "./client.js";
 import { DEFAULT_SITE_URL, SessionStore, tokensFromBundle } from "./storage.js";
-import { asRecord, type Ui } from "./ui.js";
+import { asRecord, errorMessage, type Ui } from "./ui.js";
 
 const runFile = promisify(execFile);
 export const CALLBACK_PATH = "/gitdog/callback";
@@ -242,7 +242,7 @@ export async function login(
 ): Promise<void> {
   if (ui.json)
     throw new Error(
-      "Browser login needs human interaction. Omit --json; use GITDOG_TOKEN for automation.",
+      "Browser login needs human interaction. Omit --json; for automation, use a project API key (npx gitdog@latest keys create).",
     );
   ui.banner();
   const listener = await createLoginListener(undefined, siteUrl);
@@ -278,10 +278,11 @@ export async function login(
         "auth:completeSignInWithGithub",
         { code, state: result.state },
       );
-    } catch {
+    } catch (error) {
       listener.signal.throwIfAborted();
       throw new Error(
-        "Could not finish sign-in. Check that the CLI loopback callback is deployed, then run npx gitdog@latest login again.",
+        "Could not finish sign-in. Check your connection and run npx gitdog@latest login again; each sign-in link works only once.",
+        { cause: error },
       );
     }
     const completed = asRecord(exchange);
@@ -332,12 +333,19 @@ export async function logout(
     const session = localOnly ? undefined : await store.read();
     if (session) {
       // Signing out needs only the refresh token, not a fresh access token.
-      await invoke(
-        httpClient(session.apiUrl, 30_000),
-        "mutation",
-        "auth:signOut",
-        { refreshToken: session.refreshToken },
-      );
+      try {
+        await invoke(
+          httpClient(session.apiUrl, 30_000),
+          "mutation",
+          "auth:signOut",
+          { refreshToken: session.refreshToken },
+        );
+      } catch (error) {
+        throw new Error(
+          `${errorMessage(error)} The session was not revoked; run npx gitdog@latest logout --local to remove it from this computer only.`,
+          { cause: error },
+        );
+      }
       revoked = true;
     }
     await store.clear();

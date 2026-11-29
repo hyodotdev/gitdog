@@ -12,6 +12,29 @@ import {
 import { buildFollowUpChatHistory } from "../../../convex/ticketActions/internalMutation";
 
 describe("follow-up bot identity", () => {
+  it("ignores mentions inside quotes and code", () => {
+    expect(hasGitdogMentionBody("> @gitdogai can you help?", "gitdogai")).toBe(
+      false,
+    );
+    expect(hasGitdogMentionBody("Run `@gitdogai help`", "gitdogai")).toBe(
+      false,
+    );
+    expect(hasGitdogMentionBody("```\n@gitdogai help\n```", "gitdogai")).toBe(
+      false,
+    );
+    // Only a fence of the same character and at least the same length
+    // closes a block, so a shorter one inside it is still code.
+    expect(
+      hasGitdogMentionBody("````\n```\n@gitdogai help\n````", "gitdogai"),
+    ).toBe(false);
+    expect(
+      hasGitdogMentionBody("~~~\n```\n~~~\n@gitdogai help", "gitdogai"),
+    ).toBe(true);
+    expect(
+      hasGitdogMentionBody("> quoted\n\n@gitdogai please check", "gitdogai"),
+    ).toBe(true);
+  });
+
   it("recognizes only allowlisted Gitdog bot logins", () => {
     expect(isGitdogBot("gitdogbot[bot]", "gitdogbot")).toBe(true);
     expect(isGitdogBot("GitDogBot[bot]", "gitdogbot")).toBe(true);

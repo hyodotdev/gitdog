@@ -62,6 +62,11 @@ export function aliasName(value: string): string {
   return value;
 }
 
+/**
+ * `complete` marks settings read from the server: a setting this CLI does not
+ * know is dropped there, so a pinned older CLI keeps working against a newer
+ * server. Settings the user writes are always checked strictly.
+ */
 export function validateSettings(
   value: unknown,
   complete = false,
@@ -77,7 +82,8 @@ export function validateSettings(
       STYLE_SETTINGS.includes(key as (typeof STYLE_SETTINGS)[number])
     ) {
       if (typeof item !== "string") throw new Error(`${key} must be a string.`);
-    } else
+    } else if (complete) continue;
+    else
       throw new Error(
         `Unknown setting: ${key}. Run npx gitdog@latest config keys.`,
       );
@@ -495,15 +501,6 @@ export class ProjectContext {
       settings: actual,
     });
   }
-}
-
-export async function chooseProject(ui: Ui, api: Api): Promise<string> {
-  const repos = await api.call<Repository[]>(
-    "query",
-    "repositories/query:list",
-  );
-  ui.output(repos);
-  return ui.ask("Repository to use (owner/repo)");
 }
 
 export const limitParser = (value: string) => integer(value, 1, 500);

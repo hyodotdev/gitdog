@@ -27,7 +27,12 @@ and CLI never store provider keys.
   `refusalCategory`.
 - Each logical call holds one durable usage reservation, and a billed result
   is checkpointed so it is never charged twice across retries or a provider
-  switch.
+  switch. Held tokens count as used in every quota check and on the Usage
+  page; the up-front estimate for a batched review subtracts the other
+  batched reviews' holds instead, so their calls are not counted twice. A
+  Gitdog-key call whose outcome is still unknown after a week is
+  released unbilled (`ambiguous_expired_unbilled`); an admin reconciling a
+  billed call above its reservation charges it at the reservation ceiling.
 - `AI_GENERATION_ROUTE=claude-openai` is the only supported route.
 
 ## Your own provider keys
@@ -44,10 +49,11 @@ those keys instead of Gitdog's:
   `high`; keys saved before 6.2 were checked against it) or GPT-6.2 Sol
   (`high`).
   Efforts are `low`, `medium` or `high`: requests are not streamed and stop
-  after two minutes, so Fable 5.1 and `xhigh`/`max` are not offered. Haiku
-  5.5 bills prompts over 100K tokens at 5x and has no server-side refusal
-  fallback. A new key without access to the chosen model is saved with the
-  default model, and a model no longer offered falls back to the default.
+  after two minutes (four or five in a pull request review), so Fable 5.1 and
+  `xhigh`/`max` are not offered. Haiku 5.5 bills prompts over 100K tokens at
+  5x and has no server-side refusal fallback. A new key without access to the
+  chosen model is saved with the default model, and a model no longer offered
+  falls back to the default.
 - With one working key, only that key runs: an Anthropic-only owner never
   falls back to OpenAI and an OpenAI-only owner never falls back to Claude.
   Claude on the user's key is not affected by Gitdog's Claude deadline.
@@ -74,6 +80,11 @@ those keys instead of Gitdog's:
   `printf %s "$BYOK_ENCRYPTION_KEY" | base64 -d | shasum -a 256`. Keys saved
   under the old server key then become unreadable, and their owners are asked
   to enter them again. There is no decrypt-only previous key.
+- When the recorded id is the id of the configured `BYOK_ENCRYPTION_KEY`, the
+  rotation also erases the ciphertext of every key saved under another server
+  key, in batches, so a leaked old server key decrypts nothing. The rows stay
+  so their owners still see the notice. This cannot be undone. An id that is
+  not the configured key's erases nothing.
 - Keys are validated against their chosen model on save, encrypted with
   AES-256-GCM using `BYOK_ENCRYPTION_KEY`, and never returned to clients.
 
@@ -116,7 +127,8 @@ indexing costs no AI tokens.
 On Gitdog's keys, each provider token counts as its model's quota weight in
 Gitdog tokens: an Opus 5.5 call with 30K input and 5K output tokens uses 70K.
 Every reservation holds the highest weight a request could be routed to, so a
-call that falls back to Sol holds 2x but is charged 1x. A call is charged the
+call that falls back to Sol holds 2x but is charged 1x; once the Claude route
+ends, new reservations hold Sol's 1x. A call is charged the
 lower of its model's weight and its reservation's, so a reservation made before
 weights existed is charged at most 1x. Usage on your own key is billed by the
 provider and is never weighted.

@@ -1,6 +1,46 @@
-import { internalQuery } from "../_generated/server";
+import { internalQuery, type QueryCtx } from "../_generated/server";
+import type { Doc } from "../_generated/dataModel";
 import { v } from "convex/values";
 import { paginatedCollect } from "../_utils/pagination";
+
+/**
+ * Whether the ticket already has an answer, posted or awaiting approval,
+ * written for its current title and body. Answers for older content are
+ * superseded when the content changes, so another answer is not needed.
+ */
+export async function hasAnswerForCurrentContent(
+  ctx: QueryCtx,
+  ticket: Doc<"tickets">,
+): Promise<boolean> {
+  for (const status of ["completed", "approved", "pending_approval"] as const) {
+    const actions = await ctx.db
+      .query("ticketActions")
+      .withIndex("by_ticket_and_status", (q) =>
+        q.eq("ticketId", ticket._id).eq("status", status),
+      )
+      .order("desc")
+      .take(20);
+    if (
+      actions.some(
+        (action) =>
+          action.actionType === "answer" &&
+          action.proposedChanges?.originalTitle === ticket.githubTitle &&
+          action.proposedChanges?.originalBody === (ticket.githubBody ?? ""),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export const hasAnswerForTicketContent = internalQuery({
+  args: { ticketId: v.id("tickets") },
+  handler: async (ctx, args) => {
+    const ticket = await ctx.db.get(args.ticketId);
+    return ticket ? await hasAnswerForCurrentContent(ctx, ticket) : false;
+  },
+});
 
 /**
  * Get action by ID (internal)
@@ -11,24 +51,6 @@ export const getById = internalQuery({
   },
   handler: async (ctx, args) => {
     return await ctx.db.get(args.actionId);
-  },
-});
-
-/**
- * Get pending approval actions for a ticket
- */
-export const getPendingByTicket = internalQuery({
-  args: {
-    ticketId: v.id("tickets"),
-  },
-  handler: async (ctx, args) => {
-    return await paginatedCollect(
-      ctx.db
-        .query("ticketActions")
-        .withIndex("by_ticket_and_status", (q) =>
-          q.eq("ticketId", args.ticketId).eq("status", "pending_approval"),
-        ),
-    );
   },
 });
 

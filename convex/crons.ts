@@ -10,10 +10,11 @@ crons.interval(
   internal.repoIndexing.internalAction.cleanupOldFileCache,
 );
 
-// Recover active generations whose indexing heartbeat became stale.
+// Recover active generations whose indexing heartbeat became stale. Each
+// generation also arms its own watchdog, so this scan is only a backstop.
 crons.interval(
   "recover-stale-repository-indexes",
-  { minutes: 5 },
+  { minutes: 15 },
   internal.repoIndexing.internalAction.recoverStaleRepositoryIndexes,
   {},
 );
@@ -21,41 +22,52 @@ crons.interval(
 crons.interval(
   "recover-restored-repository-indexes",
   { minutes: 5 },
-  internal.github.action.recoverPendingAccessRestoreIndexes,
+  internal.github.internalMutation.recoverPendingAccessRestoreIndexes,
   {},
 );
 
 crons.interval(
   "recover-repository-removal-jobs",
   { minutes: 5 },
-  internal.github.action.recoverRepositoryRemovalJobs,
+  internal.github.internalMutation.recoverRepositoryRemovalJobs,
   {},
 );
 
 crons.interval(
   "recover-installation-access-removals",
   { minutes: 5 },
-  internal.github.action.recoverInstallationAccessRemovals,
+  internal.github.internalMutation.recoverInstallationAccessRemovals,
   {},
 );
 
 crons.interval(
   "recover-installation-webhook-attestations",
   { minutes: 5 },
-  internal.github.action.recoverInstallationWebhookAccessStateAttestations,
+  internal.github.internalMutation
+    .recoverInstallationWebhookAccessStateAttestations,
+  {},
+);
+
+// The person who installed the app on an organization can leave it later.
+crons.daily(
+  "check-installation-owner-access",
+  { hourUTC: 4, minuteUTC: 0 },
+  internal.github.ownerAccess.checkDueInstallationOwners,
   {},
 );
 
 crons.interval(
   "recover-repository-access-reconciliations",
   { minutes: 5 },
-  internal.github.action.recoverRepositoryAccessReconciliations,
+  internal.github.internalMutation.recoverRepositoryAccessReconciliations,
   {},
 );
 
+// Disconnect cleanup continues itself through scheduled mutations; this scan
+// only restarts a chain that stopped.
 crons.interval(
   "recover-stalled-disconnect-cleanups",
-  { minutes: 5 },
+  { minutes: 15 },
   internal.repositories.mutation.recoverStalledDisconnectCleanups,
   {},
 );
@@ -64,20 +76,6 @@ crons.interval(
   "recover-tree-snapshot-cleanup",
   { minutes: 15 },
   internal.repoIndexing.internalAction.recoverTreeSnapshotCleanup,
-  {},
-);
-
-crons.interval(
-  "cleanup-embedding-usage-reservations",
-  { hours: 1 },
-  internal._ai.embeddingBilling.cleanupEmbeddingUsageReservations,
-  {},
-);
-
-crons.interval(
-  "recover-staged-embedding-usage",
-  { minutes: 5 },
-  internal._ai.embeddingBilling.recoverStagedEmbeddingOutcomes,
   {},
 );
 
@@ -151,6 +149,14 @@ crons.daily(
   {},
 );
 
+// Name payment reviews an admin still has to requeue or resolve.
+crons.daily(
+  "report-open-payment-reviews",
+  { hourUTC: 3, minuteUTC: 30 },
+  internal.paymentLogs.internalMutation.reportOpenSettlementReviews,
+  {},
+);
+
 crons.daily(
   "trim-review-traces",
   { hourUTC: 3, minuteUTC: 40 },
@@ -171,6 +177,13 @@ crons.interval(
   "report-unresolved-chat-usage",
   { hours: 6 },
   internal._ai.chatBilling.reportUnresolvedChatUsage,
+  {},
+);
+
+crons.daily(
+  "cleanup-github-trigger-records",
+  { hourUTC: 4, minuteUTC: 0 },
+  internal.githubTriggers.internalMutation.cleanupExpired,
   {},
 );
 

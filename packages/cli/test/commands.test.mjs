@@ -11,8 +11,8 @@ import {
   jsonArguments,
 } from "../dist/commands.js";
 import { API_CATALOG, publicOperation } from "../dist/catalog.js";
-import { VERSION, clean, safeJson } from "../dist/ui.js";
-import { CaptureUi, fixture, repository } from "./helpers.mjs";
+import { Ui, VERSION, clean, errorMessage, safeJson } from "../dist/ui.js";
+import { CaptureUi, fixture, jwt, mockServer, repository } from "./helpers.mjs";
 
 const run = promisify(execFile);
 const entry = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -86,8 +86,8 @@ const scenarios = [
   ],
   [
     "index file src/index.ts",
-    "query",
-    "repoIndexing/query:getFileContent",
+    "action",
+    "repoIndexing/fileContent:getFileContent",
     { repositoryId: repository._id, filePath: "src/index.ts" },
   ],
   [
@@ -396,6 +396,15 @@ test("Firebase-style colon aliases only rewrite the command token", () => {
     normalizeArgv(["--config", "projects:list", "projects:list"]),
     ["--config", "projects:list", "projects", "list"],
   );
+  assert.deepEqual(normalizeArgv(["provider-keys:list"]), [
+    "provider-keys",
+    "list",
+  ]);
+  assert.deepEqual(normalizeArgv(["ai-keys:check", "openai"]), [
+    "ai-keys",
+    "check",
+    "openai",
+  ]);
   assert.deepEqual(
     normalizeArgv(["actions", "request-changes", "id", "api:call"]),
     ["actions", "request-changes", "id", "api:call"],
@@ -459,7 +468,7 @@ test("all catalog paths are unique public functions and version matches the npm 
     new Set(API_CATALOG.map((entry) => entry.path)).size,
     API_CATALOG.length,
   );
-  assert.equal(API_CATALOG.length, 100);
+  assert.equal(API_CATALOG.length, 101);
   assert.equal(
     API_CATALOG.every(
       (entry) =>
@@ -472,6 +481,15 @@ test("all catalog paths are unique public functions and version matches the npm 
     await readFile(new URL("../package.json", import.meta.url), "utf8"),
   );
   assert.equal(VERSION, pkg.version);
+  const readme = await readFile(
+    new URL("../README.md", import.meta.url),
+    "utf8",
+  );
+  const pins = [
+    ...readme.matchAll(/(?:gitdog@|terminal\.svg\?v=)(\d+\.\d+\.\d+)/g),
+  ].map((match) => match[1]);
+  assert.ok(pins.length > 0);
+  assert.deepEqual([...new Set(pins)], [VERSION]);
 });
 
 test("sync failures are reported as failures rather than successful commands", async () => {
@@ -501,6 +519,20 @@ test("table output retains the next-page cursor", () => {
     nextCursor: "next-page",
   });
   assert.match(ui.messages.at(-1), /--cursor "next-page"/);
+});
+
+test("table output without a cursor names --offset for the next page", () => {
+  const ui = new CaptureUi();
+  ui.json = false;
+  ui.table = () => {};
+  Object.getPrototypeOf(Object.getPrototypeOf(ui)).output.call(ui, {
+    items: [{ title: "One" }, { title: "Two" }],
+    hasMore: true,
+  });
+  assert.equal(
+    ui.messages.at(-1),
+    "Showing 2. More results are available; use --offset and --limit for more.",
+  );
 });
 
 test("admin page sizes match the backend's 100-record limit", async () => {
@@ -541,4 +573,318 @@ test("C1 controls and bidi overrides never reach the terminal raw", () => {
   const json = safeJson({ title: hostile });
   assert.equal(/[\u0080-\u009f‪-‮⁦-⁩]/.test(json), false);
   assert.deepEqual(JSON.parse(json), { title: hostile });
+});
+
+/** Run the built CLI without a terminal and return how it failed. */
+async function failure(t, args, extra = {}) {
+  const env = {
+    ...process.env,
+    GITDOG_CONFIG_DIR: await fixture(t),
+    NO_COLOR: "1",
+    ...extra,
+  };
+  for (const name of ["GITDOG_TOKEN", "GITDOG_API_KEY", "GITDOG_API_KEY_FILE"])
+    if (!(name in extra)) delete env[name];
+  try {
+    await run(process.execPath, [entry, ...args], { env });
+  } catch (error) {
+    return error;
+  }
+  assert.fail(`gitdog ${args.join(" ")} must fail`);
+}
+
+test("subcommand usage errors are JSON on stderr with --json", async (t) => {
+  for (const [args, expected] of [
+    [["tickets", "get"], /missing required argument 'id'/],
+    [["tickets"], /needs a subcommand\. Add --help/],
+    [["projects", "lst"], /unknown command 'lst'[^]*Did you mean list/],
+    [["whoami", "extra"], /too many arguments/],
+    [["tickets", "list", "--status", "stale"], /Allowed choices are open/],
+  ]) {
+    const error = await failure(t, ["--json", ...args]);
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, "");
+    assert.match(JSON.parse(error.stderr).error.message, expected);
+  }
+});
+
+test("usage errors redact a secret-looking unknown option", async (t) => {
+  const secret = `gdk_${"a".repeat(64)}`;
+  const json = await failure(t, [
+    "--json",
+    "tickets",
+    "list",
+    `--bogus=${secret}`,
+  ]);
+  assert.equal(json.stderr.includes(secret), false);
+  assert.match(
+    JSON.parse(json.stderr).error.message,
+    /unknown option '--bogus=\[redacted API key\]'/,
+  );
+  const plain = await failure(t, ["tickets", "list", `--bogus=${secret}`]);
+  assert.equal(plain.code, 1);
+  assert.equal(plain.stderr.includes(secret), false);
+  assert.match(plain.stderr, /unknown option '--bogus=\[redacted API key\]'/);
+  assert.match(plain.stderr, /Usage: gitdog tickets list/);
+});
+
+test("an unknown root command is named, with a suggestion", async (t) => {
+  const plain = await failure(t, ["projcts", "list"]);
+  assert.equal(plain.code, 1);
+  assert.equal(plain.stdout, "");
+  assert.match(plain.stderr, /unknown command 'projcts'/);
+  assert.match(plain.stderr, /Did you mean projects\?/);
+  const json = await failure(t, ["--json", "nosuchcmd"]);
+  assert.equal(
+    JSON.parse(json.stderr).error.message,
+    "error: unknown command 'nosuchcmd'",
+  );
+});
+
+test("server errors show the server's message, or the request ID to report", async (t) => {
+  assert.equal(
+    errorMessage(
+      Object.assign(new Error("[Request ID: abc123] Server Error"), {
+        data: { code: "FORBIDDEN", message: "This key cannot do that." },
+      }),
+    ),
+    "This key cannot do that.",
+  );
+  assert.equal(
+    errorMessage(
+      Object.assign(new Error("Server Error"), { data: "Plain reason." }),
+    ),
+    "Plain reason.",
+  );
+  assert.match(
+    errorMessage(new Error("[Request ID: abc123] Server Error")),
+    /request ID abc123\)\. Run npx gitdog@latest whoami/,
+  );
+  const detailed = "[Request ID: abc123] Server Error\nUncaught Error: detail";
+  assert.equal(errorMessage(new Error(detailed)), detailed);
+  assert.equal(errorMessage("text"), "Unexpected error.");
+
+  const secret = `gdk_${"b".repeat(64)}`;
+  const server = await mockServer(t, (call) => {
+    if (call.path === "users/query:getCurrentUser")
+      throw Object.assign(new Error("[Request ID: abc123] Server Error"), {
+        data: { code: "FORBIDDEN", message: `Key ${secret} was revoked.` },
+      });
+    throw new Error("[Request ID: def456] Server Error");
+  });
+  const env = { GITDOG_TOKEN: jwt() };
+  const readable = await failure(
+    t,
+    ["--json", "--api-url", server.url, "whoami"],
+    env,
+  );
+  assert.deepEqual(JSON.parse(readable.stderr), {
+    error: { message: "Key [redacted API key] was revoked." },
+  });
+  const redacted = await failure(
+    t,
+    ["--api-url", server.url, "usage", "summary"],
+    env,
+  );
+  assert.match(redacted.stderr, /^\nError: Gitdog could not complete/);
+  assert.match(redacted.stderr, /request ID def456/);
+});
+
+test("an approval that posted nothing fails with the reason", async (t) => {
+  const approve = (result) =>
+    createProgram({
+      api: { call: async () => result },
+      ui: new CaptureUi(),
+    }).parseAsync(["--yes", "actions", "approve", "action-id"], {
+      from: "user",
+    });
+  await assert.rejects(
+    approve({ success: false, reason: "Repository is paused" }),
+    /^Error: Nothing was posted: Repository is paused\.$/,
+  );
+  await assert.rejects(
+    approve({ success: false, refreshing: true }),
+    /Nothing was posted: Gitdog is refreshing this response/,
+  );
+  await approve({ success: true });
+
+  const server = await mockServer(t, () => ({
+    success: false,
+    reason: "Ticket is no longer open",
+  }));
+  const error = await failure(
+    t,
+    ["--json", "--yes", "--api-url", server.url, "actions", "approve", "id"],
+    { GITDOG_TOKEN: jwt() },
+  );
+  assert.equal(error.code, 1);
+  assert.equal(error.stdout, "");
+  assert.deepEqual(JSON.parse(error.stderr), {
+    error: { message: "Nothing was posted: Ticket is no longer open." },
+  });
+});
+
+test("a review request that starts no review fails unless the commit is covered", async () => {
+  const request = async (status, ...flags) => {
+    const ui = new CaptureUi();
+    await createProgram({
+      api: {
+        call: async () => ({ command: "review", status, actionId: null }),
+      },
+      ui,
+    }).parseAsync(["--yes", "reviews", "request", "ticket-id", ...flags], {
+      from: "user",
+    });
+    return ui;
+  };
+  for (const [status, expected] of [
+    ["closed", /Review not started: Gitdog reviews open pull requests/],
+    ["bot_author", /Review not started: .*opened by bots/],
+    ["stale", /Review not started: .*newer update/],
+    ["unavailable", /Review not started: .*pullRequestReviewsEnabled/],
+  ])
+    await assert.rejects(request(status, "--full"), expected);
+  for (const [status, expected] of [
+    ["running", /already running/],
+    ["up_to_date", /already reviewed\. Add --full/],
+    ["awaiting_approval", /waiting for approval/],
+  ]) {
+    const ui = await request(status);
+    assert.equal(ui.values.length, 1);
+    assert.equal(ui.values[0].status, status);
+    assert.match(ui.messages.at(-1), expected);
+  }
+  const started = await request("started");
+  assert.equal(started.values[0].status, "started");
+  assert.deepEqual(started.messages, []);
+});
+
+test("whoami fails when the server knows no signed-in user", async () => {
+  await assert.rejects(
+    createProgram({
+      api: { call: async () => null },
+      ui: new CaptureUi(),
+    }).parseAsync(["whoami"], { from: "user" }),
+    /^Error: Not signed in\. Run npx gitdog@latest login\.$/,
+  );
+});
+
+test("an empty answer is checked against the session once before it is shown", async () => {
+  let checks = 0;
+  const api = (answer, signedIn) => ({
+    call: async (_kind, path) =>
+      path === "repositories/query:get" ? repository : answer,
+    async assertSignedIn() {
+      checks++;
+      if (!signedIn) throw new Error("Not signed in.");
+    },
+  });
+  const list = async (dependency) => {
+    const ui = new CaptureUi();
+    await createProgram({ api: dependency, ui }).parseAsync(
+      ["--project", "owner/repo", "tickets", "list"],
+      { from: "user" },
+    );
+    return ui.values;
+  };
+  for (const empty of [null, [], { items: [], total: 0 }])
+    await assert.rejects(list(api(empty, false)), /Not signed in/);
+  assert.equal(checks, 3);
+  assert.deepEqual(await list(api([], true)), [[]]);
+  assert.equal(checks, 4);
+  const tickets = { items: [{ githubNumber: 1 }], total: 1 };
+  assert.deepEqual(await list(api(tickets, false)), [tickets]);
+  assert.equal(checks, 4);
+});
+
+test("a session the server no longer accepts is not shown as empty data", async (t) => {
+  let signedIn = false;
+  const server = await mockServer(t, (call) => {
+    switch (call.path) {
+      case "auth:isAuthenticated":
+        return signedIn;
+      case "repositories/query:list":
+        return [];
+      default:
+        return null;
+    }
+  });
+  const directory = await fixture(t);
+  await writeFile(
+    join(directory, "session.json"),
+    JSON.stringify({
+      token: jwt(),
+      refreshToken: "refresh",
+      apiUrl: server.url,
+      siteUrl: "https://gitdog.dev",
+    }),
+  );
+  const saved = { GITDOG_CONFIG_DIR: directory };
+  for (const args of [
+    ["projects", "list"],
+    ["whoami"],
+    ["--project", "owner/repo", "status"],
+    ["account", "sync"],
+  ]) {
+    const error = await failure(t, ["--json", ...args], saved);
+    assert.equal(error.stdout, "");
+    assert.deepEqual(JSON.parse(error.stderr), {
+      error: { message: "Not signed in. Run npx gitdog@latest login." },
+    });
+  }
+  const token = await failure(
+    t,
+    ["--json", "--api-url", server.url, "projects", "list"],
+    { GITDOG_TOKEN: jwt() },
+  );
+  assert.match(
+    JSON.parse(token.stderr).error.message,
+    /did not accept GITDOG_TOKEN/,
+  );
+
+  signedIn = true;
+  const env = { ...process.env, ...saved };
+  delete env.GITDOG_TOKEN;
+  const listed = await run(
+    process.execPath,
+    [entry, "--json", "projects", "list"],
+    { env },
+  );
+  assert.deepEqual(JSON.parse(listed.stdout), []);
+  assert.equal(
+    server.requests.filter((call) => call.path === "auth:isAuthenticated")
+      .length,
+    6,
+  );
+});
+
+test("account sync confirms instead of printing null", async () => {
+  const ui = new CaptureUi();
+  await createProgram({ api: { call: async () => null }, ui }).parseAsync(
+    ["account", "sync"],
+    { from: "user" },
+  );
+  assert.deepEqual(ui.values, [{ synced: true }]);
+  assert.match(ui.messages.at(-1), /Your Gitdog profile is ready/);
+});
+
+test("a confirmation that cannot be asked names --yes", async (t) => {
+  await assert.rejects(
+    new Ui(true).confirm("Revoke project API key abc?"),
+    /^Error: Revoke project API key abc\? Pass --yes to confirm;/,
+  );
+  await new Ui(true).confirm("Revoke project API key abc?", true);
+  await assert.rejects(
+    new Ui(true).ask("Repository (owner/repo)"),
+    /cannot ask for "Repository \(owner\/repo\)".*Pass it as an argument/,
+  );
+  for (const args of [
+    ["keys", "revoke", "a".repeat(24)],
+    ["--json", "actions", "approve", "action-id"],
+    ["api", "call", "tickets/mutation:restore", "--data", '{"id":"x"}'],
+  ]) {
+    const error = await failure(t, args);
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /Pass --yes to confirm/);
+  }
 });

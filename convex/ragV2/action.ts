@@ -6,9 +6,8 @@
  * 2. BM25 keyword search over the stored chunks
  * 3. Rank the top results by query match, then MMR diversification
  *
- * Gitdog no longer creates embeddings. Function names and continuation
- * arguments that mention embeddings stay unchanged so scheduled work that
- * predates the change still validates.
+ * Gitdog no longer creates embeddings. Function names that mention
+ * embeddings stay unchanged so existing references keep working.
  */
 
 import { v } from "convex/values";
@@ -40,9 +39,6 @@ interface CodeChunk {
   docstring?: string;
   contentHash: string;
   searchableText: string;
-  embedding?: number[];
-  embeddingKey?: string;
-  embeddingInputMode?: CodeEmbeddingInputMode;
 }
 
 interface ChunkSearchFilters {
@@ -74,16 +70,10 @@ type RagWorkPosition = {
   chunkOffset: number;
 };
 
-type RagRetrySchedule =
-  | { kind: "source_fetch"; delayMs: number; attempt: number }
-  | { kind: "embedding_provider"; delayMs: number; attempt: number }
-  | { kind: "embedding_queue"; delayMs: number; attempt: number };
-
-type RagWorkCheckpoint = {
-  totalChunks: number;
-  successCount: number;
-  errorCount: number;
-  processedFiles: number;
+type RagRetrySchedule = {
+  kind: "source_fetch";
+  delayMs: number;
+  attempt: number;
 };
 
 const MAX_SEARCH_FILTER_LANGUAGES = 8;
@@ -98,13 +88,9 @@ const RAG_SOURCE_FETCH_RETRY_BASE_DELAY_MS = 15_000;
 const RAG_SOURCE_FETCH_RETRY_MAX_DELAY_MS = 5 * 60_000;
 const RAG_SOURCE_FETCH_RETRY_MAX_ATTEMPT = 32;
 
-type CodeEmbeddingInputMode = "raw_v1" | "deidentified_v1";
-
 function isStaleRagChunkUpsertError(error: unknown): boolean {
   return (
-    error instanceof Error &&
-    (error.message.includes("stale RAG chunk upsert") ||
-      error.message.includes("RAG embedding degradation lost ownership"))
+    error instanceof Error && error.message.includes("stale RAG chunk upsert")
   );
 }
 
@@ -199,16 +185,6 @@ function normalizeChunkSearchFilters(
   return language.length > 0 ? { language } : undefined;
 }
 
-function sanitizeEmbeddingError(error: unknown): string {
-  const message =
-    typeof error === "string"
-      ? error
-      : error instanceof Error
-        ? error.message
-        : "Repository embedding request failed";
-  return message.slice(0, 500);
-}
-
 /**
  * Generate embeddings for all chunks in a repository
  */
@@ -222,8 +198,6 @@ export const generateChunkEmbeddings = internalAction({
     chunkOffset: v.optional(v.number()),
     claimToken: v.optional(v.string()),
     transientFileFetchAttempt: v.optional(v.number()),
-    embeddingProviderAttempt: v.optional(v.number()),
-    embeddingQueueAttempt: v.optional(v.number()),
   },
   returns: v.object({
     success: v.boolean(),
@@ -258,9 +232,7 @@ export const generateChunkEmbeddings = internalAction({
       args.fileOffset === undefined &&
       args.chunkOffset === undefined &&
       args.claimToken === undefined &&
-      args.transientFileFetchAttempt === undefined &&
-      args.embeddingProviderAttempt === undefined &&
-      args.embeddingQueueAttempt === undefined;
+      args.transientFileFetchAttempt === undefined;
     const indexVersion = args.indexVersion ?? repo.indexVersion;
     if (!isInitialCall) {
       if (repo.ragProcessedFiles === undefined) {
@@ -273,41 +245,7 @@ export const generateChunkEmbeddings = internalAction({
     }
     // Gitdog no longer creates embeddings: every index is keyword-only.
     const embeddingMode = "keyword_only" as const;
-    const embeddingUnavailableMessage =
-      "Repository embeddings are retired; using keyword search only";
     let currentWork: RagWorkPosition;
-
-    const degradeAndYieldToKeywordOnly = async (
-      error: unknown,
-      durablePreWorkCheckpoint: RagWorkCheckpoint,
-    ): Promise<void> => {
-      const errorMessage = sanitizeEmbeddingError(error);
-      const continuationToken = crypto.randomUUID();
-      const yielded = await ctx.runMutation(
-        internal.ragV2.internalMutation.degradeRagEmbeddingAndContinue,
-        {
-          repositoryId: args.repositoryId,
-          expectedIndexVersion: indexVersion,
-          expectedPhase: currentWork.phase,
-          expectedCursor: currentWork.cursor,
-          expectedFileOffset: currentWork.fileOffset,
-          expectedChunkOffset: currentWork.chunkOffset,
-          error: errorMessage,
-          continuationToken,
-          totalChunks: durablePreWorkCheckpoint.totalChunks,
-          successCount: durablePreWorkCheckpoint.successCount,
-          errorCount: durablePreWorkCheckpoint.errorCount,
-          processedFiles: durablePreWorkCheckpoint.processedFiles,
-        },
-      );
-      if (!yielded) {
-        throw new Error("RAG embedding degradation lost ownership");
-      }
-
-      console.warn(
-        `[RAG V2] Repository embeddings unavailable; yielded the current work unit to keyword-only indexing: ${errorMessage}`,
-      );
-    };
 
     if (isInitialCall) {
       if (
@@ -413,23 +351,6 @@ export const generateChunkEmbeddings = internalAction({
       successCount = claimed.successCount;
       errorCount = claimed.errorCount;
       processedFileMaps = claimed.processedFiles;
-
-      // An index that was still embedding when embeddings were retired
-      // continues as keyword-only.
-      if (repo.ragEmbeddingMode === "openai") {
-        await degradeAndYieldToKeywordOnly(embeddingUnavailableMessage, {
-          totalChunks,
-          successCount,
-          errorCount,
-          processedFiles: processedFileMaps,
-        });
-        return {
-          success: true,
-          totalChunks,
-          successCount,
-          errorCount,
-        };
-      }
     }
 
     const updateRagStatus = async (
@@ -510,18 +431,7 @@ export const generateChunkEmbeddings = internalAction({
           ...(retry
             ? {
                 retryDelayMs: retry.delayMs,
-                transientFileFetchAttempt:
-                  retry.kind === "source_fetch"
-                    ? retry.attempt
-                    : args.transientFileFetchAttempt,
-                embeddingProviderAttempt:
-                  retry.kind === "embedding_provider"
-                    ? retry.attempt
-                    : args.embeddingProviderAttempt,
-                embeddingQueueAttempt:
-                  retry.kind === "embedding_queue"
-                    ? retry.attempt
-                    : args.embeddingQueueAttempt,
+                transientFileFetchAttempt: retry.attempt,
               }
             : {}),
         },
@@ -535,40 +445,16 @@ export const generateChunkEmbeddings = internalAction({
     const upsertProcessedChunkBatch = async (
       processedChunks: Array<{ chunk: CodeChunk }>,
     ): Promise<void> => {
-      const published = await ctx.runMutation(
-        internal.ragV2.internalMutation.upsertChunks,
-        {
-          repositoryId: args.repositoryId,
-          chunks: processedChunks.map(({ chunk }) => ({
-            ...chunk,
-            embedding: undefined,
-            embeddingKey: undefined,
-          })),
-          indexVersion,
-        },
-      );
-      if (published === null) {
-        throw new Error(
-          `stale RAG chunk upsert for index version ${indexVersion}`,
-        );
-      }
+      await ctx.runMutation(internal.ragV2.internalMutation.upsertChunks, {
+        repositoryId: args.repositoryId,
+        chunks: processedChunks.map(({ chunk }) => chunk),
+        indexVersion,
+      });
     };
 
     const buildProcessedChunkBatches = (
       processedChunks: Array<{ chunk: CodeChunk }>,
-    ) =>
-      buildRagChunkPublicationBatches(
-        processedChunks,
-        ({ chunk }) => ({
-          ...chunk,
-          embedding: undefined,
-          embeddingKey: undefined,
-        }),
-        {
-          includeMissingEmbeddings: false,
-          cacheEmbeddings: false,
-        },
-      );
+    ) => buildRagChunkPublicationBatches(processedChunks, ({ chunk }) => chunk);
 
     const processChunks = async (chunks: Array<CodeChunk>): Promise<void> => {
       const storeWithoutEmbeddings = async (

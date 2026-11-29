@@ -7,7 +7,7 @@ import { SearchInput } from "../../components/uis/SearchInput";
 import { Pagination } from "../../components/uis/Pagination";
 import { StatusBadge } from "../../components/uis/StatusBadge";
 import { Link, useSearchParams } from "react-router";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   Ticket,
   GitPullRequest,
@@ -19,6 +19,32 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../utils/cn";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+
+function seenPendingCountKey(userId: string) {
+  return `gitdog:lastSeenPendingCount:${userId}`;
+}
+
+function readSeenPendingCount(userId: string | undefined): number {
+  if (!userId) return 0;
+  try {
+    const stored = parseInt(
+      localStorage.getItem(seenPendingCountKey(userId)) ?? "",
+      10,
+    );
+    return Number.isFinite(stored) ? stored : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeSeenPendingCount(userId: string, count: number) {
+  try {
+    localStorage.setItem(seenPendingCountKey(userId), String(count));
+  } catch {
+    // Storage can be unavailable in privacy-restricted browser contexts.
+  }
+}
 
 type TicketType = "all" | "issue" | "discussion" | "pull_request";
 type TicketStatus = "all" | "open" | "closed" | "pending";
@@ -41,7 +67,8 @@ export function TicketsPage() {
     statusParam && ["all", "open", "closed", "pending"].includes(statusParam)
       ? statusParam
       : "all";
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const searchQuery = useDebouncedValue(searchInput.trim(), 300);
   const filterKey = `${repoFilter ?? ""}:${selectedType}:${selectedStatus}:${searchQuery}`;
   const [pagination, setPagination] = useState({ key: filterKey, page: 1 });
   const currentPage = pagination.key === filterKey ? pagination.page : 1;
@@ -54,13 +81,20 @@ export function TicketsPage() {
   // Pending approvals pagination
   const [pendingVisibleCount, setPendingVisibleCount] = useState(2);
 
-  // Pending approval dismissal state (localStorage)
-  const [lastSeenPendingCount, setLastSeenPendingCount] = useState<number>(
-    () => {
-      const stored = localStorage.getItem("lastSeenPendingCount");
-      return stored ? parseInt(stored, 10) : 0;
-    },
+  // Pending approval dismissal, remembered per user in localStorage
+  const userId = currentUser?._id;
+  const storedSeenPendingCount = useMemo(
+    () => readSeenPendingCount(userId),
+    [userId],
   );
+  const [dismissedPending, setDismissedPending] = useState<{
+    userId: string;
+    count: number;
+  } | null>(null);
+  const lastSeenPendingCount =
+    dismissedPending && dismissedPending.userId === userId
+      ? dismissedPending.count
+      : storedSeenPendingCount;
 
   // Get tickets with pending actions
   const pendingData = useQuery(api.tickets.query.listPendingApproval, {
@@ -114,15 +148,20 @@ export function TicketsPage() {
     selectedStatus === "pending"
       ? pendingTicketsPage?.items.map((ticket) => ({
           ...ticket,
-          actionCount: ticket.pendingActions.length,
           pendingActionCount: ticket.pendingActions.length,
         }))
       : ticketsData?.items;
+  // The ticket list only reports whether another page exists, so its total
+  // is the number of tickets seen so far.
+  const hasMoreTickets =
+    selectedStatus !== "pending" && ticketsData?.hasMore === true;
   const totalTickets =
     selectedStatus === "pending"
       ? (pendingTicketsPage?.total ?? 0)
-      : (ticketsData?.total ?? 0);
-  const totalPages = Math.ceil(totalTickets / itemsPerPage);
+      : listArgs.offset + (ticketsData?.items.length ?? 0);
+  const totalPages = hasMoreTickets
+    ? currentPage + 1
+    : Math.ceil(totalTickets / itemsPerPage);
 
   const isUserLoading = currentUser === undefined;
   const isTicketsLoading = tickets === undefined;
@@ -220,11 +259,8 @@ export function TicketsPage() {
           <div className={cn("mb-6 space-y-4")}>
             {/* Search */}
             <SearchInput
-              value={searchQuery}
-              onChange={(value) => {
-                setSearchQuery(value);
-                setCurrentPage(1);
-              }}
+              value={searchInput}
+              onChange={setSearchInput}
               placeholder={t("tickets.searchPlaceholder")}
             />
 
@@ -445,19 +481,16 @@ export function TicketsPage() {
                 {/* Close button */}
                 <button
                   onClick={() => {
-                    const newCount = pendingTotal;
-                    setLastSeenPendingCount(newCount);
-                    localStorage.setItem(
-                      "lastSeenPendingCount",
-                      newCount.toString(),
-                    );
+                    if (!userId) return;
+                    setDismissedPending({ userId, count: pendingTotal });
+                    writeSeenPendingCount(userId, pendingTotal);
                   }}
                   className={cn(
                     "p-2 transition-colors",
                     "text-yellow-600 hover:bg-yellow-100",
                     "dark:text-yellow-500 dark:hover:bg-yellow-950/50",
                   )}
-                  aria-label="Close pending approvals"
+                  aria-label={t("tickets.closePendingApprovals")}
                 >
                   <X size={20} />
                 </button>
@@ -546,12 +579,7 @@ export function TicketsPage() {
                     )}
                   >
                     {isLoadingMore ? (
-                      <span
-                        className={cn("flex items-center justify-center gap-2")}
-                      >
-                        <LoadingIndicator />
-                        {t("common.loading")}
-                      </span>
+                      <LoadingIndicator />
                     ) : (
                       t("common.loadMore", {
                         count: Math.min(10, pendingTotal - pendingVisibleCount),
@@ -692,11 +720,6 @@ export function TicketsPage() {
                             "flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500 mt-2 dark:text-gray-400",
                           )}
                         >
-                          <span>
-                            {t("tickets.actionCount", {
-                              count: ticket.actionCount,
-                            })}
-                          </span>
                           {ticket.pendingActionCount > 0 && (
                             <span
                               className={cn(
@@ -740,6 +763,7 @@ export function TicketsPage() {
               currentPage={currentPage}
               totalPages={totalPages}
               totalItems={totalTickets}
+              hasMore={hasMoreTickets}
               itemsPerPage={itemsPerPage}
               onPageChange={setCurrentPage}
               className="mt-6"

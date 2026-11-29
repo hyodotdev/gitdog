@@ -245,3 +245,56 @@ export async function readBillingPeriodUsage(
     ...usage.costs,
   };
 }
+
+// Ambiguous rows are read in small pages everywhere they are checked.
+const HELD_AMBIGUOUS_RESERVATION_LIMIT = 100;
+
+/**
+ * Tokens held by Gitdog-key AI calls that are in flight or whose outcome is
+ * still unknown. Every quota check counts them as used.
+ */
+export async function readHeldReservationTokens(
+  ctx: QuotaReaderContext,
+  userId: Id<"users">,
+): Promise<
+  | { verified: true; heldTokens: number }
+  | {
+      verified: false;
+      reason: "reservation_history_too_large" | "invalid_subscription_balance";
+    }
+> {
+  const [pending, ambiguous] = await Promise.all([
+    ctx.db
+      .query("chatUsageReservations")
+      .withIndex("by_user_key_source_and_status", (q) =>
+        q
+          .eq("userId", userId)
+          .eq("keySource", undefined)
+          .eq("status", "pending"),
+      )
+      .take(MAX_COLLECT_LIMIT + 1),
+    ctx.db
+      .query("chatUsageReservations")
+      .withIndex("by_user_key_source_and_status", (q) =>
+        q
+          .eq("userId", userId)
+          .eq("keySource", undefined)
+          .eq("status", "ambiguous"),
+      )
+      .take(HELD_AMBIGUOUS_RESERVATION_LIMIT + 1),
+  ]);
+  if (
+    pending.length > MAX_COLLECT_LIMIT ||
+    ambiguous.length > HELD_AMBIGUOUS_RESERVATION_LIMIT
+  ) {
+    return { verified: false, reason: "reservation_history_too_large" };
+  }
+  let heldTokens = 0;
+  for (const reservation of [...pending, ...ambiguous]) {
+    heldTokens += reservation.reservedTokens;
+    if (!Number.isSafeInteger(heldTokens)) {
+      return { verified: false, reason: "invalid_subscription_balance" };
+    }
+  }
+  return { verified: true, heldTokens };
+}

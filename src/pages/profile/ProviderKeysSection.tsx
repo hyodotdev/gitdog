@@ -1,6 +1,5 @@
 import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { ConvexError } from "convex/values";
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -8,6 +7,7 @@ import { AlertTriangle, Check, ExternalLink, KeyRound } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { LoadingIndicator } from "../../components/uis/LoadingIndicator";
 import { cn } from "../../utils/cn";
+import { getServerErrorReason } from "../../utils/errorMessages";
 import { summarizeProviderKeys } from "../../utils/providerKeyState";
 import { useRelativeTime } from "../../hooks/useRelativeTime";
 import {
@@ -61,12 +61,6 @@ const OTHER: Record<KeyProvider, KeyProvider> = {
   anthropic: "openai",
   openai: "anthropic",
 };
-
-function serverReason(error: unknown): string | null {
-  if (!(error instanceof ConvexError)) return null;
-  const data = error.data as { reason?: unknown };
-  return typeof data?.reason === "string" ? data.reason : null;
-}
 
 // A labelled native radio drawn as a square choice, with a visible focus ring.
 const choiceClass = cn(
@@ -150,7 +144,7 @@ function ProviderKeyCard({
   const valid = pattern.test(trimmed);
 
   const translateError = (cause: unknown) => {
-    switch (serverReason(cause)) {
+    switch (getServerErrorReason(cause)) {
       case "invalid_key":
         return t("profile.providerKeys.errors.rejected", { provider: label });
       case "no_model_access":

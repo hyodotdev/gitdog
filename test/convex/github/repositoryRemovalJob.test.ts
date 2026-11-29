@@ -349,7 +349,10 @@ describe("durable repository removal jobs", () => {
         ).length,
     );
 
-    await t.action(internal.github.action.recoverRepositoryRemovalJobs, {});
+    await t.mutation(
+      internal.github.internalMutation.recoverRepositoryRemovalJobs,
+      {},
+    );
     const scheduledAfter = await t.run(
       async (ctx) =>
         (await ctx.db.system.query("_scheduled_functions").collect()).filter(

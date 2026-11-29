@@ -1,6 +1,8 @@
 import { v } from "convex/values";
+import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { internalMutation, type MutationCtx } from "../_generated/server";
+import { currentEncryptionKeyId } from "./crypto";
 import { readExpectedEncryptionKeyId } from "./encryptionState";
 
 const PROVIDER_NAMES = { anthropic: "Anthropic", openai: "OpenAI" } as const;
@@ -272,7 +274,8 @@ export const markKeyWorking = internalMutation({
 /**
  * Operator-only rotation: make `keyId` (from the new BYOK_ENCRYPTION_KEY)
  * the expected encryption key. Keys saved under the old key become
- * unreadable and their owners must enter them again.
+ * unreadable, their ciphertext is erased, and their owners must enter them
+ * again.
  */
 export const setExpectedEncryptionKeyId = internalMutation({
   args: { keyId: v.string() },
@@ -286,7 +289,53 @@ export const setExpectedEncryptionKeyId = internalMutation({
         expectedKeyId: args.keyId,
         createdAt: Date.now(),
       });
-    return { expectedKeyId: args.keyId };
+    // Erasing cannot be undone, so a mistyped id never starts it: the id
+    // must be that of the key this deployment is configured with.
+    const erasingOtherKeys = (await currentEncryptionKeyId()) === args.keyId;
+    if (erasingOtherKeys)
+      await ctx.scheduler.runAfter(
+        0,
+        internal.providerApiKeys.internalMutation.eraseKeysSavedUnderOtherKeys,
+        { keyId: args.keyId, cursor: null },
+      );
+    return { expectedKeyId: args.keyId, erasingOtherKeys };
+  },
+});
+
+const ROTATION_ERASE_PAGE_SIZE = 100;
+
+/**
+ * Continue one page of erasing the key material saved under any server key
+ * other than `keyId`, so a leaked old key decrypts nothing. The rows stay:
+ * they read as unreadable and their owners are asked to enter the keys again.
+ */
+export const eraseKeysSavedUnderOtherKeys = internalMutation({
+  args: { keyId: v.string(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, args) => {
+    const state = await ctx.db.query("providerKeyEncryptionState").first();
+    // A later rotation, or a changed server key, replaces this run.
+    if (
+      state?.expectedKeyId !== args.keyId ||
+      (await currentEncryptionKeyId()) !== args.keyId
+    )
+      return { erased: 0, complete: true, stale: true };
+    const page = await ctx.db
+      .query("providerApiKeys")
+      .paginate({ numItems: ROTATION_ERASE_PAGE_SIZE, cursor: args.cursor });
+    const outdated = page.page.filter(
+      (row) =>
+        row.encryptionKeyId !== args.keyId &&
+        (row.ciphertext !== "" || row.iv !== ""),
+    );
+    for (const row of outdated)
+      await ctx.db.patch(row._id, { ciphertext: "", iv: "" });
+    if (!page.isDone)
+      await ctx.scheduler.runAfter(
+        0,
+        internal.providerApiKeys.internalMutation.eraseKeysSavedUnderOtherKeys,
+        { keyId: args.keyId, cursor: page.continueCursor },
+      );
+    return { erased: outdated.length, complete: page.isDone, stale: false };
   },
 });
 

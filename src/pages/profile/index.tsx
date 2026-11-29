@@ -17,7 +17,7 @@ import {
 } from "../../utils/pricingConfig";
 
 export function ProfilePage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const currentUser = useQuery(api.users.query.getCurrentUser);
   const subscription = useQuery(api.subscriptions.query.getCurrent);
   const repositories = useQuery(api.repositories.query.list);
@@ -114,7 +114,7 @@ export function ProfilePage() {
       : new Date(fallbackPeriod.periodEnd);
 
   const formatDate = (date: Date) => {
-    return date.toLocaleDateString("en-US", {
+    return date.toLocaleDateString(i18n.resolvedLanguage ?? i18n.language, {
       month: "short",
       day: "numeric",
       year: "numeric",
@@ -261,10 +261,12 @@ export function ProfilePage() {
                   "dark:text-white",
                 )}
               >
-                {subscription?.plan || "free"}
+                {t(`common.plans.${subscription?.plan ?? "free"}`)}
               </div>
               <p className={cn("text-sm text-gray-500 mt-1")}>
-                {subscription?.status || t("profile.subscription.active")}
+                {t(
+                  `profile.subscription.statuses.${subscription?.status ?? "active"}`,
+                )}
               </p>
             </div>
 

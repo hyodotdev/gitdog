@@ -2,14 +2,8 @@
   "common": {
     "loading": "読み込み中...",
     "error": "エラー",
-    "success": "成功",
     "cancel": "キャンセル",
-    "save": "保存",
-    "delete": "削除",
-    "edit": "編集",
     "close": "閉じる",
-    "search": "検索",
-    "filter": "フィルター",
     "back": "戻る",
     "goBack": "戻る",
     "viewAll": "すべて表示",
@@ -17,12 +11,19 @@
     "minutesAgo": "{{count}}分前",
     "hoursAgo": "{{count}}時間前",
     "daysAgo": "{{count}}日前",
-    "project": "プロジェクト",
-    "projects": "プロジェクト",
-    "requests": "リクエスト",
     "loadMore": "さらに{{count}}件を読み込む",
     "you": "あなた",
-    "sending": "送信中..."
+    "sending": "送信中...",
+    "pagination": {
+      "showing": "{{total}}件中 {{start}}-{{end}}件を表示",
+      "showingAtLeast": "{{total}}件以上中 {{start}}-{{end}}件を表示",
+      "previous": "前へ",
+      "next": "次へ"
+    },
+    "plans": {
+      "free": "Free",
+      "pro": "Pro"
+    }
   },
   "nav": {
     "workspace": "ワークスペース",
@@ -81,7 +82,7 @@
   },
   "home": {
     "title": "Gitdog - AI GitHubアシスタント",
-    "description": "GitHub IssueとディスカッションのためのAIアシスタント。コードベースに基づいたインテリジェントな回答を受け取れます。",
+    "description": "GitHubのPRをAIでレビューし、コードベースに基づいてIssueとディスカッションに回答します。",
     "indexing": {
       "connectingRepository": "リポジトリを接続中",
       "connectionFailed": "接続に失敗しました",
@@ -174,8 +175,6 @@
       "title": "ワークスペース",
       "description": "AI自動化されたリポジトリ管理",
       "plan": "プラン：",
-      "actionsPerMonth": "月{{count}}アクション",
-      "tokenLimit": "含まれるトークンとプリペイド残高の上限",
       "connectedRepositories": "接続されたリポジトリ",
       "connectRepository": "リポジトリを接続",
       "noRepositories": {
@@ -373,7 +372,11 @@
         "title": "リポジトリの接続を解除しますか？",
         "description": "<strong>{{owner}}/{{repo}}</strong>の接続を解除してもよろしいですか？このリポジトリのすべての自動化設定が削除されます。",
         "cancel": "キャンセル",
-        "confirm": "接続解除"
+        "confirm": "接続解除",
+        "warningTitle": "インデックス済みのデータはすべて完全に削除されます",
+        "warningIndex": "リポジトリのインデックスとファイルマッピング",
+        "warningLearnings_other": "過去のやり取りからGitdogが学習したガイドライン{{count}}件",
+        "irreversible": "この操作は元に戻せません。"
       },
       "disconnectSuccess": "リポジトリの接続が解除されました",
       "disconnectFailed": "リポジトリの接続解除に失敗しました",
@@ -382,9 +385,9 @@
         "enabled": "新しいPRを自動レビューし、以降は依頼時に再レビュー",
         "description": "変更コード、関連実装、リポジトリの指針を読み、根拠のある不具合だけを提案します。トークン上限を守るため、ドラフトPRとDependabotなどのボットが作成したPRは対象外です。",
         "approval": "投稿前に承認する",
-        "approvalDescription": "GitdogがGitHubにインラインレビューを投稿する前にチケットで確認します。問題のないレビューはすぐに投稿され、変更ファイルをすべて確認し、未解決のGitdogレビュースレッドがない場合はPRを承認します。その後に新しいコミットがプッシュされると(ブランチの更新を含む)承認は取り消され、レビューを再依頼すると再び承認されることがあります。",
-        "limitations": "すべて検証した変更で問題が見つからなかった場合にのみPRを承認し、マージのブロックやコードの実行は行いません。変更ファイル300件までを制限付きコンテキストで検証します。60件を超えるPRは分割して検証し、1件のコメントにまとめて投稿します。未確認の範囲はチケットに表示します。",
-        "commands": "最初のレビュー以降は、PRにコメントで依頼します: {{mention}} review (前回のレビュー以降の変更)、{{mention}} full review (PR全体)、{{mention}} resolve (Gitdogのスレッドを解決)、{{mention}} help。CLIでは gitdog reviews request、request --full、resolve で同じ操作ができます。コラボレーターはすべて、PRの作成者はfull review以外を使え、1時間に10回または1日に40回を超えると1日停止します。",
+        "approvalDescription": "GitdogがGitHubにインラインレビューを投稿する前にチケットで確認します。問題のないレビューはすぐに投稿されます。PRの作成者がリポジトリへの書き込み権限を持ち、変更ファイルをすべて確認し、未解決のGitdogレビュースレッドがない場合はPRを承認します。それ以外の作成者のPRには同じレビューがコメントとして投稿されます。その後に新しいコミットがプッシュされると(ブランチの更新を含む)承認は取り消され、レビューを再依頼すると再び承認されることがあります。",
+        "limitations": "PRの作成者がリポジトリへの書き込み権限を持ち、すべて検証した変更で問題が見つからなかった場合にのみPRを承認し、マージのブロック、コードの実行、テスト合格の主張は行いません。変更ファイル300件までを制限付きコンテキストで検証します。60件を超える、または差分が大きいPRは分割して検証し、1件のコメントにまとめて投稿します。未確認の範囲はチケットに表示します。",
+        "commands": "最初のレビュー以降は、PRにコメントで依頼します: {{mention}} review (前回のレビュー以降の変更)、{{mention}} full review (PR全体)、{{mention}} resolve (Gitdogのスレッドを解決)、{{mention}} help。CLIでは gitdog reviews request、request --full、resolve で同じ操作ができます。リポジトリのオーナー、メンバー、コラボレーターはすべて、PRの作成者はreviewとhelpのみ使え、1時間に10回または1日に40回を超えると1日停止します。",
         "permissions": "GitHub Appの権限を確認",
         "suggestions": "適用可能な修正案を含める",
         "suggestionsDescription": "元のコードと一致する小さな修正案を提示します。作成者または書き込み権限のあるレビュアーがGitHubで適用し、自動コミットは行いません。"
@@ -393,9 +396,9 @@
   },
   "tickets": {
     "title": "チケット - Gitdog",
-    "description": "GitHubのIssueとディスカッションチケットを表示・管理",
+    "description": "GitHubのPR、Issue、ディスカッションチケットを表示・管理",
     "heading": "チケット",
-    "subtitle": "GitHubのIssueとディスカッションに対するAIサポートを管理",
+    "subtitle": "GitHubのPR、Issue、ディスカッションに対するAIサポートを管理",
     "signInRequired": "チケットを表示するにはサインインしてください。",
     "searchPlaceholder": "タイトル、リポジトリ、または番号で検索...",
     "filterType": "タイプ：",
@@ -413,17 +416,12 @@
       "closed": "クローズ",
       "pending": "承認待ち"
     },
-    "repoFilter": {
-      "showingFor": "表示中のチケット：",
-      "clearFilter": "フィルタークリア"
-    },
     "pendingApprovals": "承認待ち",
     "pendingActionsCount": "{{count}}件の待機中アクション",
     "noTickets": {
       "title": "まだチケットがありません",
       "description": "接続されたリポジトリでIssueやディスカッションが作成されるとここに表示されます"
     },
-    "actionCount": "{{count}}件のアクション",
     "pendingActionCount": "{{count}}件待機中",
     "viewOnGitHub": "GitHubで表示",
     "actionTypes": {
@@ -448,17 +446,11 @@
       "originalContent": "元のコンテンツ",
       "actions": "アクション",
       "noActions": "このチケットに対するアクションはまだありません",
-      "chatHistory": "チャット履歴",
       "chatHistoryCount_other": "チャット履歴（{{count}}件のメッセージ）",
       "noActionDetails": "このアクションの詳細はありません",
       "proposedChanges": "提案された変更",
       "changesSummary": "変更概要",
-      "originalTitle": "元のタイトル",
-      "suggestedTitle": "提案されたタイトル",
-      "originalBody": "元の本文",
-      "suggestedBody": "提案された本文",
       "reasoning": "分析",
-      "maintainers": "メンテナー",
       "maintainerTagged": "コード変更リクエストにメンテナーがタグされます",
       "proposedComment": "提案されたコメント",
       "applyFormatting": "形式を適用",
@@ -477,7 +469,6 @@
       "rejectFailed": "アクションの拒否に失敗しました",
       "requestChangesFailed": "変更のリクエストに失敗しました",
       "executionCompleted": "正常に実行されました",
-      "generating": "AIが応答を生成中...",
       "analyzingIssue": "AIがイシューを分析し、コードベースを探索しています...",
       "processingStep": "AIは次の作業を実行中です:",
       "stepExploring": "リポジトリ構造の探索",
@@ -515,7 +506,8 @@
         "gitdog": "Gitdog トークン {{tokens}}",
         "requests_other": "AI リクエスト {{count}} 件"
       }
-    }
+    },
+    "closePendingApprovals": "承認待ちを閉じる"
   },
   "usage": {
     "title": "使用量 - Gitdog",
@@ -524,21 +516,22 @@
     "subtitle": "AIトークン使用量とプリペイド残高を追跡",
     "stats": {
       "totalTokens": "合計トークン",
-      "ofTokens": "{{count}}無料中",
       "estimatedCost": "自動超過課金",
-      "coveredByTokens": "含まれるトークンと購入済みトークンで充当",
       "prepaidOnly": "自動課金はありません。追加利用にはプリペイドトークンパックが必要です。",
       "includedAllowance": "{{included}}を含む",
       "allowanceWithPurchased": "{{included}}を含む + 体験・プリペイド残り{{remaining}}",
       "currentPlan": "現在のプラン",
-      "active": "アクティブ",
       "billingPeriod": "請求期間",
       "to": "〜 {{date}}"
     },
     "tokenUsageThisMonth": "現在の請求期間のトークン使用量",
     "tokensCount": "{{used}} / {{limit}} トークン",
+    "heldTokens": "{{tokens}}トークンはまだ精算されていないリクエストに確保されており、上限に含まれます。",
     "approachingFreeLimit": "{{limit}}トークンの上限に近づいています。中断を避けるには、プロフィールで自分のAPIキーを追加するか、トークンパックを購入するか、Proにアップグレードしてください。",
     "freeLimitReached": "利用可能なトークンを使い切りました。続けるには、プロフィールで自分のAPIキーを追加するか、トークンパックを購入するか、Proにアップグレードしてください。",
+    "approachingProLimit": "{{limit}}トークンの上限に近づいています。中断を避けるには、トークンパックを購入するか、プロフィールで自分のAPIキーを追加してください。",
+    "proLimitReached": "利用可能なトークンを使い切りました。続けるには、トークンパックを購入するか、プロフィールで自分のAPIキーを追加してください。",
+    "buyTokenPack": "トークンパックを購入",
     "usageByRepository": "リポジトリ別使用量",
     "noRepositories": {
       "description": "まだ接続されたリポジトリがありません",
@@ -549,16 +542,9 @@
     "noFeaturesEnabled": "有効な機能なし",
     "featureLabels": {
       "issueAssistant": "Issueアシスタント",
-      "autoFormat": "自動フォーマット",
-      "autoAnswer": "自動回答",
-      "tagMaintainers": "メンテナーをタグ",
-      "discussionAssistant": "ディスカッションアシスタント",
-      "autoFormatDiscussion": "自動フォーマット",
-      "autoAnswerDiscussion": "自動回答"
+      "discussionAssistant": "ディスカッションアシスタント"
     },
     "upgrade": {
-      "title": "Proにアップグレード",
-      "description": "月額$9.99のProサブスクリプションで2.4Mトークン含むと優先処理を獲得",
       "button": "プランを見る",
       "inlineTitle": "体験トークンでは足りませんか？",
       "inlineDescription": "Proには毎月2.4Mトークンが含まれます。追加利用にはプリペイドトークンパックが必要です。"
@@ -599,17 +585,13 @@
     "subscription": {
       "title": "サブスクリプション",
       "currentPlan": "現在のプラン",
-      "active": "アクティブ",
-      "thisMonth": "今月",
       "currentBillingPeriod": "現在の請求期間",
-      "actions": "{{count}}アクション",
-      "of": "/ {{count}}",
       "billingPeriod": "請求期間",
       "to": "〜 {{date}}",
-      "upgrade": {
-        "title": "プランをアップグレード",
-        "description": "Proでは毎月2.4Mトークンとチームコラボレーションを利用できます。追加利用にはプリペイドトークンパックが必要です。",
-        "button": "プランを見る"
+      "statuses": {
+        "active": "有効",
+        "canceled": "キャンセル済み",
+        "expired": "期限切れ"
       }
     },
     "repositories": {
@@ -624,8 +606,6 @@
       "replace": "キーを置き換え",
       "remove": "削除",
       "checkAgain": "再確認",
-      "savedKey": "末尾 {{last4}} のキー",
-      "lastChecked": "最終確認 {{date}}",
       "status": {
         "active": "有効",
         "invalid": "拒否",
@@ -687,16 +667,11 @@
   },
   "footer": {
     "copyright": "© {{year}} Gitdog. AI GitHubアシスタント。",
-    "product": "製品",
     "pricing": "料金",
-    "company": "会社",
     "about": "概要",
     "contact": "お問い合わせ",
-    "legal": "法的情報",
     "termsOfService": "利用規約",
-    "privacyPolicy": "プライバシーポリシー",
-    "support": "サポート",
-    "slack": "Slackに参加"
+    "privacyPolicy": "プライバシーポリシー"
   },
   "contact": {
     "title": "お問い合わせ - Gitdog",
@@ -737,57 +712,8 @@
       "action": "プロフィールで修正"
     }
   },
-  "billing": {
-    "title": "請求 - Gitdog",
-    "description": "サブスクリプションと請求の管理",
-    "heading": "プラン＆請求",
-    "subtitle": "1回限りの体験トークンでGitdogを試し、その後は自分のAPIキー、トークンパックの購入、またはProへのアップグレードをご利用ください。",
-    "month": "月",
-    "currentPlan": "現在のプラン",
-    "recommended": "おすすめ",
-    "downgrade": "ダウングレード",
-    "upgradeToPro": "Proにアップグレード",
-    "freeDescription": "1回限りの100k体験トークン、その後は自分のAPIキー",
-    "proDescription": "毎月2.4Mトークン込み、必要に応じてプリペイドトークンパックを購入可能",
-    "currentUsage": "現在の使用量",
-    "usage": {
-      "plan": "プラン",
-      "tokensThisMonth": "現在の請求期間のトークン",
-      "actionsThisMonth": "現在の請求期間のアクション",
-      "estimatedCost": "自動超過課金"
-    },
-    "tokenPricing": "トークン価格",
-    "model": "AIモデル",
-    "inputTokens": "入力トークン",
-    "outputTokens": "出力トークン",
-    "freeTokens": "体験トークン",
-    "platformFee": "プリペイドトークンパック",
-    "proDiscount": "自動超過課金はありません。必要なときにプリペイドトークンパックを購入してください",
-    "needHelp": "請求についてご質問がありますか？",
-    "contactUs": "お問い合わせ"
-  },
   "upgrade": {
-    "title": "プランをアップグレード",
-    "message": "Proで毎月2.4Mトークンと優先処理を利用",
-    "limitReached": {
-      "title": "体験トークンを使い切りました",
-      "message": "利用可能なトークンを使い切りました。続けるには、プロフィールで自分のAPIキーを追加するか、トークンパックを購入するか、Proにアップグレードしてください。"
-    },
-    "approachingLimit": {
-      "title": "制限に近づいています",
-      "message": "トークン上限に近づいています。中断を避けるには、トークンパックを購入するかアップグレードしてください。"
-    },
-    "featureLocked": {
-      "title": "Pro専用機能",
-      "message": "この機能はProプランでのみ利用可能です。高度な自動化を利用するにはアップグレードしてください。"
-    },
-    "recommended": "おすすめ",
-    "prepaidTokenPack": "プリペイドトークンパック",
-    "prepaidTokenPackDescription": "一度購入すると有効期限はありません。利用可能なトークン残高を使い切ると自動化は停止します。",
-    "maybeLater": "後で",
-    "viewPlans": "プランを見る",
-    "currentlyOnFree": "現在Freeプランをご利用中（1回限りの体験トークン、または自分のAPIキー）",
-    "highPerformanceNote": "最高品質の結果を提供するために高性能AIモデルを使用しています。"
+    "viewPlans": "プランを見る"
   },
   "pricing": {
     "title": "料金 - Gitdog",
@@ -800,6 +726,11 @@
     "downgrade": "ダウングレード",
     "upgradeToPro": "Proにアップグレード",
     "getStarted": "始める",
+    "checkoutRefused": {
+      "alreadyPro": "すでに有効なProサブスクリプションがあります。キャンセルしたサブスクリプションも期間終了まで有効です。",
+      "pastDue": "Proサブスクリプションの支払いに失敗しています。再度購読せず、Lemon Squeezyで支払い方法を更新してください。",
+      "settlementPending": "終了したProサブスクリプションの利用量をまだ精算しています。しばらくしてから再度購読してください。"
+    },
     "processing": "処理中...",
     "freeDescription": "1回限りの100k体験トークン、その後は自分のAPIキー",
     "proDescription": "毎月2.4Mトークン込み、追加利用にはプリペイドトークンパックが必要",
@@ -815,10 +746,7 @@
     "features": {
       "freeTokens": "サインイン時に100k体験トークンを1回付与",
       "includedTokens": "毎月2.4Mトークン込み",
-      "basicSupport": "コミュニティサポート",
-      "prioritySupport": "優先サポート",
       "issueAssistant": "Issueアシスタント",
-      "discussionAssistant": "Discussionアシスタント",
       "noAutomaticOverage": "自動超過課金なし",
       "allFeatures": "すべての機能を含む",
       "prepaidTokens": "追加利用向けプリペイドトークンパック",
@@ -833,14 +761,9 @@
       "bestValue": "最もお得",
       "purchase": "購入"
     },
-    "tokenPricing": "トークン価格",
-    "tokenPricingDescription": "Freeは1回限りの100k体験トークンから始まり、Proには毎月2.4Mトークンが含まれます。どちらも利用可能な上限で停止し、プリペイドトークンパックで追加できます。GitdogはClaude Opus 5.5で動作し、OpusのトークンはフォールバックのGPT-6.2 Solの2倍のコストがかかるため、1トークンをGitdogトークン2つとして数えます。自分のAPIキーで実行される処理はGitdogのトークンを使いません。",
-    "freeTokensLabel": "体験トークン（1回限り）",
-    "platformFeeLabel": "プリペイドトークンパック",
-    "billingLabel": "課金",
-    "prepaidTokensLabel": "プリペイドトークンパック",
     "needHelp": "ご質問がありますか？",
-    "contactUs": "お問い合わせ"
+    "contactUs": "お問い合わせ",
+    "checkoutFailed": "チェックアウトを開始できませんでした。もう一度お試しください。"
   },
   "invitations": {
     "title": "招待",
@@ -861,7 +784,6 @@
     "proRequired": "Pro登録が必要です",
     "proRequiredDescription": "メンバーの招待はProプランの機能です。チームコラボレーションを有効にするにはアップグレードしてください。",
     "viewPricing": "料金プランを見る",
-    "roleUpdated": "役割を更新しました",
     "memberRemoved": "メンバーを削除しました",
     "leftRepository": "リポジトリから退出しました",
     "invitationCancelled": "招待をキャンセルしました",
@@ -878,7 +800,6 @@
       "viewer": "閲覧者"
     },
     "roleDescriptions": {
-      "editor": "閲覧のみ",
       "viewer": "閲覧のみ"
     },
     "inviteModal": {
@@ -892,11 +813,17 @@
       "alreadyMember": "このユーザーは既にこのリポジトリのメンバーです。",
       "alreadyInvited": "このユーザーには既に保留中の招待があります。",
       "repositoryUnavailable": "GitHubリポジトリへのアクセスが復元されるまでメンバーを招待できません。",
-      "inviteFailed": "招待の送信に失敗しました。再度お試しください。"
+      "inviteFailed": "招待の送信に失敗しました。再度お試しください。",
+      "invalidUsername": "有効なGitHubユーザー名を入力してください（例: octocat）。"
     },
     "ownerOnly": "オーナーのみがチームを管理できます",
     "remove": "削除",
-    "leave": "退出"
+    "leave": "退出",
+    "removeMemberLabel": "@{{username}}を削除",
+    "confirmRemoveTitle": "メンバーを削除しますか？",
+    "confirmRemoveMessage": "@{{username}}さんはすぐにこのリポジトリにアクセスできなくなります。",
+    "confirmLeaveTitle": "リポジトリから退出しますか？",
+    "confirmLeaveMessage": "オーナーに再度招待されるまで、このリポジトリにアクセスできなくなります。"
   },
   "notifications": {
     "title": "通知",
@@ -950,7 +877,8 @@
     "generic": {
       "permissionDenied": "権限がありません。GitHub Appの権限を確認してください。",
       "notFound": "要求されたリソースが見つかりません。",
-      "networkError": "ネットワークエラーが発生しました。もう一度お試しください。"
+      "networkError": "ネットワークエラーが発生しました。もう一度お試しください。",
+      "unexpected": "問題が発生しました。もう一度お試しください。"
     },
     "providerKey": {
       "invalid": "{{provider}}がAPIキーを拒否しました。プロフィールでキーを置き換えるか削除してください。",
@@ -962,6 +890,38 @@
       "yourProvider": "AIプロバイダー",
       "openSettings": "設定を開く",
       "serviceUnavailable": "現在、保存済みのAPIキーを使用できません。しばらくしてからお試しください。"
+    },
+    "codes": {
+      "UNAUTHORIZED": "続行するにはサインインしてください。",
+      "FORBIDDEN": "この操作を行う権限がありません。",
+      "NOT_FOUND": "この項目はもう存在しません。ページを再読み込みしてもう一度お試しください。",
+      "BAD_REQUEST": "無効なリクエストです。ページを再読み込みしてもう一度お試しください。",
+      "RATE_LIMITED": "リクエストが多すぎます。しばらくしてからもう一度お試しください。",
+      "UNSUPPORTED_OPERATION": "この操作はサポートされていません。",
+      "LEGAL_POLICY_VERSION_MISMATCH": "利用規約またはプライバシーポリシーが変更されました。ページを再読み込みして最新版を確認してください。",
+      "REPOSITORY_ALREADY_CONNECTED": "このリポジトリはすでに接続されています。",
+      "REPOSITORY_CLEANUP_PENDING": "このリポジトリの接続解除がまだ進行中です。少し待ってからもう一度お試しください。",
+      "REPOSITORY_ACCESS_REMOVED": "GitHub Appはこのリポジトリにアクセスできなくなりました。先に再接続してください。",
+      "REPOSITORY_UNAVAILABLE": "このリポジトリは利用できなくなりました。",
+      "REPOSITORY_VERIFICATION_FAILED": "GitHub Appのインストールを通じてリポジトリへのアクセスを確認できませんでした。インストールを確認してもう一度お試しください。",
+      "INSTALLATION_NOT_READY": "GitHub Appのインストールの準備ができていません。インストールを確認してもう一度お試しください。",
+      "RESPONSE_STYLE_TOO_LONG": "応答スタイルが長すぎます。短くしてもう一度お試しください。",
+      "PRO_REQUIRED": "メンバーを招待するにはProサブスクリプションが必要です。",
+      "OWNER_PRO_REQUIRED": "リポジトリのオーナーに有効なProサブスクリプションが必要です。",
+      "GITHUB_USER_UNVERIFIED": "そのGitHubユーザーを確認できませんでした。ユーザー名を確認してもう一度お試しください。",
+      "USER_NOT_FOUND": "ユーザーが見つかりません。先にGitdogにサインインする必要があります。",
+      "ALREADY_MEMBER": "このユーザーはすでにこのリポジトリのメンバーです。",
+      "INVITATION_ALREADY_PENDING": "このユーザーへの招待はすでに保留中です。",
+      "INVITATION_NOT_PENDING": "この招待はもう保留中ではありません。",
+      "INVITATION_EXPIRED": "この招待は期限切れです。オーナーにもう一度招待してもらってください。",
+      "OWNER_CANNOT_LEAVE": "リポジトリのオーナーはリポジトリから退出できません。",
+      "ACTION_NOT_PENDING": "このアクションはもう承認待ちではありません。",
+      "ACTION_STALE": "提案の生成後にチケットが変更されました。承認する前に再生成してください。",
+      "REVIEW_CHANGES_UNSUPPORTED": "このレビューを却下し、新しいコミットをプッシュして新しいレビューをリクエストしてください。",
+      "REVIEW_NOT_FAILED": "再確認できるのは失敗したレビューだけです。",
+      "BOT_PULL_REQUEST": "Gitdogはボットが作成したPRをレビューしません。",
+      "DRAFT_PULL_REQUEST": "ドラフトのPRは再確認できません。先にPRをレビュー可能な状態にしてください。",
+      "USAGE_UNVERIFIED": "Gitdogはこのアカウントの使用量データを確認できませんでした。サポートにお問い合わせください。"
     }
   },
   "admin": {
@@ -973,7 +933,6 @@
       "tokensSoldThisMonth": "今月販売トークン",
       "totalTokensSold": "累計販売トークン",
       "totalTransactions": "取引",
-      "total": "合計:",
       "months": {
         "jan": "1月",
         "feb": "2月",
@@ -1014,10 +973,8 @@
       },
       "actions": {
         "addTokens": "トークン追加",
-        "refundTokens": "トークン返金",
         "cancelSubscription": "サブスクリプション解約",
         "reactivateSubscription": "サブスクリプション再有効化",
-        "refund": "返金",
         "add": "トークン追加",
         "cancel": "キャンセル",
         "reactivate": "再有効化"

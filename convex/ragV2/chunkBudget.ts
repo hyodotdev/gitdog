@@ -25,26 +25,10 @@ export const MAX_RAG_METADATA_ITEM_BYTES = 2 * 1024;
 
 export const MAX_RAG_PROVIDER_BATCH_ITEMS = 32;
 export const MAX_RAG_PUBLICATION_BYTES = 8 * 1024 * 1024;
-export const RAG_EMBEDDING_PROVIDER_MAX_ATTEMPTS = 6;
-export const RAG_EMBEDDING_RESERVATION_MAX_WAITS = 120;
-export const RAG_EMBEDDING_RESERVATION_WAIT_MS = 30_000;
 
-// 1536 float64 values occupy 12 KiB before array/document overhead. Keeping
-// cache batches under 768 KiB leaves at least 256 KiB below Convex's 1 MiB
-// document limit even after conservative per-vector and document overhead.
-export const RAG_EMBEDDING_DIMENSIONS = 1536;
-export const RAG_EMBEDDING_VECTOR_STORAGE_BYTES =
-  RAG_EMBEDDING_DIMENSIONS * Float64Array.BYTES_PER_ELEMENT + 512;
-export const MAX_RAG_EMBEDDING_CACHE_BYTES = 768 * 1024;
-// A trim transaction reads at most one document beyond this cap. At the
-// per-document ceiling that remains below Convex's 16 MiB transaction limit,
-// while bounding each repository's durable vector cache to roughly 12 MiB.
-export const MAX_RAG_EMBEDDING_CACHE_BATCHES_PER_REPOSITORY = 16;
-const RAG_EMBEDDING_CACHE_DOCUMENT_OVERHEAD_BYTES = 4 * 1024;
-
-// Provider vectors can have long decimal JSON representations while crossing
-// an action/mutation boundary. This estimate is intentionally larger than the
-// eventual float64 storage footprint.
+// Chunks stored before embeddings were retired can still carry a vector,
+// which the old-chunk cleanup reads. This estimate is intentionally larger
+// than the float64 storage footprint.
 const RAG_EMBEDDING_VECTOR_TRANSPORT_BYTES = 48 * 1024;
 const RAG_PUBLICATION_ITEM_OVERHEAD_BYTES = 1024;
 
@@ -67,13 +51,6 @@ export const RAG_OLD_CHUNK_CLEANUP_BATCH_SIZE = Math.max(
 );
 
 const textEncoder = new TextEncoder();
-
-export function buildRagEmbeddingProviderAttemptKey(
-  batchReservationKey: string,
-  indexVersion: number,
-): string {
-  return `${batchReservationKey}:generation:${indexVersion}`;
-}
 
 export function getUtf8ByteLength(value: string): number {
   return textEncoder.encode(value).byteLength;
@@ -164,30 +141,12 @@ export type RagChunkBudgetInput = {
   code: string;
   retrievalText?: string;
   searchableText: string;
-  embedding?: ReadonlyArray<number>;
 };
-
-export function estimateRagEmbeddingCacheBytes(vectorCount: number): number {
-  if (!Number.isInteger(vectorCount) || vectorCount < 0) {
-    throw new Error("RAG embedding cache vector count must be non-negative");
-  }
-  return (
-    RAG_EMBEDDING_CACHE_DOCUMENT_OVERHEAD_BYTES +
-    vectorCount * RAG_EMBEDDING_VECTOR_STORAGE_BYTES
-  );
-}
 
 export function estimateRagChunkPublicationBytes(
   chunk: RagChunkBudgetInput,
-  includeMissingEmbedding: boolean,
 ): number {
-  return (
-    getJsonUtf8ByteLength(chunk) +
-    RAG_PUBLICATION_ITEM_OVERHEAD_BYTES +
-    (includeMissingEmbedding && !chunk.embedding
-      ? RAG_EMBEDDING_VECTOR_TRANSPORT_BYTES
-      : 0)
-  );
+  return getJsonUtf8ByteLength(chunk) + RAG_PUBLICATION_ITEM_OVERHEAD_BYTES;
 }
 
 export function assertRagChunkStorageBounds(chunk: RagChunkBudgetInput): void {
@@ -204,7 +163,7 @@ export function assertRagChunkStorageBounds(chunk: RagChunkBudgetInput): void {
     throw new Error("RAG searchable text exceeds the storage byte budget");
   }
   if (
-    estimateRagChunkPublicationBytes(chunk, false) >
+    estimateRagChunkPublicationBytes(chunk) >
     MAX_RAG_STORED_CHUNK_ESTIMATED_BYTES
   ) {
     throw new Error("RAG chunk metadata exceeds the storage byte budget");
@@ -213,11 +172,9 @@ export function assertRagChunkStorageBounds(chunk: RagChunkBudgetInput): void {
 
 export function assertRagChunkBatchWithinBudget(
   chunks: ReadonlyArray<RagChunkBudgetInput>,
-  includeMissingEmbeddings: boolean,
 ): void {
   const byteLength = chunks.reduce(
-    (total, chunk) =>
-      total + estimateRagChunkPublicationBytes(chunk, includeMissingEmbeddings),
+    (total, chunk) => total + estimateRagChunkPublicationBytes(chunk),
     0,
   );
   if (byteLength > MAX_RAG_PUBLICATION_BYTES) {
@@ -228,10 +185,6 @@ export function assertRagChunkBatchWithinBudget(
 export function buildRagChunkPublicationBatches<T>(
   items: ReadonlyArray<T>,
   getChunk: (item: T) => RagChunkBudgetInput,
-  options: {
-    includeMissingEmbeddings: boolean;
-    cacheEmbeddings: boolean;
-  },
 ): Array<Array<T>> {
   const batches: Array<Array<T>> = [];
   let batch: Array<T> = [];
@@ -248,10 +201,7 @@ export function buildRagChunkPublicationBatches<T>(
   for (const item of items) {
     const chunk = getChunk(item);
     assertRagChunkStorageBounds(chunk);
-    const itemBytes = estimateRagChunkPublicationBytes(
-      chunk,
-      options.includeMissingEmbeddings,
-    );
+    const itemBytes = estimateRagChunkPublicationBytes(chunk);
     if (itemBytes > MAX_RAG_PUBLICATION_BYTES) {
       throw new Error("One RAG chunk exceeds the publication byte budget");
     }
@@ -259,21 +209,9 @@ export function buildRagChunkPublicationBatches<T>(
     const exceedsItemLimit = batch.length >= MAX_RAG_PROVIDER_BATCH_ITEMS;
     const exceedsPublicationBudget =
       batch.length > 0 && batchBytes + itemBytes > MAX_RAG_PUBLICATION_BYTES;
-    const exceedsCacheBudget =
-      options.cacheEmbeddings &&
-      batch.length > 0 &&
-      estimateRagEmbeddingCacheBytes(batch.length + 1) >
-        MAX_RAG_EMBEDDING_CACHE_BYTES;
 
-    if (exceedsItemLimit || exceedsPublicationBudget || exceedsCacheBudget) {
+    if (exceedsItemLimit || exceedsPublicationBudget) {
       flush();
-    }
-
-    if (
-      options.cacheEmbeddings &&
-      estimateRagEmbeddingCacheBytes(1) > MAX_RAG_EMBEDDING_CACHE_BYTES
-    ) {
-      throw new Error("One RAG embedding exceeds the cache byte budget");
     }
 
     batch.push(item);

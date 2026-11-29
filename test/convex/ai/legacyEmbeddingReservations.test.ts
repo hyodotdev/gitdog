@@ -1,9 +1,10 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { internal } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { hasOpenUsageReservation } from "../../../convex/_ai/chatBilling";
 import schema from "../../../convex/schema";
+import { checkBillingBoundaryProviderHolds } from "../../../convex/subscriptions/billingBoundaries";
 
 const modules = import.meta.glob("../../../convex/**/*.ts");
 
@@ -78,7 +79,7 @@ async function insertReservation(
   },
   key: string,
   fields: {
-    status: "pending" | "ambiguous";
+    status: "pending";
     providerStartedAt?: number;
     expiresAt: number;
     settlementTokens?: number;
@@ -120,132 +121,34 @@ async function insertReservation(
   });
 }
 
-async function reservation(t: ReturnType<typeof convexTest>, key: string) {
-  return await t.run(async (ctx) =>
-    ctx.db
-      .query("embeddingUsageReservations")
-      .withIndex("by_reservation_key", (q) => q.eq("reservationKey", key))
-      .unique(),
-  );
-}
-
-describe("retired embedding reservations", () => {
-  it("releases calls that can no longer finish instead of leaving them ambiguous", async () => {
-    const t = convexTest(schema, modules);
-    const owner = await insertOwner(t);
-    const now = Date.now();
-    await insertReservation(t, owner, "started-expired", {
-      status: "pending",
-      providerStartedAt: now - 120_000,
-      expiresAt: now - 1,
-    });
-    await insertReservation(t, owner, "old-ambiguous", {
-      status: "ambiguous",
-      providerStartedAt: now - 120_000,
-      expiresAt: now + 60_000,
-    });
-    await insertReservation(t, owner, "staged", {
-      status: "pending",
-      providerStartedAt: now - 120_000,
-      expiresAt: now - 1,
-      settlementTokens: 17,
-    });
-
-    await t.mutation(
-      internal._ai.embeddingBilling.cleanupEmbeddingUsageReservations,
-      {},
-    );
-    for (const key of ["started-expired", "old-ambiguous"])
-      expect(await reservation(t, key)).toMatchObject({
-        status: "released",
-        releaseReason: "embeddings_retired",
-      });
-    expect(await reservation(t, "staged")).toMatchObject({
-      status: "pending",
-      settlementState: "staged",
-    });
-  });
-
-  it("still settles a staged, known-billed outcome into usage", async () => {
+describe("retired embedding reservations and plan operations", () => {
+  it("no longer holds refunds or period settlement for a staged row", async () => {
     const t = convexTest(schema, modules);
     const owner = await insertOwner(t);
     const now = Date.now();
     await insertReservation(t, owner, "staged", {
       status: "pending",
-      providerStartedAt: now - 120_000,
+      providerStartedAt: now - 30_000,
       expiresAt: now + 60_000,
       settlementTokens: 17,
     });
-    await t.mutation(
-      internal._ai.embeddingBilling.recoverStagedEmbeddingOutcomes,
-      {},
-    );
-    await t.finishAllScheduledFunctions(() => undefined);
-    const state = await t.run(async (ctx) => ({
-      reservation: await ctx.db
-        .query("embeddingUsageReservations")
-        .withIndex("by_reservation_key", (q) =>
-          q.eq("reservationKey", "staged"),
-        )
-        .unique(),
-      usage: await ctx.db.query("tokenUsage").collect(),
-    }));
-    expect(state.reservation).toMatchObject({ status: "finalized" });
-    expect(state.usage).toEqual([
-      expect.objectContaining({
-        usageType: "embedding",
-        embeddingTokens: 17,
-        provider: "openai",
-      }),
-    ]);
-  });
-});
 
-describe("retired embedding cleanup scheduling", () => {
-  it("does not reschedule itself for a full page of staged rows", async () => {
-    const t = convexTest(schema, modules);
-    const owner = await insertOwner(t);
-    const now = Date.now();
-    for (let index = 0; index < 100; index++)
-      await insertReservation(t, owner, `staged-${index}`, {
-        status: "ambiguous",
-        providerStartedAt: now - 120_000,
-        expiresAt: now + 60_000,
-        settlementTokens: 1,
-      });
     await expect(
-      t.mutation(
-        internal._ai.embeddingBilling.cleanupEmbeddingUsageReservations,
-        {},
+      t.run((ctx) => hasOpenUsageReservation(ctx, owner.userId)),
+    ).resolves.toBe(false);
+    await expect(
+      t.run(async (ctx) =>
+        checkBillingBoundaryProviderHolds(
+          ctx,
+          (await ctx.db.get(owner.subscriptionId))!,
+          {
+            subscriptionId: owner.subscriptionId,
+            periodStart: now - 60_000,
+            periodEnd: now + 60_000,
+          } as never,
+          now,
+        ),
       ),
-    ).resolves.toMatchObject({ continuationScheduled: false });
-  });
-});
-
-describe("retired embedding cleanup paging", () => {
-  it("releases ambiguous rows that sort after a full page of staged rows", async () => {
-    const t = convexTest(schema, modules);
-    const owner = await insertOwner(t);
-    const now = Date.now();
-    for (let index = 0; index < 100; index++)
-      await insertReservation(t, owner, `staged-${index}`, {
-        status: "ambiguous",
-        providerStartedAt: now - 120_000,
-        expiresAt: now - 60_000,
-        settlementTokens: 1,
-      });
-    await insertReservation(t, owner, "later", {
-      status: "ambiguous",
-      providerStartedAt: now - 120_000,
-      expiresAt: now + 60_000,
-    });
-    await t.mutation(
-      internal._ai.embeddingBilling.cleanupEmbeddingUsageReservations,
-      {},
-    );
-    expect(await reservation(t, "later")).toMatchObject({
-      status: "released",
-      releaseReason: "embeddings_retired",
-    });
+    ).resolves.toBe("clear");
   });
 });

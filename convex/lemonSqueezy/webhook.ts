@@ -56,6 +56,7 @@ export type ParsedSubscriptionState = {
   providerCreatedAt: number;
   providerUpdatedAt: number;
   periodEnd: number;
+  providerPastDue: boolean;
 };
 
 export type ParsedPaidSubscriptionInvoice = {
@@ -325,12 +326,15 @@ function mapSubscriptionStatus(
   if (typeof providerStatus !== "string") {
     throw new Error("Invalid subscription status");
   }
+  // Gitdog sells Pro without a trial, so an unpaid trial carries no
+  // entitlement until Lemon Squeezy reports the subscription active.
   const mappedStatus: SubscriptionStatus =
-    providerStatus === "active" || providerStatus === "on_trial"
+    providerStatus === "active"
       ? "active"
       : providerStatus === "expired"
         ? "expired"
         : providerStatus === "cancelled" ||
+            providerStatus === "on_trial" ||
             providerStatus === "paused" ||
             providerStatus === "past_due" ||
             providerStatus === "unpaid"
@@ -341,7 +345,8 @@ function mapSubscriptionStatus(
 
   const eventMatches =
     eventName === "subscription_updated" ||
-    (eventName === "subscription_created" && mappedStatus === "active") ||
+    (eventName === "subscription_created" &&
+      (mappedStatus === "active" || providerStatus === "on_trial")) ||
     (eventName === "subscription_cancelled" &&
       providerStatus === "cancelled") ||
     (eventName === "subscription_resumed" && mappedStatus === "active") ||
@@ -417,6 +422,7 @@ export function parseSubscriptionState(
     providerCreatedAt,
     providerUpdatedAt,
     periodEnd,
+    providerPastDue: providerStatus === "past_due",
   };
 }
 
@@ -604,7 +610,6 @@ export function parseSubscriptionInvoiceRefund(
   return refund;
 }
 
-export const SETTLEMENT_FINGERPRINT_VERSION = 1 as const;
 export const SETTLEMENT_FINGERPRINT_KEY_ATTESTATION_DOMAIN =
   "settlement-fingerprint-key-attestation-v1";
 
@@ -635,7 +640,8 @@ export async function createSettlementIdentityFingerprint(
 
 /** Hash the provider identifier before retaining an idempotency tombstone. */
 export async function createSettlementKeyFingerprint(
-  settlementType: "order" | "invoice" | "order_refund" | "invoice_refund",
+  settlementType:
+    "order" | "invoice" | "order_refund" | "invoice_refund" | "webhook_event",
   providerId: string,
 ): Promise<string> {
   return await hmacSha256Hex(
@@ -718,13 +724,84 @@ export function resolveConfiguredOrderProductType(
   return productType;
 }
 
+async function paymentUserExists(
+  ctx: GenericActionCtx<DataModel>,
+  userId: string,
+): Promise<boolean> {
+  return await ctx.runQuery(
+    internal.subscriptions.internalQuery.paymentUserExists,
+    { userId },
+  );
+}
+
+/** Acknowledge a signed event that cannot be applied, leaving a durable trace. */
+async function recordUnappliedEvent(
+  ctx: GenericActionCtx<DataModel>,
+  envelope: WebhookEnvelope,
+  reason: string,
+  details: {
+    lemonSqueezySubscriptionId?: string;
+    amountCents?: number;
+    currency?: string;
+  } = {},
+): Promise<void> {
+  const eventKey = `${envelope.eventName}:${envelope.dataId}`;
+  await ctx.runMutation(
+    internal.subscriptions.internalMutation.recordWebhookEventManualReview,
+    {
+      eventName: envelope.eventName,
+      providerResourceId: envelope.dataId,
+      ...(envelope.userId ? { userId: envelope.userId } : {}),
+      ...details,
+      reason,
+      fingerprintKeyAttestation:
+        await createSettlementFingerprintKeyAttestation(),
+      settlementKeyFingerprint: await createSettlementKeyFingerprint(
+        "webhook_event",
+        eventKey,
+      ),
+      identityFingerprint: await createSettlementIdentityFingerprint([
+        "webhook_event",
+        eventKey,
+        envelope.userId ?? "",
+      ]),
+    },
+  );
+}
+
 async function handleSubscriptionStateEvent(
   ctx: GenericActionCtx<DataModel>,
   envelope: WebhookEnvelope,
 ): Promise<void> {
   const state = parseSubscriptionState(envelope);
   if (state.eventName === "subscription_created" && !state.userId) {
-    throw new Error("Subscription creation is missing its bound user");
+    return await recordUnappliedEvent(
+      ctx,
+      envelope,
+      "Subscription creation is missing its bound user",
+      { lemonSqueezySubscriptionId: state.subscriptionId },
+    );
+  }
+  if (state.userId && !(await paymentUserExists(ctx, state.userId))) {
+    return await recordUnappliedEvent(
+      ctx,
+      envelope,
+      "Subscription is bound to a user that does not exist",
+      { lemonSqueezySubscriptionId: state.subscriptionId },
+    );
+  }
+  // Gitdog sells Pro without a trial, so a trial gets no Pro row. An update
+  // that later reports the subscription active creates it.
+  if (
+    state.eventName === "subscription_created" &&
+    envelope.attributes.status === "on_trial"
+  ) {
+    return await recordUnappliedEvent(
+      ctx,
+      envelope,
+      "Pro subscriptions are sold without a trial",
+      { lemonSqueezySubscriptionId: state.subscriptionId },
+    );
   }
   const result = await ctx.runMutation(
     internal.subscriptions.internalMutation.syncLemonSqueezySubscription,
@@ -738,8 +815,26 @@ async function handleSubscriptionStateEvent(
       providerCreatedAt: state.providerCreatedAt,
       providerUpdatedAt: state.providerUpdatedAt,
       periodEnd: state.periodEnd,
+      ...(state.providerPastDue ? { providerPastDue: true } : {}),
     },
   );
+  if (
+    state.eventName === "subscription_created" &&
+    (result.outcome === "rejected" || result.outcome === "manual_review")
+  ) {
+    // The customer has been charged for a subscription Gitdog cannot apply.
+    await recordUnappliedEvent(
+      ctx,
+      envelope,
+      result.reason ??
+        "An earlier Pro subscription requires manual billing review",
+      { lemonSqueezySubscriptionId: state.subscriptionId },
+    );
+    return;
+  }
+  if (result.outcome === "rejected") {
+    throw new Error(result.reason ?? "Subscription state was rejected");
+  }
   if (result.outcome === "manual_review") {
     throw new Error("Subscription state requires manual billing review");
   }
@@ -836,6 +931,13 @@ async function handleOrderCreated(
   ctx: GenericActionCtx<DataModel>,
   envelope: WebhookEnvelope,
 ): Promise<void> {
+  if (envelope.attributes.status === "paid" && !envelope.userId) {
+    return await recordUnappliedEvent(
+      ctx,
+      envelope,
+      "Paid order is missing its bound user",
+    );
+  }
   let order: ParsedTokenPackOrder;
   try {
     order = parseTokenPackOrder(envelope);
@@ -854,6 +956,14 @@ async function handleOrderCreated(
       productType,
     });
     return;
+  }
+  if (!(await paymentUserExists(ctx, order.userId))) {
+    return await recordUnappliedEvent(
+      ctx,
+      envelope,
+      "Paid order is bound to a user that does not exist",
+      { amountCents: order.amountCents, currency: order.currency },
+    );
   }
   const identityFingerprint = await createSettlementIdentityFingerprint([
     "order",

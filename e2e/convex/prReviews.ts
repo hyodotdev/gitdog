@@ -238,16 +238,11 @@ export const cleanupReview = internalMutation({
       await ctx.db.delete(ticket._id);
     }
     let usageCount = 0;
-    for (const table of [
-      "chatUsageReservations",
-      "embeddingUsageReservations",
-    ] as const) {
-      for (const r of await ctx.db
-        .query(table)
-        .withIndex("by_user_and_status", (q) => q.eq("userId", args.userId))
-        .take(100))
-        await ctx.db.delete(r._id);
-    }
+    for (const r of await ctx.db
+      .query("chatUsageReservations")
+      .withIndex("by_user_and_status", (q) => q.eq("userId", args.userId))
+      .take(100))
+      await ctx.db.delete(r._id);
     for (const r of await ctx.db
       .query("tokenUsage")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))

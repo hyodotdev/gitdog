@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdir, open, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
-import { asRecord } from "./ui.js";
+import { asRecord, unreachable } from "./ui.js";
 import { exists, validateUrl } from "./storage.js";
 
 export type ProjectKey = {
@@ -92,6 +92,11 @@ export async function assertUntrackedKeyPath(path: string): Promise<void> {
       /fatal: not a git repository/i.test(gitError.stderr ?? "")
     )
       return;
+    if (gitError.code === "ENOENT")
+      throw new Error(
+        "Git was not found, so the key path cannot be checked against a repository. Install Git, or omit --out to use the default private key location.",
+        { cause: error },
+      );
     throw new Error(
       "Could not verify the key path with Git. Fix Git configuration or choose the default private key location.",
       { cause: error },
@@ -156,22 +161,26 @@ export async function callWithProjectKey<T>(
   const key = credential?.apiKey ?? rawKey;
   if (!key || !/^gdk_[a-f0-9]{64}$/.test(key))
     throw new Error("Invalid Gitdog project API key.");
-  if (kind === "action")
+  // Reading a cached file is the one action a project key may call.
+  if (kind === "action" && path !== "repoIndexing/fileContent:getFileContent")
     throw new Error(
       "This command requires an owner login. Project API keys cannot manage accounts, keys, billing or GitHub actions.",
     );
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new Error("Project API request timed out.");
-  const response = await fetch(
-    `${credential?.httpUrl ?? projectHttpUrl(apiUrl)}/v1/cli`,
-    {
+  const httpUrl = credential?.httpUrl ?? projectHttpUrl(apiUrl);
+  let response: Response;
+  try {
+    response = await fetch(`${httpUrl}/v1/cli`, {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(remaining),
       headers: { "Content-Type": "application/json", "X-Gitdog-Api-Key": key },
       body: JSON.stringify({ kind, path, args }),
-    },
-  );
+    });
+  } catch (error) {
+    throw unreachable(httpUrl, error);
+  }
   let result: Record<string, unknown> | undefined;
   try {
     result = asRecord(await response.json());

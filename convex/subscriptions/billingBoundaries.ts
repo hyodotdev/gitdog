@@ -366,17 +366,12 @@ function reservationBelongsToBoundary(
 
 async function classifyPendingProviderHolds(
   ctx: MutationCtx,
-  reservations: Array<
-    Doc<"chatUsageReservations"> | Doc<"embeddingUsageReservations">
-  >,
+  reservations: Doc<"chatUsageReservations">[],
   boundary: Doc<"subscriptionBillingBoundaries">,
   now: number,
 ): Promise<ProviderHoldDecision> {
   for (const reservation of reservations) {
-    if (
-      "settlementState" in reservation &&
-      reservation.settlementState === "staged"
-    ) {
+    if (reservation.settlementState === "staged") {
       return "in_progress";
     }
     if (reservation.providerStartedAt !== undefined) {
@@ -403,7 +398,7 @@ async function classifyPendingProviderHolds(
   return "clear";
 }
 
-async function checkChatProviderHolds(
+export async function checkBillingBoundaryProviderHolds(
   ctx: MutationCtx,
   subscription: Doc<"subscriptions">,
   boundary: Doc<"subscriptionBillingBoundaries">,
@@ -439,62 +434,6 @@ async function checkChatProviderHolds(
     boundary,
     now,
   );
-}
-
-/**
- * Embeddings are retired: an unsettled embedding hold can no longer finish,
- * so it is released instead of blocking renewal. Only a staged, known-billed
- * outcome waits for its settlement cron.
- */
-async function checkEmbeddingProviderHolds(
-  ctx: MutationCtx,
-  subscription: Doc<"subscriptions">,
-  boundary: Doc<"subscriptionBillingBoundaries">,
-  now: number,
-): Promise<ProviderHoldDecision> {
-  let staged = false;
-  for (const status of ["pending", "ambiguous"] as const) {
-    const reservations = await ctx.db
-      .query("embeddingUsageReservations")
-      .withIndex("by_subscription_status_and_period_start", (q) =>
-        q.eq("subscriptionId", subscription._id).eq("status", status),
-      )
-      .take(MAX_PROVIDER_HOLDS_PER_SCOPE + 1);
-    if (reservations.length > MAX_PROVIDER_HOLDS_PER_SCOPE) return "ambiguous";
-    for (const reservation of reservations) {
-      if (!reservationBelongsToBoundary(reservation, subscription, boundary))
-        continue;
-      if (reservation.settlementState === "staged") {
-        staged = true;
-        continue;
-      }
-      await ctx.db.patch(reservation._id, {
-        status: "released",
-        releaseReason: "embeddings_retired",
-        updatedAt: now,
-      });
-    }
-  }
-  return staged ? "in_progress" : "clear";
-}
-
-export async function checkBillingBoundaryProviderHolds(
-  ctx: MutationCtx,
-  subscription: Doc<"subscriptions">,
-  boundary: Doc<"subscriptionBillingBoundaries">,
-  now: number,
-): Promise<ProviderHoldDecision> {
-  const [chatHolds, embeddingHolds] = await Promise.all([
-    checkChatProviderHolds(ctx, subscription, boundary, now),
-    checkEmbeddingProviderHolds(ctx, subscription, boundary, now),
-  ]);
-  if (chatHolds === "ambiguous" || embeddingHolds === "ambiguous") {
-    return "ambiguous";
-  }
-  if (chatHolds === "in_progress" || embeddingHolds === "in_progress") {
-    return "in_progress";
-  }
-  return "clear";
 }
 
 async function markBoundaryManualReview(

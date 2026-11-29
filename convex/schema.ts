@@ -2,6 +2,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { usersTable } from "./users/tables";
 import { chatRecoveryTargetValidator } from "./_ai/chatRecovery";
+import { reviewFailureKindValidator } from "./pullRequests/commands";
 import { reviewBatchResultValidator } from "./pullRequests/review";
 import { reviewTraceStepValidator } from "./pullRequests/records";
 
@@ -21,6 +22,16 @@ const applicationTables = {
     .index("by_hash", ["tokenHash"])
     .index("by_repository", ["repositoryId"])
     .index("by_repository_and_revoked", ["repositoryId", "revokedAt"]),
+  // Requests a project API key made in its current rate-limit window. Kept
+  // apart from the key row so counting does not touch the owner's key list.
+  projectApiKeyRequestWindows: defineTable({
+    keyId: v.id("projectApiKeys"),
+    repositoryId: v.id("repositories"),
+    windowStartedAt: v.number(),
+    count: v.number(),
+  })
+    .index("by_key", ["keyId"])
+    .index("by_repository", ["repositoryId"]),
   // A user's own AI provider key, encrypted at rest. Generation for the
   // repositories the user owns runs on these keys instead of Gitdog's.
   providerApiKeys: defineTable({
@@ -123,6 +134,8 @@ const applicationTables = {
     lemonSqueezyVariantId: v.optional(v.string()),
     providerCreatedAt: v.optional(v.number()),
     providerUpdatedAt: v.optional(v.number()),
+    // Lemon Squeezy is retrying a failed renewal (past_due).
+    providerPastDue: v.optional(v.boolean()),
     billingBoundaryReconciliationRequired: v.optional(v.boolean()),
     billingBoundaryManualReviewReason: v.optional(v.string()),
     proEntitlementProvenance: v.optional(
@@ -718,6 +731,10 @@ const applicationTables = {
     indexRateLimitRetryToken: v.optional(v.string()),
     indexRateLimitRetryAt: v.optional(v.number()),
     indexTreeSnapshotId: v.optional(v.id("repoTreeSnapshots")),
+    // Set once a file generation finishes without restamping unchanged file
+    // maps. From then on every stored map is current, whatever its
+    // indexVersion; until then readers take the maps of the generation.
+    fileMapLayout: v.optional(v.literal("path_v1")),
     ragStatus: v.union(
       v.literal("pending"),
       v.literal("indexing"),
@@ -762,6 +779,9 @@ const applicationTables = {
     // rewrite only changed paths.
     ragLiveChunks: v.optional(v.number()),
     indexSyncPending: v.boolean(), // Coalesce pushes received during file/RAG indexing
+    // A push was not indexed because no assistant used the index. Turning an
+    // assistant on brings the index up to date; the next generation clears it.
+    indexSyncDeferred: v.optional(v.boolean()),
 
     // Repository disconnect is a durable bounded cleanup workflow. The row is
     // retained until every phase has completed so a lost scheduled mutation can
@@ -778,7 +798,9 @@ const applicationTables = {
         v.literal("members"),
         v.literal("invitations"),
         v.literal("api_keys"),
+        v.literal("api_key_requests"),
         v.literal("commands"),
+        v.literal("assistant_triggers"),
         v.literal("review_records"),
         v.literal("tickets"),
         v.literal("history"),
@@ -791,6 +813,8 @@ const applicationTables = {
     // When open pull requests were last scheduled for review because
     // reviews turned on.
     pullRequestCatchUpAt: v.optional(v.number()),
+    // When an issue or discussion was last told the token limit was reached.
+    tokenLimitNoticeAt: v.optional(v.number()),
     settings: v.object({
       // Issue Assistant features
       issueAssistantEnabled: v.boolean(), // Master toggle
@@ -885,6 +909,9 @@ const applicationTables = {
     githubBody: v.optional(v.string()), // Issue or discussion body at creation
     githubAuthor: v.optional(v.string()), // GitHub username of the author
     aiInputVersion: v.number(), // Monotonic title/body epoch for AI generations
+    // GitHub updated_at of the stored title/body, so an older edit delivered
+    // late does not overwrite newer content.
+    githubContentUpdatedAt: v.optional(v.number()),
 
     // Ticket status
     status: v.union(
@@ -917,6 +944,8 @@ const applicationTables = {
     .index("by_user", ["userId"])
     .index("by_github_repo", ["githubRepo"])
     .index("by_user_and_repo", ["userId", "githubRepo"])
+    .index("by_user_and_status", ["userId", "status"])
+    .index("by_user_repo_and_status", ["userId", "githubRepo", "status"])
     .index("by_status", ["status"])
     .index("by_created", ["createdAt"])
     .index("by_github_number", ["repositoryId", "githubNumber"])
@@ -1049,6 +1078,8 @@ const applicationTables = {
     publicationRefreshCount: v.optional(v.number()),
     errorMessage: v.optional(v.string()),
     reviewFailureDetails: v.optional(v.string()),
+    // Why a pull request review failed, for its public status comment.
+    reviewFailureKind: v.optional(reviewFailureKindValidator),
     resultCheckpointKey: v.optional(v.string()),
     resultCheckpointExpiresAt: v.optional(v.number()),
     resultRecoveryLeaseUntil: v.optional(v.number()),
@@ -1146,6 +1177,12 @@ const applicationTables = {
     // user-installation association attestation.
     ownerGithubAccountId: v.string(),
     ownershipVerifiedAt: v.number(),
+    // Organization installations re-check daily that the owner can still write
+    // to a repository: when GitHub last answered, when it first said no, and
+    // when a second no paused the installation (see github/ownerAccess.ts).
+    ownerAccessCheckedAt: v.optional(v.number()),
+    ownerAccessDeniedAt: v.optional(v.number()),
+    ownerAccessRevokedAt: v.optional(v.number()),
     accessSuspendedAt: v.optional(v.number()),
     webhookAccessStateAttestationGeneration: v.optional(v.number()),
     webhookAccessStateAttestationFailure: v.optional(
@@ -1191,6 +1228,10 @@ const applicationTables = {
     .index("by_user", ["userId"])
     .index("by_installation_id", ["installationId"])
     .index("by_user_and_installation", ["userId", "installationId"])
+    .index("by_target_type_and_owner_access_checked_at", [
+      "targetType",
+      "ownerAccessCheckedAt",
+    ])
     .index("by_reconciliation_phase_and_updated_at", [
       "repositoryAccessReconciliationPhase",
       "updatedAt",
@@ -1329,6 +1370,8 @@ const applicationTables = {
     language: v.optional(v.string()),
     size: v.number(),
     isText: v.boolean(), // Whether file is text or binary
+    // Generation that last wrote the row, or -1 once the path left the tree
+    // and waits for cleanup.
     indexVersion: v.number(),
     // True while this path's chunks do not reflect sha256. Only these paths
     // are re-chunked; a successful RAG pass clears the flag.
@@ -1362,6 +1405,9 @@ const applicationTables = {
     treeSha: v.string(),
     totalFiles: v.number(),
     totalPages: v.number(),
+    // Files are sorted in file-map path order across pages, so each page can
+    // be compared with the stored maps of its path range.
+    pathOrdered: v.optional(v.boolean()),
     nextPageIndex: v.optional(v.number()),
     traversalState: v.optional(v.literal("traversing")),
     traversalRequestCount: v.optional(v.number()),
@@ -1564,11 +1610,14 @@ const applicationTables = {
     adminNote: v.optional(v.string()),
     refundedAt: v.optional(v.number()),
     refundedBy: v.optional(v.id("users")),
+    // On an admin refund row: the manual credit it reversed.
+    refundOfPaymentLogId: v.optional(v.id("paymentLogs")),
 
     createdAt: v.number(),
   })
     .index("by_created", ["createdAt"])
     .index("by_user", ["userId"])
+    .index("by_refund_of_payment_log", ["refundOfPaymentLogId"])
     .index("by_status", ["status"])
     .index("by_event_type", ["eventType"])
     .index("by_status_and_created", ["status", "createdAt"])
@@ -1626,6 +1675,8 @@ const applicationTables = {
       v.literal("invoice_processing"),
       v.literal("order_refund"),
       v.literal("invoice_refund"),
+      // A paid webhook event that could not be applied, kept as a trace.
+      v.literal("webhook_event"),
     ),
     providerResourceId: v.string(),
     invoiceInboxId: v.optional(v.id("lemonSqueezyInvoiceInbox")),
@@ -1636,8 +1687,12 @@ const applicationTables = {
     currency: v.optional(v.string()),
     reason: v.string(),
     status: v.union(v.literal("open"), v.literal("resolved")),
-    resolutionAction: v.optional(v.literal("requeue")),
+    // "resolve": an admin closed it with `resolutionNote`, changing nothing.
+    resolutionAction: v.optional(
+      v.union(v.literal("requeue"), v.literal("resolve")),
+    ),
     resolutionEvidenceReference: v.optional(v.string()),
+    resolutionNote: v.optional(v.string()),
     resolvedAt: v.optional(v.number()),
     resolvedBy: v.optional(v.id("users")),
     expiresAt: v.number(),
@@ -1726,6 +1781,33 @@ const applicationTables = {
     .index("by_repository", ["repositoryId"])
     .index("by_user", ["userId"])
     .index("by_repository_and_user", ["repositoryId", "userId"]),
+
+  // One row per issue, discussion or follow-up a GitHub user asked Gitdog to
+  // work on, kept to pause a user who asks too often on one repository.
+  assistantTriggers: defineTable({
+    repositoryId: v.id("repositories"),
+    githubUserId: v.number(),
+    source: v.union(
+      v.literal("issue"),
+      v.literal("discussion"),
+      v.literal("follow_up"),
+    ),
+    // "paused" marks the request that paused this user.
+    outcome: v.union(v.literal("accepted"), v.literal("paused")),
+    createdAt: v.number(),
+  })
+    .index("by_repository", ["repositoryId"])
+    .index("by_repository_user", ["repositoryId", "githubUserId", "createdAt"])
+    .index("by_created", ["createdAt"]),
+
+  // GitHub delivery ids seen by the issue and discussion webhooks, kept for a
+  // few days so a redelivered or replayed event is not processed again.
+  githubWebhookDeliveries: defineTable({
+    deliveryId: v.string(),
+    createdAt: v.number(),
+  })
+    .index("by_delivery", ["deliveryId"])
+    .index("by_created", ["createdAt"]),
 
   // ============================================
   // PULL REQUEST COMMANDS (@gitdogai review, ...)
@@ -1819,6 +1901,9 @@ const applicationTables = {
       v.literal("cancelled"),
     ),
     createdAt: v.number(),
+    // Rows from before expiry existed expire by createdAt (see
+    // invitations/availability.ts).
+    expiresAt: v.optional(v.number()),
     respondedAt: v.optional(v.number()),
   })
     .index("by_repository", ["repositoryId"])

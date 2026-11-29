@@ -10,7 +10,6 @@ import {
   internalMutation,
   internalQuery,
 } from "../../../convex/_generated/server";
-import { EMBEDDING_DIMENSIONS } from "../../../convex/_ai/legacyEmbeddings";
 import {
   getUtf8ByteLength,
   MAX_RAG_CHUNK_CODE_BYTES,
@@ -69,40 +68,6 @@ const multibyteLongLineFileContent = `export function localized() { return "${"í
 const embeddingErrorFileContent = "export const value = 1;";
 
 const EMBEDDING_ENDPOINT = "https://api.openai.com/v1/embeddings";
-
-type BatchRequestBody = {
-  model: string;
-  input: string[];
-  dimensions: number;
-};
-
-function parseBatchRequest(init?: RequestInit): BatchRequestBody {
-  return JSON.parse(String(init?.body)) as BatchRequestBody;
-}
-
-function createVector(seed = 0): Array<number> {
-  return Array.from(
-    { length: EMBEDDING_DIMENSIONS },
-    (_, index) => seed + index / 10_000,
-  );
-}
-
-function createBatchResponse(
-  count: number,
-  tokens = Math.max(1, count),
-): Response {
-  return new Response(
-    JSON.stringify({
-      model: EMBEDDING_MODEL,
-      data: Array.from({ length: count }, (_, index) => ({
-        index,
-        embedding: createVector(index + 1),
-      })),
-      usage: { prompt_tokens: tokens, total_tokens: tokens },
-    }),
-    { status: 200, headers: { "Content-Type": "application/json" } },
-  );
-}
 
 const getById = internalQuery({
   args: { repositoryId: v.id("repositories") },
@@ -265,20 +230,6 @@ const cleanupOldChunks = internalMutation({
   },
 });
 
-const recordEmbeddingUsage = internalMutation({
-  args: {
-    userId: v.id("users"),
-    repositoryId: v.id("repositories"),
-    tokens: v.number(),
-    model: v.string(),
-    provider: v.literal("google"),
-    billingTier: v.union(v.literal("free"), v.literal("paid")),
-  },
-  handler: async () => {
-    throw new Error("sensitive-metering-secret");
-  },
-});
-
 const noopIndexRepository = internalAction({
   args: {
     repositoryId: v.id("repositories"),
@@ -292,8 +243,6 @@ const modules = {
     import("../../../convex/_generated/api"),
   "../../../convex/ragV2/action.ts": () =>
     import("../../../convex/ragV2/action"),
-  "../../../convex/_ai/embeddingBilling.ts": () =>
-    import("../../../convex/_ai/embeddingBilling"),
   "../../../convex/ragV2/internalQuery.ts": () =>
     import("../../../convex/ragV2/internalQuery"),
   "../../../convex/ragV2/internalMutation.ts": () =>
@@ -312,9 +261,6 @@ const modules = {
     import("../../../convex/repoIndexing/watchdog"),
   "../../../convex/repoIndexing/action.ts": async () => ({
     indexRepository: noopIndexRepository,
-  }),
-  "../../../convex/tokenUsage/internalMutation.ts": async () => ({
-    recordEmbeddingUsage,
   }),
   "../../../convex/subscriptions/internalQuery.ts": () =>
     import("../../../convex/subscriptions/internalQuery"),
@@ -579,37 +525,33 @@ describe("RAG embedding work continuations", () => {
       );
       let sourceRequests = 0;
       let embeddingRequests = 0;
-      globalThis.fetch = vi.fn(
-        async (input: string | URL | Request, init?: RequestInit) => {
-          const url =
-            typeof input === "string"
-              ? input
-              : input instanceof URL
-                ? input.toString()
-                : input.url;
+      globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
 
-          if (url === "https://storage.test/embedding-error.ts") {
-            sourceRequests++;
-            if (sourceRequests === 1) {
-              if (failure === "503") {
-                return new Response("temporarily unavailable", {
-                  status: 503,
-                });
-              }
-              throw new Error("source request timed out");
+        if (url === "https://storage.test/embedding-error.ts") {
+          sourceRequests++;
+          if (sourceRequests === 1) {
+            if (failure === "503") {
+              return new Response("temporarily unavailable", {
+                status: 503,
+              });
             }
-            return new Response(embeddingErrorFileContent, { status: 200 });
+            throw new Error("source request timed out");
           }
+          return new Response(embeddingErrorFileContent, { status: 200 });
+        }
 
-          if (url === EMBEDDING_ENDPOINT) {
-            embeddingRequests++;
-            const body = parseBatchRequest(init);
-            return createBatchResponse(body.input.length);
-          }
+        if (url === EMBEDDING_ENDPOINT) {
+          embeddingRequests++;
+        }
 
-          throw new Error(`Unexpected fetch: ${url}`);
-        },
-      ) as unknown as typeof fetch;
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as unknown as typeof fetch;
       vi.spyOn(console, "warn").mockImplementation(() => {});
 
       const firstAttempt = await t.action(
@@ -733,33 +675,25 @@ describe("RAG embedding work continuations", () => {
   it("stores every chunk batch of a large file in one run", async () => {
     const t = convexTest(schema, modules);
     const repositoryId = await insertRepository(t, "pending", 3, "chunked");
-    const embeddingBatchSizes: Array<number> = [];
-    const fetchMock = vi.fn(
-      async (input: string | URL | Request, init?: RequestInit) => {
-        const url =
-          typeof input === "string"
-            ? input
-            : input instanceof URL
-              ? input.toString()
-              : input.url;
+    let embeddingRequests = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
 
-        if (url === "https://storage.test/chunked.ts") {
-          return new Response(chunkedFileContent, { status: 200 });
-        }
+      if (url === "https://storage.test/chunked.ts") {
+        return new Response(chunkedFileContent, { status: 200 });
+      }
 
-        if (url === EMBEDDING_ENDPOINT) {
-          const body = parseBatchRequest(init);
-          embeddingBatchSizes.push(body.input.length);
-          expect(body).toMatchObject({
-            model: EMBEDDING_MODEL,
-            dimensions: EMBEDDING_DIMENSIONS,
-          });
-          return createBatchResponse(body.input.length);
-        }
+      if (url === EMBEDDING_ENDPOINT) {
+        embeddingRequests++;
+      }
 
-        throw new Error(`Unexpected fetch: ${url}`);
-      },
-    );
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const firstBatch = await t.action(
@@ -825,7 +759,7 @@ describe("RAG embedding work continuations", () => {
           chunk.embedding === undefined && chunk.embeddingKey === undefined,
       ),
     ).toBe(true);
-    expect(embeddingBatchSizes).toEqual([]);
+    expect(embeddingRequests).toBe(0);
   });
 
   it("skips a non-text file before fetching its stored content", async () => {
@@ -1465,67 +1399,6 @@ describe("RAG embedding work continuations", () => {
     ).toBe(true);
   }, 15_000);
 
-  it("replays partial progress from the durable pre-work checkpoint when an embedding index is retired", async () => {
-    const t = convexTest(schema, modules);
-    const repositoryId = await insertRepository(t, "indexing", 3, "chunked");
-    await t.run(async (ctx) =>
-      ctx.db.patch(repositoryId, { ragEmbeddingMode: "openai" }),
-    );
-    await seedContinuation(t, repositoryId, {
-      phase: "files",
-      token: "retired-embedding-claim",
-      totalChunks: 7,
-      successCount: 7,
-      processedFiles: 169,
-    });
-    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.toString()
-            : input.url;
-      if (url === "https://storage.test/chunked.ts")
-        return new Response(chunkedFileContent, { status: 200 });
-      throw new Error(`Unexpected fetch: ${url}`);
-    }) as unknown as typeof fetch;
-
-    const result = await t.action(
-      internal.ragV2.action.generateChunkEmbeddings,
-      {
-        repositoryId,
-        indexVersion: 3,
-        phase: "files",
-        fileOffset: 0,
-        chunkOffset: 0,
-        claimToken: "retired-embedding-claim",
-      },
-    );
-    expect(result).toEqual({
-      success: true,
-      totalChunks: 7,
-      successCount: 7,
-      errorCount: 0,
-    });
-    expect(await t.run(async (ctx) => ctx.db.get(repositoryId))).toMatchObject({
-      ragStatus: "indexing",
-      ragEmbeddingMode: "keyword_only",
-      ragIndexFileOffset: 0,
-      ragIndexChunkOffset: 0,
-      ragTotalChunks: 7,
-      ragIndexedChunks: 7,
-      ragProcessedFiles: 169,
-      ragContinuationToken: expect.any(String),
-      ragEmbeddingError: expect.stringContaining("embeddings are retired"),
-    });
-
-    await finishPendingRagContinuations(t);
-    expect(await t.run(async (ctx) => ctx.db.get(repositoryId))).toMatchObject({
-      ragStatus: "completed",
-      ragEmbeddingMode: "keyword_only",
-    });
-  });
-
   it("drops search results when access ends after keyword search", async () => {
     const t = convexTest(schema, modules);
     const repositoryId = await insertRepository(t, "pending", 3, "revoked");
@@ -1578,7 +1451,9 @@ describe("RAG embedding work continuations", () => {
       3,
       "language-filter-limit",
     );
-    const fetchMock = vi.fn(async () => createBatchResponse(1, 3));
+    const fetchMock = vi.fn(async () => {
+      throw new Error("Unexpected fetch");
+    });
     globalThis.fetch = fetchMock as typeof fetch;
 
     await expect(

@@ -19,9 +19,3 @@ export type IssueAnalysisResult = {
   wasRepaired?: boolean; // Deterministic validation required a constrained repair
   validationPassed?: boolean; // Set internally only after deterministic validation
 };
-
-export type IssueInput = {
-  title: string;
-  body: string;
-  codebaseContext?: string; // RAG search results, README, project structure
-};

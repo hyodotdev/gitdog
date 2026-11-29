@@ -1390,3 +1390,63 @@ describe("durable ticket state attestations", () => {
     await cancelScheduledFunctions(t);
   });
 });
+
+describe("ticket webhook redelivery and ordering", () => {
+  const edit = {
+    installationId: 123,
+    githubRepositoryId: 456,
+    repositoryFullName: "owner/repo",
+    issueNumber: 42,
+    issueUrl: "https://github.com/owner/repo/issues/42",
+    action: "edited",
+    githubState: "open" as const,
+  };
+
+  it("drops a redelivered webhook with a seen delivery id", async () => {
+    const t = convexTest(schema, modules);
+    const { ticketId } = await insertFixture(t, 456);
+
+    await t.mutation(internal.tickets.internalMutation.createFromGithubIssue, {
+      ...edit,
+      issueTitle: "First edit",
+      githubStateUpdatedAt: 1_000,
+      deliveryId: "delivery-1",
+    });
+    await expect(
+      t.mutation(internal.tickets.internalMutation.createFromGithubIssue, {
+        ...edit,
+        issueTitle: "Replayed edit",
+        githubStateUpdatedAt: 2_000,
+        deliveryId: "delivery-1",
+      }),
+    ).resolves.toBeNull();
+
+    const ticket = await t.run(async (ctx) => await ctx.db.get(ticketId));
+    expect(ticket).toMatchObject({ githubTitle: "First edit" });
+    await cancelScheduledFunctions(t);
+  });
+
+  it("keeps newer content when an older edit arrives late", async () => {
+    const t = convexTest(schema, modules);
+    const { ticketId } = await insertFixture(t, 456);
+
+    await t.mutation(internal.tickets.internalMutation.createFromGithubIssue, {
+      ...edit,
+      issueTitle: "Newer edit",
+      githubStateUpdatedAt: 2_000,
+    });
+    await t.mutation(internal.tickets.internalMutation.createFromGithubIssue, {
+      ...edit,
+      issueTitle: "Older edit",
+      githubStateUpdatedAt: 1_000,
+    });
+
+    const ticket = await t.run(async (ctx) => await ctx.db.get(ticketId));
+    expect(ticket).toMatchObject({
+      githubTitle: "Newer edit",
+      githubContentUpdatedAt: 2_000,
+      aiInputVersion: 2,
+    });
+    await cancelScheduledFunctions(t);
+  });
+});

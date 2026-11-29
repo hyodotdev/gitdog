@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ActionCtx } from "../../../convex/_generated/server";
 import {
+  handleDiscussionCommentEvent,
   handleDiscussionEvent,
+  handleIssueCommentEvent,
   handleIssuesEvent,
   handlePushEvent,
 } from "../../../convex/github/webhook";
@@ -101,6 +103,38 @@ describe("GitHub webhook ticket create routing", () => {
       action: "edited",
       githubState: "closed",
       githubStateUpdatedAt: Date.parse("2026-07-19T10:00:00Z"),
+    });
+  });
+
+  it("limits an edit by the author's association, and trusts any other editor", async () => {
+    const { ctx, runAfter } = createActionContext();
+    const edit = (sender: string) =>
+      handleIssuesEvent(ctx, {
+        action: "edited",
+        issue: {
+          number: 14,
+          title: "Edited issue",
+          body: "Body",
+          html_url: "https://github.com/owner/repo/issues/14",
+          user: { login: "outsider" },
+          author_association: "NONE",
+          state: "open",
+          updated_at: "2026-07-19T10:00:00Z",
+        },
+        sender: { id: 5, login: sender },
+        repository: { id: 789, full_name: "owner/repo" },
+        installation: { id: 123 },
+      });
+
+    await edit("outsider");
+    await edit("maintainer");
+
+    expect(runAfter.mock.calls[0][2]).toMatchObject({
+      authorAssociation: "NONE",
+    });
+    // Only the author or someone with triage access can edit an issue.
+    expect(runAfter.mock.calls[1][2]).toMatchObject({
+      authorAssociation: "COLLABORATOR",
     });
   });
 
@@ -354,5 +388,141 @@ describe("GitHub webhook repository indexing routing", () => {
     });
 
     expect(runAfter).not.toHaveBeenCalled();
+  });
+});
+
+describe("GitHub webhook payload validation", () => {
+  const issue = {
+    number: 15,
+    title: "Issue title",
+    body: "Body",
+    html_url: "https://github.com/owner/repo/issues/15",
+    user: { login: "octocat", type: "User" },
+  };
+
+  it("forwards the delivery id to the ticket job", async () => {
+    const { ctx, runAfter } = createActionContext();
+
+    await handleIssuesEvent(
+      ctx,
+      {
+        action: "opened",
+        issue,
+        repository: { id: 789, full_name: "owner/repo" },
+        installation: { id: 123 },
+      },
+      "delivery-1",
+    );
+
+    expect(runAfter.mock.calls[0][2]).toMatchObject({
+      deliveryId: "delivery-1",
+    });
+  });
+
+  it("ignores signed ticket events without an installation", async () => {
+    const { ctx, runAfter } = createActionContext();
+    const repository = { id: 789, full_name: "owner/repo" };
+    const comment = {
+      id: 5,
+      body: "@gitdogbot help",
+      user: { id: 7, login: "octocat", type: "User" },
+      author_association: "NONE",
+    };
+
+    await handleIssuesEvent(ctx, { action: "opened", issue, repository });
+    await handleDiscussionEvent(ctx, {
+      action: "created",
+      discussion: issue,
+      repository,
+      installation: {},
+    });
+    await expect(
+      handleIssueCommentEvent(ctx, {
+        action: "created",
+        issue,
+        comment,
+        repository,
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      handleDiscussionCommentEvent(ctx, {
+        action: "created",
+        discussion: issue,
+        comment,
+        repository,
+        installation: { id: "123" },
+      }),
+    ).resolves.toBeUndefined();
+    await handleIssuesEvent(ctx, {
+      action: "opened",
+      issue: { ...issue, number: undefined },
+      repository,
+      installation: { id: 123 },
+    });
+
+    expect(runAfter).not.toHaveBeenCalled();
+  });
+});
+
+describe("GitHub webhook bot content", () => {
+  const repository = { id: 789, full_name: "owner/repo" };
+  const installation = { id: 123 };
+  const issue = {
+    number: 16,
+    title: "Dependency dashboard",
+    body: "Body",
+    html_url: "https://github.com/owner/repo/issues/16",
+    user: { login: "octocat", type: "User" },
+  };
+
+  it("ignores issues and discussions written or edited by other bots", async () => {
+    const { ctx, runAfter } = createActionContext();
+    const bot = { id: 9, login: "renovate[bot]", type: "Bot" };
+
+    await handleIssuesEvent(ctx, {
+      action: "opened",
+      issue: { ...issue, user: bot },
+      repository,
+      installation,
+      sender: bot,
+    });
+    await handleIssuesEvent(ctx, {
+      action: "edited",
+      issue,
+      repository,
+      installation,
+      sender: bot,
+    });
+    await handleDiscussionEvent(ctx, {
+      action: "created",
+      discussion: { ...issue, user: bot },
+      repository,
+      installation,
+      sender: bot,
+    });
+
+    expect(runAfter).not.toHaveBeenCalled();
+  });
+
+  it("still forwards Gitdog's own edits and the sender of human edits", async () => {
+    const { ctx, runAfter } = createActionContext();
+
+    await handleIssuesEvent(ctx, {
+      action: "edited",
+      issue,
+      repository,
+      installation,
+      sender: { id: 1, login: "gitdogbot[bot]", type: "Bot" },
+    });
+    await handleIssuesEvent(ctx, {
+      action: "edited",
+      issue,
+      repository,
+      installation,
+      sender: { id: 7, login: "octocat", type: "User" },
+    });
+
+    expect(runAfter).toHaveBeenCalledTimes(2);
+    expect(runAfter.mock.calls[1][2]).toMatchObject({ githubUserId: 7 });
   });
 });

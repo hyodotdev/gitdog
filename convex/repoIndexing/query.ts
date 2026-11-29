@@ -1,6 +1,8 @@
+import { REMOVED_FILE_MAP_VERSION } from "./fileMaps";
 import { query, type QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { getAuthUserId } from "../_utils/auth";
+import { userError } from "../_utils/userError";
 import { v } from "convex/values";
 import { checkRepositoryAccess } from "../_utils/accessControl";
 import {
@@ -12,7 +14,7 @@ import {
   INDEXING_STALE_THRESHOLD_MS,
 } from "./readiness";
 
-async function canReadRepositoryFileCache(
+export async function canReadRepositoryFileCache(
   ctx: QueryCtx,
   repository: Doc<"repositories">,
   userId: Id<"users">,
@@ -97,64 +99,6 @@ export const getIndexingStatus = query({
 });
 
 /**
- * Get file content from cache
- */
-export const getFileContent = query({
-  args: {
-    repositoryId: v.id("repositories"),
-    filePath: v.string(),
-  },
-  handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) {
-      return null;
-    }
-
-    const repo = await ctx.db.get(args.repositoryId);
-    if (!repo || !(await canReadRepositoryFileCache(ctx, repo, userId))) {
-      return null;
-    }
-
-    // Get file mapping
-    const fileMap = await ctx.db
-      .query("repoFileMap")
-      .withIndex("by_repository_and_path", (q) =>
-        q.eq("repositoryId", args.repositoryId).eq("filePath", args.filePath),
-      )
-      .first();
-
-    if (!fileMap) {
-      return null;
-    }
-
-    // Get blob
-    const blob = await ctx.db
-      .query("repoFileBlobs")
-      .withIndex("by_sha256", (q) => q.eq("sha256", fileMap.sha256))
-      .first();
-
-    if (!blob) {
-      return null;
-    }
-
-    // Return storage URL for fetching
-    const url = await ctx.storage.getUrl(blob.storageId);
-    if (!url) {
-      return null;
-    }
-
-    return {
-      filePath: fileMap.filePath,
-      sha256: fileMap.sha256,
-      language: fileMap.language,
-      size: fileMap.size,
-      isText: fileMap.isText,
-      url,
-    };
-  },
-});
-
-/**
  * Get file list for repository
  */
 export const getFileList = query({
@@ -182,9 +126,25 @@ export const getFileList = query({
       .withIndex("by_repository", (q) =>
         q.eq("repositoryId", args.repositoryId),
       )
+      .filter((q) => q.neq(q.field("indexVersion"), REMOVED_FILE_MAP_VERSION))
       .take(limit);
 
     return files;
+  },
+});
+
+export const OUTDATED_CLI_FILE_CONTENT_MESSAGE =
+  "Update the Gitdog CLI to read file content: npx gitdog@latest";
+
+// CLI 0.5.x reads file content here; it moved to the action
+// repoIndexing/fileContent:getFileContent. Remove after a later CLI release.
+export const getFileContent = query({
+  args: {
+    repositoryId: v.id("repositories"),
+    filePath: v.string(),
+  },
+  handler: async () => {
+    userError("BAD_REQUEST", OUTDATED_CLI_FILE_CONTENT_MESSAGE);
   },
 });
 

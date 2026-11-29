@@ -11,6 +11,7 @@ import {
   getRepositoryTreeSnapshotPagesBytes,
   REPOSITORY_TREE_SNAPSHOT_APPEND_MAX_BYTES,
   REPOSITORY_TREE_SNAPSHOT_CLEANUP_BATCH_SIZE,
+  sortRepositoryFilesByPath,
 } from "../../../convex/repoIndexing/treeSnapshot";
 import schema from "../../../convex/schema";
 
@@ -146,6 +147,105 @@ describe("repository tree snapshots", () => {
     expect(
       buildRepositoryTreeSnapshotPages(files).map((page) => page.length),
     ).toEqual([40, 40, 1]);
+  });
+
+  it("sorts files in the order of the file-map path index", async () => {
+    const t = convexTest(schema, modules);
+    const repositoryId = await insertIndexingRepository(t);
+    // UTF-8 byte order: it differs from UTF-16 order for the last two.
+    const paths = [
+      "a/b.ts",
+      "a-b.ts",
+      "a0.ts",
+      "é.ts",
+      "\u{1F600}.ts",
+      "\uFF21.ts",
+    ];
+    const sorted = sortRepositoryFilesByPath(
+      paths.map((path) => ({ path, sha: path })),
+    ).map((file) => file.path);
+
+    expect(sorted).toEqual([
+      "a-b.ts",
+      "a/b.ts",
+      "a0.ts",
+      "é.ts",
+      "\uFF21.ts",
+      "\u{1F600}.ts",
+    ]);
+    const indexed = await t.run(async (ctx) => {
+      const now = Date.now();
+      for (const filePath of paths) {
+        await ctx.db.insert("repoFileMap", {
+          repositoryId,
+          filePath,
+          sha256: filePath,
+          size: 1,
+          isText: true,
+          indexVersion: 4,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      return await ctx.db
+        .query("repoFileMap")
+        .withIndex("by_repository_and_path", (q) =>
+          q.eq("repositoryId", repositoryId),
+        )
+        .collect();
+    });
+    expect(indexed.map((map) => map.filePath)).toEqual(sorted);
+  });
+
+  it("gives a path-ordered page the last path of the page before it", async () => {
+    const t = convexTest(schema, modules);
+    const repositoryId = await insertIndexingRepository(t);
+    const pages = buildRepositoryTreeSnapshotPages(
+      Array.from({ length: 41 }, (_, index) => ({
+        path: `src/file-${String(index).padStart(2, "0")}.ts`,
+        sha: `sha-${index}`,
+      })),
+    );
+    const snapshotId = await persistRepositoryTreeSnapshot(
+      {
+        runMutation: t.mutation,
+      } as unknown as Parameters<typeof persistRepositoryTreeSnapshot>[0],
+      {
+        repositoryId,
+        expectedIndexVersion: 4,
+        defaultBranch: "main",
+        commitSha: "commit",
+        treeSha: "tree",
+        pages,
+        pathOrdered: true,
+      },
+    );
+    const readPage = (pageIndex: number) =>
+      t.query(internal.repoIndexing.internalQuery.getIndexTreeSnapshotPage, {
+        repositoryId,
+        expectedIndexVersion: 4,
+        snapshotId: snapshotId!,
+        pageIndex,
+      });
+
+    const first = await readPage(0);
+    expect(first).toMatchObject({ pathOrdered: true });
+    expect(first?.previousPath).toBeUndefined();
+    expect(await readPage(1)).toMatchObject({
+      pathOrdered: true,
+      previousPath: "src/file-39.ts",
+    });
+    // A caller that holds the page before passes its last path instead of
+    // having the page read again.
+    await expect(
+      t.query(internal.repoIndexing.internalQuery.getIndexTreeSnapshotPage, {
+        repositoryId,
+        expectedIndexVersion: 4,
+        snapshotId: snapshotId!,
+        pageIndex: 1,
+        previousPath: first!.files.at(-1)!.path,
+      }),
+    ).resolves.toMatchObject({ previousPath: "src/file-39.ts" });
   });
 
   it("only excludes exact generated-directory path segments", () => {

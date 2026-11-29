@@ -2,14 +2,8 @@
   "common": {
     "loading": "Loading...",
     "error": "Error",
-    "success": "Success",
     "cancel": "Cancel",
-    "save": "Save",
-    "delete": "Delete",
-    "edit": "Edit",
     "close": "Close",
-    "search": "Search",
-    "filter": "Filter",
     "back": "Back",
     "goBack": "Go back",
     "viewAll": "View all",
@@ -17,12 +11,19 @@
     "minutesAgo": "{{count}}m ago",
     "hoursAgo": "{{count}}h ago",
     "daysAgo": "{{count}}d ago",
-    "project": "project",
-    "projects": "projects",
-    "requests": "requests",
     "loadMore": "Load {{count}} more",
     "you": "You",
-    "sending": "Sending..."
+    "sending": "Sending...",
+    "pagination": {
+      "showing": "Showing {{start}}-{{end}} of {{total}} results",
+      "showingAtLeast": "Showing {{start}}-{{end}} of {{total}}+ results",
+      "previous": "Previous",
+      "next": "Next"
+    },
+    "plans": {
+      "free": "Free",
+      "pro": "Pro"
+    }
   },
   "nav": {
     "workspace": "Workspace",
@@ -81,7 +82,7 @@
   },
   "home": {
     "title": "Gitdog - AI GitHub Assistant",
-    "description": "AI assistant for GitHub issues and discussions. Get intelligent answers based on your codebase.",
+    "description": "AI reviews for GitHub pull requests, plus answers to issues and discussions grounded in your codebase.",
     "indexing": {
       "connectingRepository": "Connecting Repository",
       "connectionFailed": "Connection Failed",
@@ -174,8 +175,6 @@
       "title": "Workspace",
       "description": "Manage your AI-automated repositories",
       "plan": "Plan:",
-      "actionsPerMonth": "{{count}} actions/month",
-      "tokenLimit": "Included and prepaid token limit",
       "connectedRepositories": "Connected repositories",
       "connectRepository": "Connect repository",
       "noRepositories": {
@@ -373,7 +372,12 @@
         "title": "Disconnect Repository?",
         "description": "Are you sure you want to disconnect <strong>{{owner}}/{{repo}}</strong>? This will remove all automation settings for this repository.",
         "cancel": "Cancel",
-        "confirm": "Disconnect"
+        "confirm": "Disconnect",
+        "warningTitle": "All indexed data will be permanently deleted",
+        "warningIndex": "The repository index and file mappings",
+        "warningLearnings_one": "{{count}} guideline Gitdog learned from past interactions",
+        "warningLearnings_other": "{{count}} guidelines Gitdog learned from past interactions",
+        "irreversible": "This action cannot be undone."
       },
       "disconnectSuccess": "Repository disconnected successfully",
       "disconnectFailed": "Failed to disconnect repository",
@@ -382,9 +386,9 @@
         "enabled": "Review new pull requests, then re-review on request",
         "description": "Inspect changed code, related implementation and repository guidance. Report only evidence-backed defects. Draft and bot-authored pull requests, including Dependabot, are skipped to protect your token quota.",
         "approval": "Approve before posting",
-        "approvalDescription": "Review proposals in Tickets before Gitdog posts inline comments on GitHub. A review with no findings posts right away and approves the pull request when every changed file was reviewed and no Gitdog review thread is open; a later push, including updating the branch, withdraws that approval until a requested review approves again.",
-        "limitations": "Gitdog approves a pull request only when a review finds no issues in fully reviewed changes. It never blocks merging, runs code, or claims tests passed. Reviews cover up to 300 changed files within bounded context. Pull requests with more than 60 files or a large diff are reviewed in batches and get one combined comment; incomplete coverage is shown on the ticket.",
-        "commands": "After the first review, comment on the pull request: {{mention}} review (changes since the last review), {{mention}} full review (the whole pull request), {{mention}} resolve (resolve Gitdog's threads) or {{mention}} help. The CLI runs the same with gitdog reviews request, request --full and resolve. Collaborators can run them all, the author all but a full review, and someone who sends more than 10 an hour or 40 a day is paused for a day.",
+        "approvalDescription": "Review proposals in Tickets before Gitdog posts inline comments on GitHub. A review with no findings posts right away. It approves the pull request when the author has write access to the repository, every changed file was reviewed and no Gitdog review thread is open; other authors get the same clean review as a comment. A later push, including updating the branch, withdraws that approval until a requested review approves again.",
+        "limitations": "Gitdog approves a pull request only when its author has write access to the repository and a review finds no issues in fully reviewed changes. It never blocks merging, runs code, or claims tests passed. Reviews cover up to 300 changed files within bounded context. Pull requests with more than 60 files or a large diff are reviewed in batches and get one combined comment; incomplete coverage is shown on the ticket.",
+        "commands": "After the first review, comment on the pull request: {{mention}} review (changes since the last review), {{mention}} full review (the whole pull request), {{mention}} resolve (resolve Gitdog's threads) or {{mention}} help. The CLI runs the same with gitdog reviews request, request --full and resolve. Repository owners, members and collaborators can run them all, the pull request author only review and help, and someone who sends more than 10 an hour or 40 a day is paused for a day.",
         "permissions": "Check GitHub App permissions",
         "suggestions": "Include commit suggestions",
         "suggestionsDescription": "Offer small, verified replacements that authors or reviewers with write access can apply on GitHub. Gitdog never commits automatically."
@@ -393,9 +397,9 @@
   },
   "tickets": {
     "title": "Tickets - Gitdog",
-    "description": "View and manage your GitHub issue and discussion tickets",
+    "description": "View and manage your GitHub pull request, issue and discussion tickets",
     "heading": "Tickets",
-    "subtitle": "Manage AI assistance for your GitHub issues and discussions",
+    "subtitle": "Manage AI assistance for your GitHub pull requests, issues and discussions",
     "signInRequired": "Please sign in to view tickets.",
     "searchPlaceholder": "Search by title, repository, or number...",
     "filterType": "Type:",
@@ -413,17 +417,12 @@
       "closed": "Closed",
       "pending": "Pending Approval"
     },
-    "repoFilter": {
-      "showingFor": "Showing tickets for:",
-      "clearFilter": "Clear Filter"
-    },
     "pendingApprovals": "Pending Approvals",
     "pendingActionsCount": "{{count}} pending actions",
     "noTickets": {
       "title": "No tickets yet",
       "description": "When issues or discussions are created in your connected repositories, they will appear here"
     },
-    "actionCount": "{{count}} actions",
     "pendingActionCount": "{{count}} pending",
     "viewOnGitHub": "View on GitHub",
     "actionTypes": {
@@ -448,18 +447,12 @@
       "originalContent": "Original Content",
       "actions": "Actions",
       "noActions": "No actions have been taken on this ticket yet",
-      "chatHistory": "Chat History",
       "chatHistoryCount_one": "Chat History ({{count}} message)",
       "chatHistoryCount_other": "Chat History ({{count}} messages)",
       "noActionDetails": "No details available for this action",
       "proposedChanges": "Proposed Changes",
       "changesSummary": "Changes Summary",
-      "originalTitle": "Original Title",
-      "suggestedTitle": "Suggested Title",
-      "originalBody": "Original Body",
-      "suggestedBody": "Suggested Body",
       "reasoning": "Reasoning",
-      "maintainers": "Maintainers",
       "maintainerTagged": "Maintainers will be tagged for this code change request",
       "proposedComment": "Proposed Comment",
       "applyFormatting": "Apply Formatting",
@@ -478,7 +471,6 @@
       "rejectFailed": "Failed to reject action",
       "requestChangesFailed": "Failed to request changes",
       "executionCompleted": "Successfully executed",
-      "generating": "AI is generating response...",
       "analyzingIssue": "AI is analyzing the issue and exploring the codebase...",
       "processingStep": "This may take a moment as the AI:",
       "stepExploring": "Explores the repository structure",
@@ -517,7 +509,8 @@
         "requests_one": "{{count}} AI request",
         "requests_other": "{{count}} AI requests"
       }
-    }
+    },
+    "closePendingApprovals": "Close pending approvals"
   },
   "usage": {
     "title": "Usage - Gitdog",
@@ -526,21 +519,22 @@
     "subtitle": "Track your AI token usage and prepaid balance",
     "stats": {
       "totalTokens": "Total tokens",
-      "ofTokens": "of {{count}} free",
       "estimatedCost": "Automatic overage charges",
-      "coveredByTokens": "Covered by included and purchased tokens",
       "prepaidOnly": "No automatic charges. Additional usage requires prepaid token packs.",
       "includedAllowance": "{{included}} included",
       "allowanceWithPurchased": "{{included}} included + {{remaining}} trial and prepaid remaining",
       "currentPlan": "Current plan",
-      "active": "active",
       "billingPeriod": "Billing period",
       "to": "To {{date}}"
     },
     "tokenUsageThisMonth": "Token usage this billing period",
     "tokensCount": "{{used}} / {{limit}} tokens",
+    "heldTokens": "{{tokens}} tokens are held by requests that have not settled yet and count toward your limit.",
     "approachingFreeLimit": "You're approaching your {{limit}} token limit. Add your own API key in your profile, buy a token pack or upgrade to Pro to avoid interruptions.",
     "freeLimitReached": "You've used your available tokens. Add your own API key in your profile, buy a token pack or upgrade to Pro to continue.",
+    "approachingProLimit": "You're approaching your {{limit}} token limit. Buy a token pack or add your own API key in your profile to avoid interruptions.",
+    "proLimitReached": "You've used your available tokens. Buy a token pack or add your own API key in your profile to continue.",
+    "buyTokenPack": "Buy a token pack",
     "usageByRepository": "Usage by repository",
     "noRepositories": {
       "description": "No repositories connected yet",
@@ -551,16 +545,9 @@
     "noFeaturesEnabled": "No features enabled",
     "featureLabels": {
       "issueAssistant": "Issue Assistant",
-      "autoFormat": "Auto Format",
-      "autoAnswer": "Auto Answer",
-      "tagMaintainers": "Tag Maintainers",
-      "discussionAssistant": "Discussion Assistant",
-      "autoFormatDiscussion": "Auto Format",
-      "autoAnswerDiscussion": "Auto Answer"
+      "discussionAssistant": "Discussion Assistant"
     },
     "upgrade": {
-      "title": "Upgrade to Pro",
-      "description": "Get 2.4M tokens included and priority processing with Pro subscription at $9.99/month",
       "button": "View plans",
       "inlineTitle": "Need more than your trial?",
       "inlineDescription": "Pro includes 2.4M tokens each month. Additional usage still requires prepaid token packs."
@@ -602,17 +589,13 @@
     "subscription": {
       "title": "Subscription",
       "currentPlan": "Current plan",
-      "active": "active",
-      "thisMonth": "This month",
       "currentBillingPeriod": "Current billing period",
-      "actions": "{{count}} actions",
-      "of": "of {{count}}",
       "billingPeriod": "Billing period",
       "to": "To {{date}}",
-      "upgrade": {
-        "title": "Upgrade your plan",
-        "description": "Get 2.4M included tokens each month and team collaboration with Pro. Additional usage requires prepaid token packs.",
-        "button": "View plans"
+      "statuses": {
+        "active": "Active",
+        "canceled": "Canceled",
+        "expired": "Expired"
       }
     },
     "repositories": {
@@ -627,8 +610,6 @@
       "replace": "Replace key",
       "remove": "Remove",
       "checkAgain": "Check again",
-      "savedKey": "Key ending in {{last4}}",
-      "lastChecked": "Last checked {{date}}",
       "status": {
         "active": "Active",
         "invalid": "Rejected",
@@ -690,16 +671,11 @@
   },
   "footer": {
     "copyright": "© {{year}} Gitdog. AI GitHub Assistant.",
-    "product": "Product",
     "pricing": "Pricing",
-    "company": "Company",
     "about": "About",
     "contact": "Contact",
-    "legal": "Legal",
     "termsOfService": "Terms of Service",
-    "privacyPolicy": "Privacy Policy",
-    "support": "Support",
-    "slack": "Join Slack"
+    "privacyPolicy": "Privacy Policy"
   },
   "contact": {
     "title": "Contact - Gitdog",
@@ -740,57 +716,8 @@
       "action": "Fix in profile"
     }
   },
-  "billing": {
-    "title": "Billing - Gitdog",
-    "description": "Manage your subscription and billing",
-    "heading": "Plans & Billing",
-    "subtitle": "Try Gitdog with one-time trial tokens, then use your own API key, buy token packs or upgrade to Pro.",
-    "month": "month",
-    "currentPlan": "Current Plan",
-    "recommended": "Recommended",
-    "downgrade": "Downgrade",
-    "upgradeToPro": "Upgrade to Pro",
-    "freeDescription": "100k one-time trial tokens, then your own API key",
-    "proDescription": "2.4M tokens included each month, with prepaid token packs available when needed",
-    "currentUsage": "Current Usage",
-    "usage": {
-      "plan": "Plan",
-      "tokensThisMonth": "Tokens this billing period",
-      "actionsThisMonth": "Actions this billing period",
-      "estimatedCost": "Automatic overage charges"
-    },
-    "tokenPricing": "Token Pricing",
-    "model": "AI Model",
-    "inputTokens": "Input tokens",
-    "outputTokens": "Output tokens",
-    "freeTokens": "Trial tokens",
-    "platformFee": "Prepaid token packs",
-    "proDiscount": "No automatic overage charges; buy prepaid token packs when you need more",
-    "needHelp": "Have questions about billing?",
-    "contactUs": "Contact us"
-  },
   "upgrade": {
-    "title": "Upgrade Your Plan",
-    "message": "Get 2.4M included tokens each month and priority processing with Pro",
-    "limitReached": {
-      "title": "Trial tokens used up",
-      "message": "You've used your available tokens. Add your own API key in your profile, buy a token pack or upgrade to Pro to continue."
-    },
-    "approachingLimit": {
-      "title": "Approaching Limit",
-      "message": "You're approaching your token limit. Buy a token pack or upgrade to avoid interruptions."
-    },
-    "featureLocked": {
-      "title": "Pro Feature",
-      "message": "This feature is only available on Pro plan. Upgrade to unlock advanced automation."
-    },
-    "recommended": "Recommended",
-    "prepaidTokenPack": "Prepaid token packs",
-    "prepaidTokenPackDescription": "One-time purchases that never expire. Usage stops when your available token balance is exhausted.",
-    "maybeLater": "Maybe later",
-    "viewPlans": "View Plans",
-    "currentlyOnFree": "You're currently on the Free plan (one-time trial tokens, or your own API key)",
-    "highPerformanceNote": "We use high-performance AI models to ensure the best quality results."
+    "viewPlans": "View Plans"
   },
   "pricing": {
     "title": "Pricing - Gitdog",
@@ -803,6 +730,11 @@
     "downgrade": "Downgrade",
     "upgradeToPro": "Upgrade to Pro",
     "getStarted": "Get Started",
+    "checkoutRefused": {
+      "alreadyPro": "You already have an active Pro subscription. A cancelled subscription stays active until its period ends.",
+      "pastDue": "Your Pro subscription has a failed payment. Update your payment method in Lemon Squeezy instead of subscribing again.",
+      "settlementPending": "Usage from your ended Pro subscription is still being settled. Try subscribing again later."
+    },
     "processing": "Processing...",
     "freeDescription": "100k one-time trial tokens, then bring your own API key",
     "proDescription": "2.4M tokens included each month; additional usage requires prepaid token packs",
@@ -818,10 +750,7 @@
     "features": {
       "freeTokens": "100k trial tokens once, on sign-in",
       "includedTokens": "2.4M tokens included each month",
-      "basicSupport": "Community support",
-      "prioritySupport": "Priority support",
       "issueAssistant": "Issue Assistant",
-      "discussionAssistant": "Discussion Assistant",
       "noAutomaticOverage": "No automatic overage charges",
       "allFeatures": "All features included",
       "prepaidTokens": "Prepaid token packs for additional usage",
@@ -836,14 +765,9 @@
       "bestValue": "Best Value",
       "purchase": "Purchase"
     },
-    "tokenPricing": "Token Pricing",
-    "tokenPricingDescription": "Free starts with 100k one-time trial tokens and Pro includes 2.4M each month. Both stop at the available limit, which prepaid token packs can extend. Gitdog runs on Claude Opus 5.5, and each Opus token counts as 2 Gitdog tokens because it costs twice as much as the GPT-6.2 Sol fallback. Work that runs on your own API key never uses Gitdog tokens.",
-    "freeTokensLabel": "Trial tokens (one-time)",
-    "platformFeeLabel": "Prepaid token packs",
-    "billingLabel": "Billing",
-    "prepaidTokensLabel": "Prepaid token packs",
     "needHelp": "Have questions?",
-    "contactUs": "Contact us"
+    "contactUs": "Contact us",
+    "checkoutFailed": "Failed to start checkout. Please try again."
   },
   "invitations": {
     "title": "Invitations",
@@ -864,7 +788,6 @@
     "proRequired": "Pro Subscription Required",
     "proRequiredDescription": "Team collaboration is available for Pro subscribers. Upgrade your plan to invite team members and manage repositories together.",
     "viewPricing": "View Pricing",
-    "roleUpdated": "Role updated",
     "memberRemoved": "Member removed",
     "leftRepository": "You have left the repository",
     "invitationCancelled": "Invitation cancelled",
@@ -881,7 +804,6 @@
       "viewer": "Viewer"
     },
     "roleDescriptions": {
-      "editor": "Can view only",
       "viewer": "Can view only"
     },
     "inviteModal": {
@@ -895,11 +817,17 @@
       "alreadyMember": "This user is already a member of this repository.",
       "alreadyInvited": "An invitation is already pending for this user.",
       "repositoryUnavailable": "Member invitations are unavailable until GitHub repository access is restored.",
-      "inviteFailed": "Failed to send invitation. Please try again."
+      "inviteFailed": "Failed to send invitation. Please try again.",
+      "invalidUsername": "Enter a valid GitHub username, such as octocat."
     },
     "ownerOnly": "Only the repository owner can manage team members.",
     "remove": "Remove",
-    "leave": "Leave"
+    "leave": "Leave",
+    "removeMemberLabel": "Remove @{{username}}",
+    "confirmRemoveTitle": "Remove member?",
+    "confirmRemoveMessage": "@{{username}} will lose access to this repository right away.",
+    "confirmLeaveTitle": "Leave repository?",
+    "confirmLeaveMessage": "You will lose access to this repository until the owner invites you again."
   },
   "notifications": {
     "title": "Notifications",
@@ -953,7 +881,8 @@
     "generic": {
       "permissionDenied": "Permission denied. Please check your GitHub App permissions.",
       "notFound": "The requested resource was not found.",
-      "networkError": "A network error occurred. Please try again."
+      "networkError": "A network error occurred. Please try again.",
+      "unexpected": "Something went wrong. Please try again."
     },
     "providerKey": {
       "invalid": "{{provider}} rejected your API key. Replace or remove it in your profile.",
@@ -965,6 +894,38 @@
       "yourProvider": "AI provider",
       "openSettings": "Open settings",
       "serviceUnavailable": "Gitdog can't use saved API keys right now. Try again shortly."
+    },
+    "codes": {
+      "UNAUTHORIZED": "Sign in to continue.",
+      "FORBIDDEN": "You don't have permission to do that.",
+      "NOT_FOUND": "This item no longer exists. Refresh the page and try again.",
+      "BAD_REQUEST": "This request is not valid. Refresh the page and try again.",
+      "RATE_LIMITED": "Too many requests. Try again shortly.",
+      "UNSUPPORTED_OPERATION": "This action is not supported.",
+      "LEGAL_POLICY_VERSION_MISMATCH": "The Terms of Service or Privacy Policy changed. Reload the page to review the current versions.",
+      "REPOSITORY_ALREADY_CONNECTED": "This repository is already connected.",
+      "REPOSITORY_CLEANUP_PENDING": "This repository is still being disconnected. Try again in a minute.",
+      "REPOSITORY_ACCESS_REMOVED": "The GitHub App no longer has access to this repository. Reconnect it first.",
+      "REPOSITORY_UNAVAILABLE": "This repository is no longer available.",
+      "REPOSITORY_VERIFICATION_FAILED": "Gitdog couldn't verify repository access through the GitHub App installation. Check the installation and try again.",
+      "INSTALLATION_NOT_READY": "The GitHub App installation is not ready. Check the installation and try again.",
+      "RESPONSE_STYLE_TOO_LONG": "A response style is too long. Shorten it and try again.",
+      "PRO_REQUIRED": "A Pro subscription is required to invite members.",
+      "OWNER_PRO_REQUIRED": "The repository owner needs an active Pro subscription.",
+      "GITHUB_USER_UNVERIFIED": "Gitdog couldn't verify that GitHub user. Check the username and try again.",
+      "USER_NOT_FOUND": "User not found. They must sign in to Gitdog first.",
+      "ALREADY_MEMBER": "This user is already a member of this repository.",
+      "INVITATION_ALREADY_PENDING": "An invitation is already pending for this user.",
+      "INVITATION_NOT_PENDING": "This invitation is no longer pending.",
+      "INVITATION_EXPIRED": "This invitation has expired. Ask the owner to invite you again.",
+      "OWNER_CANNOT_LEAVE": "The repository owner can't leave the repository.",
+      "ACTION_NOT_PENDING": "This action is no longer waiting for approval.",
+      "ACTION_STALE": "The ticket changed after this suggestion was generated. Regenerate it before approval.",
+      "REVIEW_CHANGES_UNSUPPORTED": "Reject this review and push a new commit to request a fresh review.",
+      "REVIEW_NOT_FAILED": "Only a failed review can be rechecked.",
+      "BOT_PULL_REQUEST": "Gitdog does not review pull requests opened by bots.",
+      "DRAFT_PULL_REQUEST": "Draft pull requests can't be rechecked. Mark the pull request ready for review first.",
+      "USAGE_UNVERIFIED": "Gitdog couldn't verify this account's usage data. Contact support."
     }
   },
   "admin": {
@@ -976,7 +937,6 @@
       "tokensSoldThisMonth": "tokens sold this month",
       "totalTokensSold": "total tokens sold",
       "totalTransactions": "transactions",
-      "total": "Total:",
       "months": {
         "jan": "Jan",
         "feb": "Feb",
@@ -1017,10 +977,8 @@
       },
       "actions": {
         "addTokens": "Add Tokens",
-        "refundTokens": "Refund Tokens",
         "cancelSubscription": "Cancel Subscription",
         "reactivateSubscription": "Reactivate Subscription",
-        "refund": "Refund",
         "add": "Add Tokens",
         "cancel": "Cancel",
         "reactivate": "Reactivate"

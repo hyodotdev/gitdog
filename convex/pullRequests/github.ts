@@ -1,4 +1,4 @@
-import { RESERVATION_QUOTA_WEIGHT } from "../_ai/config";
+import { getReservationQuotaWeight } from "../_ai/config";
 import { fetchGitHubAppJsonWithRetry } from "../github/helpers";
 import type { VerifiedRepositoryAccess } from "../github/repositoryIdentity";
 import type { ChangedFile } from "./review";
@@ -23,6 +23,8 @@ export type PullRequest = {
   changed_files: number;
   // Conversation comments, for reading the newest page of them.
   comments?: number;
+  // The author's relationship to the repository, such as "MEMBER".
+  author_association?: string;
 };
 export class PullRequestSizeLimitError extends Error {}
 /** The whole diff is too large for one review; batches may still cover it. */
@@ -339,8 +341,11 @@ export async function changedSince(
 }
 
 // Production reviews of up to 60 files used a median of about 90k provider
-// tokens. The hold is in quota tokens, so it scales with the model's weight.
-export const REVIEW_BATCH_TOKEN_ESTIMATE = 100_000 * RESERVATION_QUOTA_WEIGHT;
+// tokens. The hold is in quota tokens, so it scales with the weight of the
+// models that can serve the review at `now`.
+export function reviewBatchTokenEstimate(now: number = Date.now()): number {
+  return 100_000 * getReservationQuotaWeight(now);
+}
 
 export function minimumReviewBatches(changedFiles: number): number {
   return Math.ceil(changedFiles / REVIEW_BATCH_FILES);
@@ -379,9 +384,9 @@ export function splitReviewDiff(files: ChangedFile[]): ChangedFile[][] {
   return groups;
 }
 
-// A changed file over the 40 KB limit is fetched up to this size, then shown
-// to the reviewer only around its diff.
-const LARGE_CHANGED_FILE_BYTES = 400_000;
+// A changed file over the 40 KB limit is fetched up to this size, the largest
+// GitHub returns inline, then shown to the reviewer only around its diff.
+const LARGE_CHANGED_FILE_BYTES = 1_000_000;
 const WINDOWED_CHANGED_FILE_BYTES = 24_000;
 
 export async function readFile(
@@ -430,8 +435,8 @@ export async function readFile(
 /**
  * Reads commit-pinned review source. A changed file over the 40 KB limit, read
  * at head with its diff, is shown around that diff instead of being skipped.
- * Files of roughly 20,000 lines or more cannot be windowed within the limit
- * and stay unreviewed.
+ * Files over 1 MB, or whose changed lines alone do not fit the window, stay
+ * unreviewed.
  */
 export async function readReviewFile(
   access: VerifiedRepositoryAccess,

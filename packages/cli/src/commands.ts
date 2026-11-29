@@ -3,7 +3,13 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { rm } from "node:fs/promises";
 import type { Value } from "convex/values";
-import { GitdogApi, type Api, type Args, type Kind } from "./client.js";
+import {
+  GitdogApi,
+  NOT_SIGNED_IN,
+  type Api,
+  type Args,
+  type Kind,
+} from "./client.js";
 import { login, logout, openBrowser, validateAuthRedirect } from "./auth.js";
 import { API_CATALOG, publicOperation } from "./catalog.js";
 import {
@@ -26,7 +32,7 @@ import {
   saveProjectKey,
   projectHttpUrl,
 } from "./api-keys.js";
-import { Ui, VERSION, asRecord, integer } from "./ui.js";
+import { Ui, VERSION, asRecord, clean, integer } from "./ui.js";
 
 type Options = Record<string, unknown>;
 type Context = {
@@ -75,7 +81,7 @@ const PROVIDER_NAMES: Record<KeyProvider, string> = {
   openai: "OpenAI",
 };
 const PROVIDER_KEY_ERRORS: Record<string, string> = {
-  unauthorized: "You are not logged in. Run npx gitdog@latest login.",
+  unauthorized: NOT_SIGNED_IN,
   not_found: "No API key is saved for this provider.",
   malformed: "That does not look like an API key for this provider.",
   wrong_provider:
@@ -94,6 +100,47 @@ const PROVIDER_KEY_ERRORS: Record<string, string> = {
     "The provider could not check this key right now. Try again shortly.",
 };
 
+// How reviews request ends when it starts nothing: refused, or not needed.
+const REVIEW_NOT_STARTED: Record<string, string> = {
+  closed:
+    "Review not started: Gitdog reviews open pull requests that are ready for review.",
+  bot_author:
+    "Review not started: Gitdog does not review pull requests opened by bots, such as Dependabot.",
+  stale:
+    "Review not started: Gitdog is processing a newer update to this pull request. Run reviews request again in a moment.",
+  unavailable:
+    "Review not started: pull request reviews are not available for this project right now. Check that pullRequestReviewsEnabled is on (config get --remote), the project is enabled and account consent is complete.",
+};
+const REVIEW_NOT_NEEDED: Record<string, string> = {
+  running:
+    "A review is already running. Run reviews request again once it is posted.",
+  up_to_date:
+    "This commit is already reviewed. Add --full to review the whole pull request again.",
+  awaiting_approval:
+    "A review of this commit is waiting for approval. Post it with actions approve.",
+};
+
+/** What the backend answers a session it no longer accepts, instead of an error. */
+function looksSignedOut(value: unknown): boolean {
+  const rows = Array.isArray(value) ? value : asRecord(value)?.items;
+  return !value || (Array.isArray(rows) && rows.length === 0);
+}
+
+/** Check the session once before an empty answer is shown as real data. */
+function withSessionCheck(api: Api): Api {
+  let checked = false;
+  return {
+    async call<T>(...parameters: Parameters<Api["call"]>): Promise<T> {
+      const result = await api.call<T>(...parameters);
+      if (!checked && looksSignedOut(result)) {
+        await api.assertSignedIn?.();
+        checked = true;
+      }
+      return result;
+    },
+  };
+}
+
 function keyProvider(value: string): KeyProvider {
   if (value === "anthropic" || value === "openai") return value;
   throw new Error("Choose a provider: anthropic or openai.");
@@ -107,9 +154,21 @@ function providerKeyErrorReason(error: unknown): string | undefined {
 }
 
 export function createProgram(
-  dependencies: { api?: Api; ui?: Ui } = {},
+  dependencies: { api?: Api; ui?: Ui; json?: boolean } = {},
 ): Command {
   const program = new Command();
+  // Commander copies both settings to each subcommand as it is created, so
+  // they come first: usage errors are thrown to the caller, redacted, and
+  // stay off stderr when the caller reports them as JSON.
+  program.exitOverride().configureOutput(
+    dependencies.json
+      ? { writeErr: () => {}, outputError: () => {} }
+      : {
+          writeErr: (value) => {
+            process.stderr.write(clean(value));
+          },
+        },
+  );
   program
     .name("gitdog")
     .description("Your Gitdog workspace, from the terminal.")
@@ -165,8 +224,9 @@ export function createProgram(
         DEFAULT_SITE_URL,
       "Site URL",
     );
-    const api =
-      dependencies.api ?? new GitdogApi(apiUrl, siteUrl, undefined, keyFile);
+    const api = withSessionCheck(
+      dependencies.api ?? new GitdogApi(apiUrl, siteUrl, undefined, keyFile),
+    );
     return {
       api,
       apiUrl,
@@ -211,12 +271,18 @@ export function createProgram(
       const data = build(args, opts);
       if (confirm) await ui.confirm(confirm, flag(opts.yes));
       const result = await api.call(kind, path, data);
+      if (result === null && path === "users/query:getCurrentUser")
+        throw new Error(NOT_SIGNED_IN);
       if (result === null && /getById$/.test(path))
         throw new Error("This item does not exist or is not accessible.");
       ui.output(result);
     });
 
   program.action(() => {
+    // The root has an action, so Commander would call an unknown command an
+    // excess argument; report it as it does below a command group.
+    if (program.args.length > 0)
+      (program as Command & { unknownCommand(): void }).unknownCommand();
     const ui = dependencies.ui ?? new Ui(flag(program.opts().json));
     ui.banner();
     if (ui.json)
@@ -680,11 +746,15 @@ export function createProgram(
           "Never pass an API key as an argument. Run provider-keys set without it to be prompted, or pipe it with --stdin.",
         );
       // A custom backend (--api-url, GITDOG_API_URL or an earlier login) is
-      // named before the key is read, so it is never sent somewhere unseen.
-      if (new URL(apiUrl).origin !== new URL(DEFAULT_API_URL).origin)
-        ui.warn(
-          `This key will be sent to ${new URL(apiUrl).host}, not Gitdog's default backend.`,
-        );
+      // named and confirmed before the key is read, so it is never sent
+      // somewhere unseen.
+      if (new URL(apiUrl).origin !== new URL(DEFAULT_API_URL).origin) {
+        const notice = `This key will be sent to ${new URL(apiUrl).host}, not Gitdog's default backend.`;
+        if (!flag(opts.yes) && !ui.interactive)
+          throw new Error(`${notice} Add --yes to confirm.`);
+        ui.warn(notice);
+        await ui.confirm("Send the key to this backend?", flag(opts.yes));
+      }
       // The key never comes from argv, so it stays out of shell history and
       // process listings.
       const apiKey = flag(opts.stdin)
@@ -991,7 +1061,7 @@ export function createProgram(
     "Read a cached repository file",
     async ({ api, project, ui }, args) =>
       ui.output(
-        await api.call("query", "repoIndexing/query:getFileContent", {
+        await api.call("action", "repoIndexing/fileContent:getFileContent", {
           repositoryId: (await project.repository())._id,
           filePath: args[0],
         }),
@@ -1128,14 +1198,27 @@ export function createProgram(
     "ticketActions/query:getById",
     ([id]) => ({ id }),
   );
-  service(
+  command(
     actions,
     "approve <id>",
     "Approve and execute an action on GitHub",
-    "action",
-    "ticketActions/action:approve",
-    ([actionId]) => ({ actionId }),
-    "Approve this action and execute it on GitHub?",
+    async ({ api, ui }, [actionId], opts) => {
+      await ui.confirm(
+        "Approve this action and execute it on GitHub?",
+        flag(opts.yes),
+      );
+      const result = await api.call("action", "ticketActions/action:approve", {
+        actionId,
+      });
+      const outcome = asRecord(result);
+      if (outcome?.success === false)
+        throw new Error(
+          outcome.refreshing === true
+            ? "Nothing was posted: Gitdog is refreshing this response with the latest repository index. Approve the new proposal once it is ready."
+            : `Nothing was posted: ${text(outcome.reason) ?? "Gitdog could not execute this action"}.`,
+        );
+      ui.output(result);
+    },
   );
   service(
     actions,
@@ -1170,12 +1253,16 @@ export function createProgram(
         "Start a pull request review? It uses tokens.",
         flag(opts.yes),
       );
-      ui.output(
-        await api.call("action", "pullRequests/action:command", {
-          ticketId,
-          command: flag(opts.full) ? "full_review" : "review",
-        }),
-      );
+      const result = await api.call("action", "pullRequests/action:command", {
+        ticketId,
+        command: flag(opts.full) ? "full_review" : "review",
+      });
+      const status = text(asRecord(result)?.status) ?? "";
+      if (Object.hasOwn(REVIEW_NOT_STARTED, status))
+        throw new Error(REVIEW_NOT_STARTED[status]);
+      ui.output(result);
+      if (Object.hasOwn(REVIEW_NOT_NEEDED, status))
+        ui.info(REVIEW_NOT_NEEDED[status]);
     },
   ).option(
     "--full",
@@ -1433,12 +1520,17 @@ export function createProgram(
     "query",
     "users/query:getCurrentUser",
   );
-  service(
+  command(
     account,
     "sync",
     "Refresh your GitHub profile",
-    "action",
-    "users/action:ensureProfile",
+    async ({ api, ui }) => {
+      await api.call("action", "users/action:ensureProfile");
+      ui.output({ synced: true });
+      ui.info(
+        "Your Gitdog profile is ready. Run npx gitdog@latest account profile to see it.",
+      );
+    },
   );
   command(
     account,
@@ -1726,6 +1818,8 @@ export function createProgram(
       });
     },
   );
+  // Set last so that no subcommand inherits it.
+  program.allowExcessArguments();
   return program;
 }
 
@@ -1733,6 +1827,8 @@ export function normalizeArgv(argv: string[]): string[] {
   const result = [...argv];
   const groups = new Set([
     "keys",
+    "provider-keys",
+    "ai-keys",
     "projects",
     "repos",
     "config",

@@ -30,6 +30,17 @@ export async function checkAdmin(
   };
 }
 
+/** For handlers that throw instead of returning an empty result. */
+export async function requireAdmin(ctx: QueryCtx | MutationCtx): Promise<void> {
+  const { isAdmin, userId } = await checkAdmin(ctx);
+  if (!userId) {
+    throw new Error("not authenticated");
+  }
+  if (!isAdmin) {
+    throw new Error("unauthorized");
+  }
+}
+
 /**
  * Type guard to validate if a string is a valid Convex ID format.
  * Note: This only checks format, not existence in database.

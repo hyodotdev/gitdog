@@ -1,5 +1,5 @@
 import { internal } from "../_generated/api";
-import { CACHE_WRITE_MULTIPLIER, RESERVATION_QUOTA_WEIGHT } from "./config";
+import { CACHE_WRITE_MULTIPLIER, getReservationQuotaWeight } from "./config";
 import { cachedPrefixBytes, chatRequestBytes } from "./requestSize";
 import { ChatProviderRequestError } from "./providerErrors";
 import { CreditFallbackProvider } from "./providers";
@@ -11,10 +11,10 @@ import type { ActionCtx, MutationCtx } from "../_generated/server";
 import { internalMutation, internalQuery } from "../_generated/server";
 import { v } from "convex/values";
 import { isDevelopmentSiteUrl } from "../_utils/environment";
-import { MAX_COLLECT_LIMIT } from "../_utils/pagination";
 import {
   getSafeQuotaTokenLimit,
   hasValidPurchasedTokenDebitCoverage,
+  readHeldReservationTokens,
   readQuotaTokenUsage,
 } from "../tokenUsage/quota";
 import {
@@ -44,7 +44,9 @@ const CHAT_RESERVATION_RETENTION_MS = 24 * 60 * 60 * 1_000;
 const CHAT_RESERVATION_CLEANUP_LIMIT = 100;
 const CHAT_USAGE_MUTATION_MAX_ATTEMPTS = 3;
 const CHAT_USAGE_MUTATION_RETRY_BASE_DELAY_MS = 100;
-const ACTIVE_PROVIDER_POLL_MS = 2_000;
+// Each wait for another request's provider slot re-runs the reservation
+// mutation, so later polls are spaced further apart.
+const ACTIVE_PROVIDER_POLL_DELAYS_MS = [2_000, 5_000, 10_000];
 const CHAT_SETTLEMENT_RECOVERY_INTERVAL_MS = 5 * 60 * 1_000;
 const CHAT_SETTLEMENT_RECOVERY_LIMIT = 100;
 const CHAT_SETTLEMENT_INITIAL_DELAY_MS = 1_000;
@@ -401,8 +403,13 @@ function blocksActiveProvider(reservation: { provider?: string }): boolean {
 
 // A provider request cannot still be running 30 minutes after it started
 // (actions stop after 10), so an attempt whose outcome is still unknown by then
-// only awaits admin reconciliation and no longer blocks the account.
+// only awaits reconciliation or release and no longer blocks the account.
 export const AMBIGUOUS_USAGE_BLOCK_MS = 30 * 60_000;
+
+// A Gitdog-key attempt still unresolved after a week is released unbilled:
+// Gitdog absorbs that one request rather than hold the owner's quota, Pro
+// renewal and refunds until an admin reconciles it.
+export const AMBIGUOUS_USAGE_RELEASE_MS = 7 * 24 * 60 * 60_000;
 
 function blocksAsUnresolved(
   reservation: {
@@ -493,8 +500,6 @@ async function checkChatQuota(
     now: number;
   },
 ): Promise<ChatQuotaDecision> {
-  // Retired embedding reservations never block or hold quota; the cleanup
-  // cron releases them and settles any known-billed outcome.
   const chatState = await expireChatReservations(ctx, args.userId, args.now);
   if (chatState) return chatState;
   try {
@@ -567,60 +572,10 @@ async function checkChatQuota(
     return { allowed: false, reason: "invalid_subscription_balance" };
   }
 
-  // A staged, known-billed embedding outcome from before embeddings were
-  // retired still has to be charged, so its hold keeps counting; other
-  // retired embedding holds do not.
-  const [chatPending, chatAmbiguous, ...stagedEmbedding] = await Promise.all([
-    ctx.db
-      .query("chatUsageReservations")
-      .withIndex("by_user_key_source_and_status", (q) =>
-        q
-          .eq("userId", args.userId)
-          .eq("keySource", undefined)
-          .eq("status", "pending"),
-      )
-      .take(MAX_COLLECT_LIMIT + 1),
-    ctx.db
-      .query("chatUsageReservations")
-      .withIndex("by_user_key_source_and_status", (q) =>
-        q
-          .eq("userId", args.userId)
-          .eq("keySource", undefined)
-          .eq("status", "ambiguous"),
-      )
-      .take(CHAT_RESERVATION_CLEANUP_LIMIT + 1),
-    ...(["pending", "ambiguous"] as const).map((status) =>
-      ctx.db
-        .query("embeddingUsageReservations")
-        .withIndex("by_user_status_settlement_and_expiration", (q) =>
-          q
-            .eq("userId", args.userId)
-            .eq("status", status)
-            .eq("settlementState", "staged"),
-        )
-        .take(CHAT_RESERVATION_CLEANUP_LIMIT + 1),
-    ),
-  ]);
+  const held = await readHeldReservationTokens(ctx, args.userId);
+  if (!held.verified) return { allowed: false, reason: held.reason };
   if (
-    chatAmbiguous.length > CHAT_RESERVATION_CLEANUP_LIMIT ||
-    chatPending.length > MAX_COLLECT_LIMIT ||
-    stagedEmbedding.some((rows) => rows.length > CHAT_RESERVATION_CLEANUP_LIMIT)
-  ) {
-    return { allowed: false, reason: "reservation_history_too_large" };
-  }
-  let reservedTokens = 0;
-  for (const reservation of [
-    ...chatPending,
-    ...chatAmbiguous,
-    ...stagedEmbedding.flat(),
-  ]) {
-    reservedTokens += reservation.reservedTokens;
-    if (!Number.isSafeInteger(reservedTokens)) {
-      return { allowed: false, reason: "invalid_subscription_balance" };
-    }
-  }
-  if (
-    usage.tokensUsed + reservedTokens + args.newReservationTokens >
+    usage.tokensUsed + held.heldTokens + args.newReservationTokens >
     tokenLimit
   ) {
     return { allowed: false, reason: "limit_reached" };
@@ -759,7 +714,7 @@ export const reserveChatUsage = internalMutation({
     // weights change still matches it.
     const quotaWeight = existing
       ? (existing.quotaWeight ?? 1)
-      : RESERVATION_QUOTA_WEIGHT;
+      : getReservationQuotaWeight();
     const reservedTokens = reservationLimit * quotaWeight;
     if (!Number.isSafeInteger(reservedTokens)) {
       throw new Error("AI chat reservation exceeds the supported range");
@@ -2397,6 +2352,28 @@ export const cleanupChatReservations = internalMutation({
         updatedAt: now,
       });
     }
+    const abandoned = await ctx.db
+      .query("chatUsageReservations")
+      .withIndex("by_key_source_status_and_expiration", (q) =>
+        q
+          .eq("keySource", undefined)
+          .eq("status", "ambiguous")
+          .lte("expiresAt", now - AMBIGUOUS_USAGE_RELEASE_MS),
+      )
+      .take(CHAT_RESERVATION_CLEANUP_LIMIT);
+    for (const reservation of abandoned) {
+      console.error(
+        `Released unresolved AI usage ${reservation.reservationKey} unbilled after 7 days`,
+      );
+      await ctx.db.patch(reservation._id, {
+        status: "released",
+        releaseReason: "ambiguous_expired_unbilled",
+        // Deleted like any released row a day from now; the error above is
+        // what records the release after that.
+        expiresAt: now,
+        updatedAt: now,
+      });
+    }
     const retentionCutoff = now - CHAT_RESERVATION_RETENTION_MS;
     let deleted = 0;
     for (const status of ["finalized", "released"] as const) {
@@ -2429,7 +2406,20 @@ export const cleanupChatReservations = internalMutation({
         deleted++;
       }
     }
-    return { expired: expired.length, deleted };
+    // A full batch means more rows may be waiting, so continue now instead
+    // of leaving them to the next hourly run.
+    const continuationScheduled =
+      expired.length === CHAT_RESERVATION_CLEANUP_LIMIT ||
+      abandoned.length === CHAT_RESERVATION_CLEANUP_LIMIT ||
+      deleted === CHAT_RESERVATION_CLEANUP_LIMIT;
+    if (continuationScheduled) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal._ai.chatBilling.cleanupChatReservations,
+        {},
+      );
+    }
+    return { expired: expired.length, deleted, continuationScheduled };
   },
 });
 
@@ -2704,9 +2694,14 @@ export function createMeteredProvider(
   }
   let fallbackCallIndex = 0;
   let activeProviderWaitMs = args.activeProviderWaitMs ?? 0;
-  const waitForActiveProvider = async (): Promise<boolean> => {
+  const waitForActiveProvider = async (poll: number): Promise<boolean> => {
     if (activeProviderWaitMs <= 0) return false;
-    const delay = Math.min(ACTIVE_PROVIDER_POLL_MS, activeProviderWaitMs);
+    const delay = Math.min(
+      ACTIVE_PROVIDER_POLL_DELAYS_MS[
+        Math.min(poll, ACTIVE_PROVIDER_POLL_DELAYS_MS.length - 1)
+      ],
+      activeProviderWaitMs,
+    );
     activeProviderWaitMs -= delay;
     await new Promise((resolve) => setTimeout(resolve, delay));
     return true;
@@ -2752,10 +2747,11 @@ export function createMeteredProvider(
           ...limits,
         });
       let reservation = await reserve();
+      let polls = 0;
       while (
         !reservation.allowed &&
         reservation.reason === "provider_attempt_in_progress" &&
-        (await waitForActiveProvider())
+        (await waitForActiveProvider(polls++))
       ) {
         reservation = await reserve();
       }
@@ -2788,7 +2784,7 @@ export function createMeteredProvider(
         while (
           !providerStart.started &&
           providerStart.reason === "provider_attempt_in_progress" &&
-          (await waitForActiveProvider())
+          (await waitForActiveProvider(polls++))
         ) {
           providerStart = await startProvider();
         }
@@ -2923,10 +2919,7 @@ export async function hasOpenUsageReservation(
   ctx: MutationCtx,
   userId: Id<"users">,
 ): Promise<boolean> {
-  // Retired embedding reservations are released by their cleanup cron and
-  // no longer hold plan operations, except a staged, known-billed outcome
-  // that still has to be charged to the wallet.
-  const [chatPending, chatAmbiguous, ...stagedEmbedding] = await Promise.all([
+  const [chatPending, chatAmbiguous] = await Promise.all([
     ctx.db
       .query("chatUsageReservations")
       .withIndex("by_user_key_source_and_status", (q) =>
@@ -2945,26 +2938,15 @@ export async function hasOpenUsageReservation(
           .eq("status", "ambiguous"),
       )
       .first(),
-    ...(["pending", "ambiguous"] as const).map((status) =>
-      ctx.db
-        .query("embeddingUsageReservations")
-        .withIndex("by_user_status_settlement_and_expiration", (q) =>
-          q
-            .eq("userId", userId)
-            .eq("status", status)
-            .eq("settlementState", "staged"),
-        )
-        .first(),
-    ),
   ]);
-  return Boolean(chatPending || chatAmbiguous || stagedEmbedding.some(Boolean));
+  return Boolean(chatPending || chatAmbiguous);
 }
 
 /**
  * Daily report of Gitdog-key AI attempts whose outcome is still unknown after
  * the blocking window. They no longer stop new requests, but they keep their
  * reserved tokens held and defer Pro renewal and refunds until an admin
- * reconciles them, so they must not go unnoticed.
+ * reconciles them or the hourly cleanup releases them after a week.
  */
 export const reportUnresolvedChatUsage = internalMutation({
   args: {},

@@ -7,6 +7,7 @@ import {
   fetchGitHubAppJsonWithRetry,
   getInstallationToken,
 } from "../github/helpers";
+import { userError } from "../_utils/userError";
 
 const GITHUB_LOGIN_MAX_LENGTH = 39;
 const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
@@ -18,7 +19,7 @@ function normalizeGitHubLogin(login: string): string {
     normalized.length > GITHUB_LOGIN_MAX_LENGTH ||
     !GITHUB_LOGIN_PATTERN.test(normalized)
   ) {
-    throw new Error("Invalid GitHub username");
+    userError("BAD_REQUEST", "Invalid GitHub username");
   }
   return normalized;
 }
@@ -87,7 +88,7 @@ async function createVerifiedInvitation(
     );
     verifiedUser = parseGitHubUser(response);
   } catch {
-    throw new Error("Unable to verify the GitHub user");
+    userError("GITHUB_USER_UNVERIFIED", "Unable to verify the GitHub user");
   }
 
   return await ctx.runMutation(internal.invitations.internalMutation.create, {
@@ -110,7 +111,7 @@ export const create = action({
   handler: async (ctx, args): Promise<Id<"invitations">> => {
     const inviterUserId = await getAuthUserId(ctx);
     if (!inviterUserId) {
-      throw new Error("Not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     return await createVerifiedInvitation(ctx, {

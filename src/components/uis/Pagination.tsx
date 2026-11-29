@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { cn } from "../../utils/cn";
 import type { ClassValue } from "clsx";
 
@@ -6,6 +7,8 @@ interface PaginationProps {
   currentPage: number;
   totalPages: number;
   totalItems: number;
+  // Set when totalItems only counts the items seen so far.
+  hasMore?: boolean;
   itemsPerPage: number;
   onPageChange: (page: number) => void;
   className?: ClassValue;
@@ -15,10 +18,13 @@ export function Pagination({
   currentPage,
   totalPages,
   totalItems,
+  hasMore = false,
   itemsPerPage,
   onPageChange,
   className,
 }: PaginationProps) {
+  const { t } = useTranslation();
+
   if (totalPages <= 1) {
     return null;
   }
@@ -37,7 +43,12 @@ export function Pagination({
     >
       {/* Results count */}
       <div className={cn("text-sm text-gray-600", "dark:text-gray-400")}>
-        Showing {startItem}-{endItem} of {totalItems} results
+        {t(
+          hasMore
+            ? "common.pagination.showingAtLeast"
+            : "common.pagination.showing",
+          { start: startItem, end: endItem, total: totalItems },
+        )}
       </div>
 
       {/* Pagination controls */}
@@ -56,7 +67,7 @@ export function Pagination({
           )}
         >
           <ChevronLeft size={16} />
-          Previous
+          {t("common.pagination.previous")}
         </button>
 
         {/* Page numbers */}
@@ -104,7 +115,7 @@ export function Pagination({
             "dark:border-gray-700 dark:hover:bg-gray-800",
           )}
         >
-          Next
+          {t("common.pagination.next")}
           <ChevronRight size={16} />
         </button>
       </div>

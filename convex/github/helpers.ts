@@ -4,6 +4,7 @@ import {
   getGitdogMentionNames,
   isGitdogBot,
 } from "./botIdentity";
+import { withoutQuotesAndCode } from "../_utils/markdown";
 
 const GITHUB_APP_REQUEST_TIMEOUT_MS = 15_000;
 const GITHUB_API_REQUEST_TIMEOUT_MS = 30_000;
@@ -247,11 +248,15 @@ export function normalizeGitdogMentionBody(
     .trim();
 }
 
+/** A mention in quoted replies or code does not call Gitdog. */
 export function hasGitdogMentionBody(
   body: string,
   configuredSlug?: string,
 ): boolean {
-  return getGitdogMentionPattern(configuredSlug)?.test(body) ?? false;
+  return (
+    getGitdogMentionPattern(configuredSlug)?.test(withoutQuotesAndCode(body)) ??
+    false
+  );
 }
 
 /** Any edit to the exact triggering comment invalidates pending publication. */
@@ -425,33 +430,100 @@ export async function getGitHubInstallationAccessState(
   }
 }
 
-/** Resolve the current app installation that GitHub says owns one repository. */
-export async function getRepositoryInstallationId(
-  githubRepo: string,
-  appId: string,
-  privateKey: string,
-): Promise<number> {
-  const parts = githubRepo.split("/");
-  if (parts.length !== 2 || parts[0].length === 0 || parts[1].length === 0) {
-    throw new Error("Invalid GitHub repository name");
-  }
+export type InstallationOwnerAccess = "granted" | "denied" | "unknown";
 
-  const jwt = await generateGitHubAppJWT(appId, privateKey);
-  const data = await fetchGitHubAppJsonWithRetry<{ id?: unknown }>(
-    `https://api.github.com/repos/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/installation`,
-    jwt,
-    "GitHub repository installation lookup",
-  );
-  if (
-    typeof data.id !== "number" ||
-    !Number.isSafeInteger(data.id) ||
-    data.id <= 0
-  ) {
-    throw new Error(
-      "GitHub repository installation lookup returned invalid data",
+/** The permission GitHub reports, or null when it cannot see the repository. */
+async function readCollaboratorPermission(
+  token: string,
+  githubRepo: string,
+  login: string,
+): Promise<unknown> {
+  const [owner, repo] = githubRepo.split("/");
+  try {
+    const data = await fetchGitHubAppJsonWithRetry<{ permission?: unknown }>(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo ?? "")}/collaborators/${encodeURIComponent(login)}/permission`,
+      token,
+      "GitHub installation owner permission lookup",
     );
+    return data.permission;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("HTTP 404")) {
+      return null;
+    }
+    throw error;
   }
-  return data.id;
+}
+
+async function readFirstInstallationRepository(
+  token: string,
+): Promise<string | null> {
+  const data = await fetchGitHubAppJsonWithRetry<{ repositories?: unknown }>(
+    "https://api.github.com/installation/repositories?per_page=1",
+    token,
+    "GitHub installation repository lookup",
+  );
+  const first: unknown = Array.isArray(data.repositories)
+    ? data.repositories[0]
+    : undefined;
+  const fullName =
+    typeof first === "object" && first !== null
+      ? (first as { full_name?: unknown }).full_name
+      : undefined;
+  return typeof fullName === "string" && fullName.split("/").length === 2
+    ? fullName
+    : null;
+}
+
+/**
+ * Ask GitHub whether the account an organization installation is bound to can
+ * still write to one of its repositories, using the Metadata permission every
+ * installation has. Only a permission GitHub returns is an answer: any failed
+ * request is "unknown", so an outage or rate limit never pauses an
+ * installation.
+ */
+export async function getInstallationOwnerAccess(
+  token: string,
+  ownerGithubAccountId: string,
+  githubRepo: string | null,
+): Promise<InstallationOwnerAccess> {
+  try {
+    // Logins change; the numeric account ID the installation was bound to
+    // does not.
+    const owner = await fetchGitHubAppJsonWithRetry<{ login?: unknown }>(
+      `https://api.github.com/user/${encodeURIComponent(ownerGithubAccountId)}`,
+      token,
+      "GitHub installation owner lookup",
+    );
+    if (typeof owner.login !== "string" || owner.login === "") {
+      return "unknown";
+    }
+
+    let permission =
+      githubRepo === null
+        ? null
+        : await readCollaboratorPermission(token, githubRepo, owner.login);
+    if (permission === null) {
+      // Nothing is connected, or the connected repository left the
+      // installation: any repository it still reaches answers the question.
+      const fallbackRepo = await readFirstInstallationRepository(token);
+      permission =
+        fallbackRepo === null
+          ? null
+          : await readCollaboratorPermission(token, fallbackRepo, owner.login);
+    }
+    switch (permission) {
+      case "admin":
+      case "write":
+        return "granted";
+      case "read":
+      case "none":
+        return "denied";
+      default:
+        return "unknown";
+    }
+  } catch {
+    return "unknown";
+  }
 }
 
 export type GitHubTreeItem = {
@@ -832,11 +904,14 @@ export async function getIssueComment(
   return (await response.json()) as { id: number; body: string };
 }
 
-// Get repository maintainers as actual GitHub user logins.
-// The `owner` field on a repo can be either a User or an Organization — only
-// the User case is a mentionable person. For Organization-owned repos we rely
-// solely on collaborators (and org admins, when accessible) so we never
-// @-mention the org name as if it were a user.
+const MAINTAINER_COLLABORATOR_PAGE_LIMIT = 10;
+
+// Get repository maintainers as actual GitHub user logins: everyone with push
+// access, which includes organization owners. The `owner` field on a repo can
+// be a User or an Organization, and only a User is a mentionable person.
+// Organization admins are not read from /orgs/{org}/members: the Members
+// permission is optional, and without it GitHub lists public members only,
+// so the role filter cannot be trusted there.
 export async function getRepositoryMaintainers(
   owner: string,
   repo: string,
@@ -869,15 +944,6 @@ export async function getRepositoryMaintainers(
       };
       if (ownerData.type === "User") {
         add(ownerData.login);
-      } else if (ownerData.type === "Organization") {
-        const adminsRes = await fetchGitHubApi(
-          `https://api.github.com/orgs/${owner}/members?role=admin&per_page=100`,
-          { headers },
-        );
-        if (adminsRes.ok) {
-          const admins = (await adminsRes.json()) as Array<{ login: string }>;
-          for (const admin of admins) add(admin.login);
-        }
       }
     }
   } catch {
@@ -885,22 +951,21 @@ export async function getRepositoryMaintainers(
   }
 
   try {
-    const response = await fetchGitHubApi(
-      `https://api.github.com/repos/${owner}/${repo}/collaborators?permission=push&per_page=100`,
-      { headers },
-    );
-
-    if (response.ok) {
+    for (let page = 1; page <= MAINTAINER_COLLABORATOR_PAGE_LIMIT; page++) {
+      const response = await fetchGitHubApi(
+        `https://api.github.com/repos/${owner}/${repo}/collaborators?permission=push&per_page=100&page=${page}`,
+        { headers },
+      );
+      if (!response.ok) break;
       const collaborators = (await response.json()) as Array<{
         login: string;
         type?: "User" | "Bot";
-        permissions?: { admin?: boolean; push?: boolean };
       }>;
-
       for (const collab of collaborators) {
         if (collab.type === "Bot") continue;
         add(collab.login);
       }
+      if (collaborators.length < 100) break;
     }
   } catch {
     // If we can't get collaborators, return what we have so far.

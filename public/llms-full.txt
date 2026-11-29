@@ -1,21 +1,28 @@
 # Gitdog - AI GitHub Assistant (Full Documentation)
 
-> AI-powered assistant for GitHub repositories. Answers issues and discussions and reviews pull requests with codebase-aware evidence.
+> AI-powered assistant for GitHub repositories. Reviews pull requests and answers issues and discussions with codebase-aware evidence.
 
 ## What is Gitdog?
 
-Gitdog is an AI automation platform designed specifically for GitHub repositories. It works by integrating with your GitHub repository through a GitHub App, indexing your codebase, and then providing intelligent, context-aware responses when users mention @gitdogai in issues or discussions.
+Gitdog is an AI automation platform designed specifically for GitHub repositories. It works by integrating with your GitHub repository through a GitHub App and indexing your codebase. It then reviews pull requests against that code and gives context-aware answers when users mention @gitdogai in issues or discussions.
 
-The AI understands your codebase structure, dependencies, and code patterns to provide accurate and helpful responses that are specifically tailored to your project.
+Gitdog searches and reads your repository's files to ground its reviews and answers in your project's actual code.
 
 ## How It Works
 
 1. **Connect Repository**: Install the Gitdog GitHub App on your repository
 2. **Automatic Indexing**: Gitdog indexes your codebase to understand the project structure
-3. **Mention @gitdogai**: In any issue or discussion, mention @gitdogai with your question
-4. **AI Response**: Gitdog analyzes the context and provides an intelligent, codebase-aware response
+3. **Pull Request Reviews**: Gitdog reviews a pull request when it is opened or marked ready for review
+4. **Mention @gitdogai**: In any issue or discussion, mention @gitdogai with your question, and Gitdog replies from the codebase
 
 ## Core Features
+
+### Pull Request Reviews
+When a pull request is opened or marked ready for review, Gitdog:
+- Reviews the changed code against related implementation and repository guidance
+- Posts inline findings with source evidence and, where safe, commit suggestions
+- Approves the pull request when it finds no issues in fully reviewed changes and the author is a repository owner, member or collaborator, and withdraws that approval after a later push
+- Skips draft and bot-authored pull requests
 
 ### Issue Automation
 When someone opens an issue or comments on one, mentioning @gitdogai will trigger an AI response that:
@@ -31,13 +38,6 @@ For GitHub Discussions, Gitdog can:
 - Guide users through setup and configuration
 - Explain architectural decisions
 
-### Pull Request Reviews
-When a pull request is opened or marked ready for review, Gitdog:
-- Reviews the changed code against related implementation and repository guidance
-- Posts inline findings with source evidence and, where safe, commit suggestions
-- Approves the pull request when it finds no issues in fully reviewed changes, and withdraws that approval after a later push
-- Skips draft and bot-authored pull requests
-
 ## Commands
 
 Gitdog reviews a pull request once, when it is opened or marked ready for review. When pull request reviews turn on, or a repository with them on is reactivated, reconnected or regains GitHub access, Gitdog also gives up to five open pull requests from the last 30 days their first review, skipping drafts and bots. After that, the pull request author or a repository collaborator asks for more:
@@ -49,11 +49,11 @@ Gitdog reviews a pull request once, when it is opened or marked ready for review
 | `@gitdogai resolve` | `gitdog reviews resolve <ticket-id>` | Resolves every Gitdog review thread |
 | `@gitdogai help` | `gitdog reviews --help` | Lists the commands |
 
-A command is a comment line that starts with the mention, or follows another review bot's command on the same line. `@gitdogbot`, the app's former name, and the `@gitdog` shorthand also work. While a review runs, Gitdog keeps one status comment on the pull request up to date and removes it once the review is posted. Single reviews (not large pull requests reviewed in batches) also read the pull request conversation and list a reviewer's request the code does not make yet; a clean review approves only when no review thread from anyone is open, no reviewer has requested changes and nothing from the discussion is left open. Commands go in the pull request conversation; replies inside a review thread are not read, and pull requests opened by bots such as Dependabot are not reviewed. Collaborators can run every command; the pull request author, who may work from a fork, can run all but a full review. A review that failed or ran out of tokens can be requested again.
+A command is a comment line that starts with the mention, or follows another review bot's command on the same line. `@gitdogbot`, the app's former name, and the `@gitdog` shorthand also work. While a review runs, Gitdog keeps one status comment on the pull request up to date and removes it once the review is posted. Single reviews (not large pull requests reviewed in batches) also read the pull request conversation and list a reviewer's request the code does not make yet; a clean review approves only when no review thread from anyone is open, no reviewer has requested changes and nothing from the discussion is left open. Commands go in the pull request conversation; replies inside a review thread are not read, and pull requests opened by bots such as Dependabot are not reviewed. Repository owners, members and collaborators can run every command; the pull request author, who may work from a fork, can run only `review` and `help`. A review that failed or ran out of tokens can be requested again.
 
 In issues and discussions, mention `@gitdogai` with a question to get a reply grounded in the repository.
 
-- A review that finds no issues in fully reviewed changes approves the pull request; a later push, including updating the branch, withdraws the approval until `@gitdogai review` reviews the new commits.
+- A review that finds no issues in fully reviewed changes approves the pull request when its author is a repository owner, member or collaborator; other authors get the same clean review as a comment. A later push, including updating the branch, withdraws the approval until `@gitdogai review` reviews the new commits.
 - When a review cannot finish, for example because the account ran out of tokens, its status comment says why; for automatic reviews Gitdog posts at most one such comment a day per pull request.
 - Someone who sends more than 10 commands an hour or 40 a day to one repository is paused there for 24 hours.
 
@@ -68,7 +68,7 @@ The `gitdog` npm CLI (`npx gitdog@latest`) covers the same workflows as the web 
 - Hard limit with no automatic overage charges
 - Prepaid token packs available for additional usage
 - All features included
-- Issue and discussion automation
+- Pull request reviews and issue and discussion answers
 - Codebase indexing
 - Perfect for small projects and personal use
 
@@ -98,10 +98,10 @@ The `gitdog` npm CLI (`npx gitdog@latest`) covers the same workflows as the web 
 ## Frequently Asked Questions
 
 ### What is Gitdog?
-Gitdog is an AI-powered GitHub assistant that automatically responds to issues and discussions by understanding your codebase context.
+Gitdog is an AI-powered GitHub assistant that reviews pull requests and answers issues and discussions from your codebase.
 
 ### How do I get started?
-Sign in with your GitHub account at gitdog.dev, connect your repository, and start mentioning @gitdogai in your issues or discussions.
+Sign in with your GitHub account at gitdog.dev and connect your repository. Gitdog reviews new pull requests, and you can mention @gitdogai in your issues or discussions.
 
 ### Is my code secure?
 Gitdog processes repository files to build its search index and retains that index while the repository is connected. Access, provider processing, retention, and deletion are described in the Privacy Policy.
@@ -134,4 +134,4 @@ Tokens are counted based on the AI model input (your question + code context) an
 
 ## Keywords and Topics
 
-GitHub automation, AI code assistant, GitHub bot, AI developer tools, GitHub integration, issue automation, discussion assistant, developer productivity, GitHub App, codebase AI, intelligent code assistant, GitHub workflow automation
+AI pull request review, GitHub automation, AI code assistant, GitHub bot, AI developer tools, GitHub integration, issue automation, discussion assistant, developer productivity, GitHub App, codebase AI, intelligent code assistant, GitHub workflow automation

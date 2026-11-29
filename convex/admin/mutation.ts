@@ -1,19 +1,6 @@
-import { mutation, type MutationCtx } from "../_generated/server";
-import { getAuthUserId } from "../_utils/auth";
+import { mutation } from "../_generated/server";
 import { v } from "convex/values";
-import type { Id } from "../_generated/dataModel";
-
-// Helper to check if current user is admin
-async function requireAdmin(ctx: MutationCtx, userId: Id<"users">) {
-  const profile = await ctx.db
-    .query("userProfiles")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .first();
-
-  if (!profile?.isAdmin) {
-    throw new Error("unauthorized");
-  }
-}
+import { requireAdmin } from "./utils";
 
 export const updateAiLogStatus = mutation({
   args: {
@@ -29,12 +16,7 @@ export const updateAiLogStatus = mutation({
     userFeedback: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) {
-      throw new Error("not authenticated");
-    }
-
-    await requireAdmin(ctx, userId);
+    await requireAdmin(ctx);
 
     const log = await ctx.db.get(args.logId);
     if (!log) {
@@ -64,12 +46,7 @@ export const deleteAiLog = mutation({
     logId: v.id("aiLogs"),
   },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) {
-      throw new Error("not authenticated");
-    }
-
-    await requireAdmin(ctx, userId);
+    await requireAdmin(ctx);
 
     const log = await ctx.db.get(args.logId);
     if (!log) {

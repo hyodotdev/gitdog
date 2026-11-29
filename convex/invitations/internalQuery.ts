@@ -6,6 +6,7 @@ import {
   isGitHubInstallationReady,
 } from "../github/installationAccess";
 import { isInvitationRepositoryAvailable } from "./availability";
+import { userError } from "../_utils/userError";
 
 /** Authorize the external lookup without trusting any client installation ID. */
 export const getCreationContext = internalQuery({
@@ -15,15 +16,15 @@ export const getCreationContext = internalQuery({
   },
   handler: async (ctx, args) => {
     if (!(await checkProSubscription(ctx, args.inviterUserId))) {
-      throw new Error("Pro subscription required to invite members");
+      userError("PRO_REQUIRED", "Pro subscription required to invite members");
     }
 
     const repository = await ctx.db.get(args.repositoryId);
     if (!repository || repository.userId !== args.inviterUserId) {
-      throw new Error("Only repository owner can invite members");
+      userError("FORBIDDEN", "Only repository owner can invite members");
     }
     if (!isInvitationRepositoryAvailable(repository)) {
-      throw new Error("Repository is no longer available");
+      userError("REPOSITORY_UNAVAILABLE", "Repository is no longer available");
     }
 
     const installation = await getExactGitHubInstallation(
@@ -35,7 +36,10 @@ export const getCreationContext = internalQuery({
       installation.userId !== args.inviterUserId ||
       installation.installationId !== repository.installationId
     ) {
-      throw new Error("GitHub App installation is not ready");
+      userError(
+        "INSTALLATION_NOT_READY",
+        "GitHub App installation is not ready",
+      );
     }
 
     return { installationId: installation.installationId };

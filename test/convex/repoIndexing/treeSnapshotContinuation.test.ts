@@ -878,6 +878,9 @@ describe("repository tree snapshot continuations", () => {
         );
       }
       if (url === recursiveTreeUrl) {
+        // Reading the tree uses up the run's time budget, so the run stops
+        // after one page.
+        await advanceTestTime(20_000);
         return new Response(
           JSON.stringify({
             truncated: false,
@@ -937,7 +940,7 @@ describe("repository tree snapshot continuations", () => {
         pageIndex: 1,
         treeSnapshotId: treeSnapshotId!,
       }),
-    ).resolves.toMatchObject({ success: true, filesIndexed: 80 });
+    ).resolves.toMatchObject({ success: true, filesIndexed: 81 });
 
     const finalFileCount = await t.run(async (ctx) =>
       ctx.db
@@ -945,7 +948,7 @@ describe("repository tree snapshot continuations", () => {
         .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
         .collect(),
     );
-    expect(finalFileCount).toHaveLength(80);
+    expect(finalFileCount).toHaveLength(81);
     expect(
       fetchMock.mock.calls.filter(
         ([input]) => requestUrl(input) === recursiveTreeUrl,
@@ -965,6 +968,179 @@ describe("repository tree snapshot continuations", () => {
       "test-app-id",
       "test-private-key",
     );
+  });
+
+  it("walks every page in one run while its time budget lasts", async () => {
+    const t = convexTest(schema, modules);
+    const repositoryId = await insertPendingRepository(t);
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = requestUrl(input);
+      if (url === AUTHORITATIVE_REPOSITORY_URL) {
+        return Response.json({
+          id: GITHUB_REPOSITORY_ID,
+          full_name: "owner/large-repo",
+          default_branch: "main",
+          visibility: "public",
+          private: false,
+          license: { key: "mit", spdx_id: "MIT" },
+        });
+      }
+      if (
+        url === "https://api.github.com/repos/owner/large-repo/commits/main"
+      ) {
+        return Response.json({
+          sha: "commit-sha",
+          commit: { tree: { sha: "tree-sha" } },
+        });
+      }
+      if (url.endsWith("/git/trees/tree-sha?recursive=1")) {
+        return Response.json({
+          truncated: false,
+          tree: Array.from({ length: 81 }, (_, index) => ({
+            path: `assets/image-${index}.png`,
+            mode: "100644",
+            type: "blob",
+            sha: `sha-${index}`,
+            size: 100,
+          })),
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+
+    await expect(
+      t.action(internal.repoIndexing.action.indexRepository, {
+        repositoryId,
+        expectedIndexVersion: 1,
+      }),
+    ).resolves.toMatchObject({ success: true, filesIndexed: 81 });
+
+    const state = await t.run(async (ctx) => ({
+      repository: await ctx.db.get(repositoryId),
+      fileCount: (
+        await ctx.db
+          .query("repoFileMap")
+          .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
+          .collect()
+      ).length,
+      progressLogs: (
+        await ctx.db
+          .query("repoIndexingLogs")
+          .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
+          .collect()
+      )
+        .map((log) => log.message)
+        .filter((message) => message.startsWith("Processing files")),
+      continuations: (
+        await ctx.db.system.query("_scheduled_functions").collect()
+      ).filter((job) => job.name === "repoIndexing/action:indexRepository"),
+    }));
+    expect(state.repository?.indexStatus).toBe("completed");
+    expect(state.fileCount).toBe(81);
+    expect(state.progressLogs).toEqual(["Processing files... 81/81 (100%)"]);
+    expect(state.continuations).toHaveLength(0);
+    expect(githubHelpers.getRepositoryInstallationToken).toHaveBeenCalledTimes(
+      1,
+    );
+  });
+
+  it("leaves unchanged file maps untouched when a later push changes other files", async () => {
+    const t = convexTest(schema, modules);
+    const repositoryId = await insertPendingRepository(t);
+    let tree: Array<[path: string, sha: string]> = [
+      ["z.png", "z-1"],
+      ["b.png", "b-1"],
+      ["a/removed.png", "removed-1"],
+    ];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = requestUrl(input);
+      if (url === AUTHORITATIVE_REPOSITORY_URL) {
+        return Response.json({
+          id: GITHUB_REPOSITORY_ID,
+          full_name: "owner/large-repo",
+          default_branch: "main",
+          visibility: "public",
+          private: false,
+          license: { key: "mit", spdx_id: "MIT" },
+        });
+      }
+      if (
+        url === "https://api.github.com/repos/owner/large-repo/commits/main"
+      ) {
+        return Response.json({
+          sha: "commit-sha",
+          commit: { tree: { sha: "tree-sha" } },
+        });
+      }
+      if (url.endsWith("/git/trees/tree-sha?recursive=1")) {
+        return Response.json({
+          truncated: false,
+          tree: tree.map(([path, sha]) => ({
+            path,
+            mode: "100644",
+            type: "blob",
+            sha,
+            size: 100,
+          })),
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+    const readFileMaps = () =>
+      t.run((ctx) =>
+        ctx.db
+          .query("repoFileMap")
+          .withIndex("by_repository_and_path", (q) =>
+            q.eq("repositoryId", repositoryId),
+          )
+          .collect(),
+      );
+
+    await expect(
+      t.action(internal.repoIndexing.action.indexRepository, {
+        repositoryId,
+        expectedIndexVersion: 1,
+      }),
+    ).resolves.toMatchObject({ success: true, filesIndexed: 3 });
+    const firstMaps = await readFileMaps();
+    expect(firstMaps.map((map) => map.filePath)).toEqual([
+      "a/removed.png",
+      "b.png",
+      "z.png",
+    ]);
+
+    tree = [
+      ["z.png", "z-1"],
+      ["c/added.png", "added-1"],
+      ["b.png", "b-2"],
+    ];
+    await t.run((ctx) =>
+      ctx.db.patch(repositoryId, {
+        indexVersion: 2,
+        indexStatus: "pending",
+        ragStatus: "pending",
+      }),
+    );
+    await expect(
+      t.action(internal.repoIndexing.action.indexRepository, {
+        repositoryId,
+        expectedIndexVersion: 2,
+      }),
+    ).resolves.toMatchObject({ success: true, filesIndexed: 3 });
+
+    const secondMaps = await readFileMaps();
+    expect(
+      secondMaps.map((map) => [map.filePath, map.sha256, map.indexVersion]),
+    ).toEqual([
+      ["b.png", "b-2", 2],
+      ["c/added.png", "added-1", 2],
+      ["z.png", "z-1", 1],
+    ]);
+    expect(secondMaps[2]).toEqual(firstMaps[2]);
+    expect(await t.run((ctx) => ctx.db.get(repositoryId))).toMatchObject({
+      indexStatus: "completed",
+      fileMapLayout: "path_v1",
+    });
   });
 
   it("stores every recognized text file for RAG and read_file", async () => {
@@ -1954,7 +2130,7 @@ describe("repository tree snapshot continuations", () => {
         rateLimitResume: true,
         rateLimitRetryToken: deferred!.indexRateLimitRetryToken!,
       }),
-    ).resolves.toMatchObject({ success: true, filesIndexed: 40 });
+    ).resolves.toMatchObject({ success: true, filesIndexed: 41 });
     const resumed = await t.run(async (ctx) => ({
       repository: await ctx.db.get(repositoryId),
       maps: await ctx.db
@@ -1962,7 +2138,7 @@ describe("repository tree snapshot continuations", () => {
         .withIndex("by_repository", (q) => q.eq("repositoryId", repositoryId))
         .collect(),
     }));
-    expect(resumed.repository?.indexStatus).toBe("indexing");
-    expect(resumed.maps).toHaveLength(40);
+    expect(resumed.repository?.indexStatus).toBe("completed");
+    expect(resumed.maps).toHaveLength(41);
   });
 });

@@ -5,6 +5,21 @@ import {
   isGitHubInstallationReady,
 } from "../github/installationAccess";
 
+export const INVITATION_TTL_MS = 14 * 24 * 60 * 60 * 1_000;
+
+export function invitationExpiresAt(
+  invitation: Pick<Doc<"invitations">, "createdAt" | "expiresAt">,
+): number {
+  return invitation.expiresAt ?? invitation.createdAt + INVITATION_TTL_MS;
+}
+
+export function isInvitationExpired(
+  invitation: Pick<Doc<"invitations">, "createdAt" | "expiresAt">,
+  now: number,
+): boolean {
+  return now >= invitationExpiresAt(invitation);
+}
+
 type InvitationRepositoryState = Pick<
   Doc<"repositories">,
   | "installationId"

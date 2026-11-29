@@ -53,6 +53,7 @@ vi.mock("react-i18next", () => ({
       return typeof value === "string" ? value : key;
     },
   }),
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
 }));
 
 vi.mock("../../src/components/Layout", () => ({

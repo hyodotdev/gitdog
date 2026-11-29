@@ -273,3 +273,22 @@ test("PR review settings accept old server defaults and strict booleans", () => 
     /true or false/,
   );
 });
+
+test("a setting added by a newer server is ignored on reads, never on writes", async (t) => {
+  const config = join(await fixture(t), "gitdog.json");
+  const api = apiFixture();
+  api.repo.settings.futureSetting = true;
+  const ui = new CaptureUi();
+  const project = new ProjectContext(api, ui, undefined, config);
+  await project.init("owner/repo");
+  const saved = JSON.parse(await readFile(config, "utf8"));
+  assert.deepEqual(saved.projects.default.settings, settings);
+  await project.configSet("requireApproval", "false");
+  await project.configPush(false, true);
+  assert.equal(api.repo.settings.requireApproval, false);
+  assert.equal("futureSetting" in api.calls.at(-2).args.settings, false);
+  await assert.rejects(
+    project.configSet("futureSetting", "true"),
+    /^Error: Unknown setting: futureSetting\./,
+  );
+});

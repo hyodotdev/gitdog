@@ -53,6 +53,10 @@ Go to: <https://github.com/settings/apps/new>
 - Discussions: Read & write
 - Metadata: Read-only (automatic)
 
+**Organization permissions (optional):**
+
+- Members: Read-only, with the **Organization** and **Member** events below
+
 **Account permissions:**
 
 - Email addresses: Read-only
@@ -68,6 +72,7 @@ Go to: <https://github.com/settings/apps/new>
 - ✅ Issue comments
 - ✅ Discussions
 - ✅ Discussion comments
+- Optional: Organization and Member (need the Members permission above)
 
 The `Repository` event keeps stored repository metadata current after
 repository metadata changes. Gitdog identifies rename and transfer events by
@@ -76,6 +81,19 @@ eligibility until the next live generation verification. `Installation` and
 `Installation repositories` events pause repositories when access is removed;
 an access-added event reactivates the existing row and schedules a fresh index.
 The `Push` event keeps the index current after default-branch commits.
+
+With the issue or discussion assistant on, new issues and discussions, and
+comments that mention the app, start assistant work. Content written by a bot
+is skipped. An edit is answered again after a 90-second wait, so a burst of
+edits is answered once, for the latest content. A GitHub user who starts more
+than 10 answers an hour, or 40 a day, on one repository (new issues,
+discussions, edits and follow-up mentions counted together, with the same
+limits as pull request commands) is paused there and accepted again within 24
+hours. An edit that only replaces an answer that has not started yet is not
+counted again. The repository owner and authors GitHub reports as the owner,
+an organization member or a collaborator are not limited. When the connected
+account runs out of tokens, Gitdog posts at most one notice a day per
+repository saying so.
 
 PR reviews are opt-in per repository. Enable **Pull request reviews** and retain
 **Approve before posting** to inspect proposals in Tickets. The GitHub App
@@ -86,7 +104,7 @@ immutable head/merge-base source and never execute pull-request code.
 Every changed file's head source is read. When a single review cannot hold
 them all, the rest are reviewed in coverage passes of their own, implementation
 files first; a batched review covers files through its groups instead. Passes
-stop at the account's token limit, at a provider error, or five minutes into
+stop at the account's token limit, at a provider error, or four minutes into
 the review, and the files left, or any whose candidate could not be
 validated, are reported as not fully reviewed. A candidate is
 dropped in verification only when the verifier quotes source that refutes it.
@@ -105,10 +123,10 @@ reviews run when the author or a collaborator comments
 review`; `@<app-slug> resolve` resolves Gitdog's threads and `@<app-slug> help`
 lists the commands; `gitdog reviews request|resolve` runs the same from the CLI.
 A command is a comment line that starts with the mention, or follows another review bot's command on the same line; in production, `@gitdogbot` (the app's former name), `@gitdogdev` and the `@gitdog` shorthand also work, for commands and for issue and discussion mentions. The pull request
-author can run every command except a full review, which needs a collaborator.
+author can run `review` and `help`; a full review and `resolve` need a collaborator.
 These arrive through the **Issue comments** event. A
 commenter who sends more than 10 commands an hour or 40 a day to one
-repository is paused there for 24 hours. A review keeps one status comment while it runs and removes it once the review is posted. Each single review also reads the pull request conversation (comments, review summaries and open threads, at most 8,000 characters, without Gitdog's own posts) and lists a reviewer's request the code does not make yet; such a request, an open thread from anyone or a reviewer's standing request for changes keeps a clean review from approving. When a review cannot finish, for example because the account ran out of tokens, its status comment says why; for automatic reviews Gitdog posts at most one such comment a day per pull request.
+repository is paused there for 24 hours. A review keeps one status comment while it runs and removes it once the review is posted. Each single review also reads the pull request conversation (comments, review summaries and open threads, at most 8,000 characters, without Gitdog's own posts) and lists a reviewer's request the code does not make yet; such a request, an open thread from anyone or a reviewer's standing request for changes keeps a clean review from approving. Only a pull request whose author has write access to the repository is approved, checked with GitHub before the review is posted; a clean review of anyone else's is posted as a comment. When a review cannot finish, for example because the account ran out of tokens, its status comment says why; for automatic reviews Gitdog posts at most one such comment a day per pull request.
 
 ### 6. Installation Settings
 
@@ -174,10 +192,13 @@ bunx convex env set GITHUB_APP_SLUG gitdogai --prod
 The backend fails closed for mentions and bot-authorship checks when this value
 is missing or invalid. Never configure both bot slugs in one deployment.
 
-GitHub Actions preview builds must use the repository secret
-`VITE_CONVEX_DEV_URL`. The preview workflow maps it to `VITE_CONVEX_URL` and
-pins `VITE_GITHUB_APP_SLUG=gitdogbot-dev`, so testing a pull request cannot
-authenticate against or mutate the production Convex deployment. Keep the
+GitHub Actions preview builds use the repository variable
+`VITE_CONVEX_DEV_URL` (a variable, not a secret: the URL ships in the preview
+bundle). The preview workflow maps it to `VITE_CONVEX_URL` and pins
+`VITE_GITHUB_APP_SLUG=gitdogbot-dev`, so testing a pull request cannot
+authenticate against or mutate the production Convex deployment. The job that
+builds the pull request receives no secrets; only the publish job, which never
+runs pull request code, receives the Firebase service account. Keep the
 production `VITE_CONVEX_URL` secret reserved for the main-branch deployment.
 
 When the frontend `VITE_GITHUB_APP_SLUG` variable is omitted, Gitdog defaults
@@ -222,6 +243,16 @@ Users can install the app on:
 - Any other organizations they have access to
 
 Each installation is separate with its own installation ID. All installations can be managed at <https://github.com/settings/installations>
+
+An organization installation stays bound to the GitHub account that installed
+it. Once a day Gitdog asks GitHub whether that account can still write to a
+repository of the installation (its collaborator permission, read with the
+Metadata permission). When two checks at least an hour apart say it cannot,
+the installation is paused like a suspended one: nothing is deleted, and it
+resumes by itself once the account can write again. A failed or rate-limited
+request never pauses an installation. An app with the optional Members
+permission and the Organization and Member events also runs this check as
+soon as that account's organization membership changes.
 
 Do not connect the same repository to both `gitdogai` and `gitdogbot-dev`.
 The placeholder `gitdogbot` app only holds the production app's former name;
@@ -274,7 +305,8 @@ For production deployment:
 
 ### Repositories not showing
 
-- Verify installation ID is saved: check Debug Info on `/repositories/connect`
+- Verify the installation is saved: `gitdog github installations` lists the
+  installations bound to your account
 - Check user has installed the app: <https://github.com/settings/installations>
 - Verify app has permission to access repositories
 

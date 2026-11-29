@@ -2,6 +2,7 @@
 const MAX_WALLET_ROWS = 100;
 import { query } from "../_generated/server";
 import { getAuthUserId } from "../_utils/auth";
+import { userError } from "../_utils/userError";
 import {
   PRICING,
   CHAT_MODELS,
@@ -12,6 +13,7 @@ import {
   getSafeQuotaTokenLimit,
   hasValidPurchasedTokenDebitCoverage,
   readBillingPeriodUsage,
+  readHeldReservationTokens,
   readQuotaTokenUsage,
 } from "../tokenUsage/quota";
 import {
@@ -41,17 +43,17 @@ export function calculateSafeBillingCosts(
     !Number.isSafeInteger(subscriptionCostCents) ||
     subscriptionCostCents < 0
   ) {
-    throw new Error(INVALID_USAGE_MESSAGE);
+    userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
   }
   const overageCostCents = Math.round(
     totalUsageCostCents * (overageTokens / tokensUsed),
   );
   if (!Number.isSafeInteger(overageCostCents) || overageCostCents < 0) {
-    throw new Error(INVALID_USAGE_MESSAGE);
+    userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
   }
   const totalCostCents = subscriptionCostCents + overageCostCents;
   if (!Number.isSafeInteger(totalCostCents)) {
-    throw new Error(INVALID_USAGE_MESSAGE);
+    userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
   }
   return { overageCostCents, totalCostCents };
 }
@@ -109,7 +111,7 @@ export const getCurrent = query({
     }
 
     const quota = await readEffectiveSubscriptionQuota(ctx, subscription, now);
-    if (!quota.verified) throw new Error(INVALID_USAGE_MESSAGE);
+    if (!quota.verified) userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
     const entitlement = quota.entitlement;
     let purchasedTokensDebited = 0;
     if (entitlement.plan === "free") {
@@ -118,7 +120,7 @@ export const getCurrent = query({
         periodStart: entitlement.periodStart,
         periodEndExclusive: entitlement.periodEnd,
       });
-      if (!usage.verified) throw new Error(INVALID_USAGE_MESSAGE);
+      if (!usage.verified) userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
       if (
         !hasValidPurchasedTokenDebitCoverage(
           usage.tokensUsed,
@@ -126,7 +128,7 @@ export const getCurrent = query({
           usage.purchasedTokensDebited,
         )
       ) {
-        throw new Error(INVALID_USAGE_MESSAGE);
+        userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
       }
       purchasedTokensDebited = usage.purchasedTokensDebited;
     }
@@ -239,7 +241,7 @@ export const calculateOverage = query({
     const subscription = await getSubscriptionForEntitlement(ctx, userId, now);
 
     const quota = await readEffectiveSubscriptionQuota(ctx, subscription, now);
-    if (!quota.verified) throw new Error(INVALID_USAGE_MESSAGE);
+    if (!quota.verified) userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
     const entitlement = quota.entitlement;
     const {
       plan,
@@ -255,7 +257,7 @@ export const calculateOverage = query({
       periodStart,
       periodEndExclusive: periodEnd,
     });
-    if (!usage.verified) throw new Error(INVALID_USAGE_MESSAGE);
+    if (!usage.verified) userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
     const {
       tokensUsed,
       totalCostCents: totalCostCentsFromUsage,
@@ -270,7 +272,7 @@ export const calculateOverage = query({
         purchasedTokensDebited,
       )
     ) {
-      throw new Error(INVALID_USAGE_MESSAGE);
+      userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
     }
     const debitedPurchasedCoverage =
       plan === "free" ? purchasedTokensDebited : 0;
@@ -279,7 +281,12 @@ export const calculateOverage = query({
       purchasedTokens,
       debitedPurchasedCoverage,
     );
-    if (totalCoveredTokens === null) throw new Error(INVALID_USAGE_MESSAGE);
+    if (totalCoveredTokens === null)
+      userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
+    // Quota checks count tokens held by unfinished requests as used.
+    const held = await readHeldReservationTokens(ctx, userId);
+    if (!held.verified) userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
+    const heldTokens = held.heldTokens;
     const subscriptionCostCents =
       plan === "pro" ? Math.round(PRICING.PRO_MONTHLY_PRICE * 100) : 0;
 
@@ -290,6 +297,7 @@ export const calculateOverage = query({
         purchasedTokens,
         purchasedTokensDebited: debitedPurchasedCoverage,
         tokensUsed: 0,
+        heldTokens,
         usedFromPurchased: 0,
         overageTokens: 0,
         overageCostCents: 0,
@@ -325,6 +333,7 @@ export const calculateOverage = query({
       purchasedTokens,
       purchasedTokensDebited: debitedPurchasedCoverage,
       tokensUsed,
+      heldTokens,
       usedFromPurchased,
       overageTokens,
       overageCostCents,

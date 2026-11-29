@@ -4,18 +4,19 @@ import { internal } from "../_generated/api";
 import { v } from "convex/values";
 import {
   COMMAND_PAUSE_MS,
-  COMMANDS_PER_DAY,
-  COMMANDS_PER_HOUR,
+  QUOTA_FAILURE_KINDS,
+  reviewFailureKindValidator,
 } from "./commands";
 import {
   getExactGitHubInstallation,
   isGitHubInstallationReady,
 } from "../github/installationAccess";
+import { readTriggerLimit } from "../githubTriggers/limits";
 import { hasCurrentLegalAttestation } from "../users/legal";
 import { checkAccountTokenAllowance } from "../subscriptions/internalQuery";
 import { isUsableProviderKey } from "../providerApiKeys/usability";
 import { settleThenGrantTrialCredit } from "../subscriptions/credit";
-import type { ReviewQuotaRefusal } from "./errors";
+import { REVIEW_QUOTA_FAILURES, type ReviewQuotaRefusal } from "./errors";
 import {
   MAX_OPEN_REQUESTS,
   findingBody,
@@ -25,15 +26,14 @@ import {
   reviewBatchProgressValidator,
   reviewSummary,
 } from "./review";
-import { isBotPullRequestAuthor, REVIEW_BATCH_TOKEN_ESTIMATE } from "./github";
+import { isBotPullRequestAuthor, reviewBatchTokenEstimate } from "./github";
 import { REVIEW_TRACE_RETENTION_MS, reviewTraceStepValidator } from "./records";
+import {
+  openRequestValidator,
+  snapshotValidator,
+  type ReviewProposal,
+} from "./proposal";
 
-const snapshotValidator = v.object({
-  headSha: v.string(),
-  baseSha: v.string(),
-  title: v.string(),
-  body: v.string(),
-});
 const SUPERSEDED_REVIEW =
   "Pull request changed or closed; this review is superseded";
 
@@ -65,14 +65,6 @@ const ENDED_BATCH = {
   reviewQuotaHold: undefined,
 };
 const MAX_QUOTA_HOLDS = 50;
-// User-facing failure for each quota refusal, shared with generation.
-export const REVIEW_QUOTA_FAILURES: Record<ReviewQuotaRefusal, string> = {
-  insufficient:
-    "Not enough tokens remain for this pull request review. No review was published.",
-  unverified:
-    "The token balance could not be verified for this pull request review. No review was published.",
-  busy: "Too many batched reviews are in progress for this account. No review was published.",
-};
 
 // Title and description edits do not change what a review of a commit covers.
 function sameCommit(
@@ -760,12 +752,17 @@ async function checkBatchQuota(
       message:
         "Too many batched reviews are in progress for this account. Retry after some of them finish.",
     };
+  // Tokens held by in-flight reservations are not subtracted: most belong to
+  // batched reviews whose `reviewQuotaHold` is subtracted below, and counting
+  // both would refuse reviews the account can pay for. The allowance above
+  // still refuses an account whose reservations reach its limit, and each
+  // batch's own model call is reserved against the limit when it runs.
   const remaining =
     allowance.allowed && "tokenLimit" in allowance
       ? Math.max(0, allowance.tokenLimit - allowance.tokensUsed)
       : 0;
   const available = Math.max(0, remaining - held);
-  const required = batches * REVIEW_BATCH_TOKEN_ESTIMATE;
+  const required = batches * reviewBatchTokenEstimate();
   if (available < required)
     return {
       ok: false,
@@ -848,7 +845,7 @@ export const reserveBatchedReviewQuota = internalMutation({
     if (quota.hold)
       await ctx.db.patch(action._id, {
         reviewQuotaUserId: ticket.userId,
-        reviewQuotaHold: args.batches * REVIEW_BATCH_TOKEN_ESTIMATE,
+        reviewQuotaHold: args.batches * reviewBatchTokenEstimate(),
       });
     return { reserved: true };
   },
@@ -859,24 +856,23 @@ export const propose = internalMutation({
     actionId: v.id("ticketActions"),
     source: snapshotValidator,
     findings: v.array(findingValidator),
-    openRequests: v.optional(
-      v.array(v.object({ author: v.string(), request: v.string() })),
-    ),
+    openRequests: v.optional(v.array(openRequestValidator)),
     excludedPaths: v.array(v.string()),
     refusedPaths: v.optional(v.array(v.string())),
-    refusalCategories: v.optional(v.array(v.string())),
     fallbackFiles: v.optional(v.number()),
     filesRead: v.array(v.string()),
     page: v.optional(v.number()),
     group: v.optional(v.number()),
     next: v.optional(v.object({ page: v.number(), group: v.number() })),
     batchProgress: v.optional(reviewBatchProgressValidator),
-    // A single review's finding count when more were found than kept.
+    // The fields below describe a single (non-batched) review; a batch
+    // carries its own in batchProgress.
+    // The finding count when more were found than kept.
     findingCount: v.optional(v.number()),
-    // Coverage of a single (non-batched) review; batches carry their own.
     // The merge base the review compared against, so a later push can tell
     // whether a merge of the base branch brought new changes into the diff.
     mergeBaseSha: v.optional(v.string()),
+    refusalCategories: v.optional(v.array(v.string())),
     coverage: v.optional(
       v.object({
         changedFiles: v.number(),
@@ -914,7 +910,7 @@ export const propose = internalMutation({
     const batch = args.batchProgress;
     if (batch && args.next) {
       const { page, group } = args.next;
-      const hold = batch.remainingBatches * REVIEW_BATCH_TOKEN_ESTIMATE;
+      const hold = batch.remainingBatches * reviewBatchTokenEstimate();
       // A page that split into more groups than estimated needs more tokens:
       // check again and stop now rather than at the account limit.
       if (action.reviewQuotaUserId && hold > (action.reviewQuotaHold ?? 0)) {
@@ -929,6 +925,7 @@ export const propose = internalMutation({
             ...ENDED_BATCH,
             status: "failed",
             errorMessage: REVIEW_QUOTA_FAILURES[quota.reason],
+            reviewFailureKind: QUOTA_FAILURE_KINDS[quota.reason],
             reviewFailureDetails: `Stage · Token quota check (review batch ${page})\nReason · ${quota.message}`,
             completedAt: Date.now(),
           });
@@ -1010,71 +1007,74 @@ export const propose = internalMutation({
     // approve, so "@gitdogai review" restores an approval a push such as a
     // base merge withdrew.
     const unpublished = verificationOnly || (nothingNew && !coverageComplete);
+    // A batch carries its merge base and refusal categories in its progress.
+    const mergeBaseSha = batch?.mergeBaseSha ?? args.mergeBaseSha;
+    const refusalCategories =
+      batch?.refusalCategories ?? args.refusalCategories;
+    const proposedChanges: ReviewProposal = {
+      source: args.source,
+      ...(batch
+        ? {
+            batchCount: batch.batchCount,
+            findingCount: batch.findingCount,
+            changedFiles: batch.changedFiles,
+            uncoveredFiles: batch.uncoveredFiles,
+            coverageLimited: batch.coverageLimited,
+            ...(batch.scope ? { reviewedSince: batch.scope.since } : {}),
+          }
+        : args.coverage
+          ? {
+              changedFiles: args.coverage.changedFiles,
+              uncoveredFiles: args.coverage.uncoveredFiles,
+              ...(args.coverage.since
+                ? { reviewedSince: args.coverage.since }
+                : {}),
+              ...(args.findingCount !== undefined
+                ? { findingCount: args.findingCount }
+                : {}),
+            }
+          : {}),
+      findings: args.findings,
+      ...(openRequests.length ? { openRequests } : {}),
+      excludedPaths: args.excludedPaths,
+      ...(args.refusedPaths?.length ? { refusedPaths: args.refusedPaths } : {}),
+      ...(refusalCategories?.length
+        ? { refusalCategories: refusalCategories }
+        : {}),
+      ...(args.fallbackFiles ? { fallbackFiles: args.fallbackFiles } : {}),
+      filesRead: args.filesRead,
+      ...(mergeBaseSha ? { mergeBaseSha } : {}),
+      coverageComplete,
+      // Approvers preview the posted summary and every finding, which a
+      // batched review posts inline like a single one.
+      suggestedResponse: [
+        reviewSummary(
+          batch?.findingCount ?? args.findingCount ?? args.findings.length,
+          args.source.headSha,
+          coverage,
+          [
+            ...((batch?.findingCount ?? args.findingCount ?? 0) >
+            args.findings.length
+              ? [
+                  `Showing the ${args.findings.length} highest-priority findings out of ${batch?.findingCount ?? args.findingCount}.`,
+                ]
+              : []),
+            ...refusalNotes(
+              args.refusedPaths,
+              refusalCategories,
+              args.fallbackFiles,
+            ),
+            ...openRequestNotes(openRequests),
+          ],
+        ),
+        ...args.findings.map(
+          (f) => `${f.path}:${f.line}\n${findingBody(f, suggestions)}`,
+        ),
+      ].join("\n\n"),
+    };
     await ctx.db.patch(action._id, {
       ...ENDED_BATCH,
-      proposedChanges: {
-        source: args.source,
-        ...(batch
-          ? {
-              batchCount: batch.batchCount,
-              findingCount: batch.findingCount,
-              changedFiles: batch.changedFiles,
-              uncoveredFiles: batch.uncoveredFiles,
-              coverageLimited: batch.coverageLimited,
-              ...(batch.scope ? { reviewedSince: batch.scope.since } : {}),
-            }
-          : args.coverage
-            ? {
-                changedFiles: args.coverage.changedFiles,
-                uncoveredFiles: args.coverage.uncoveredFiles,
-                ...(args.coverage.since
-                  ? { reviewedSince: args.coverage.since }
-                  : {}),
-                ...(args.findingCount !== undefined
-                  ? { findingCount: args.findingCount }
-                  : {}),
-              }
-            : {}),
-        findings: args.findings,
-        ...(openRequests.length ? { openRequests } : {}),
-        excludedPaths: args.excludedPaths,
-        ...(args.refusedPaths?.length
-          ? { refusedPaths: args.refusedPaths }
-          : {}),
-        ...(args.refusalCategories?.length
-          ? { refusalCategories: args.refusalCategories }
-          : {}),
-        ...(args.fallbackFiles ? { fallbackFiles: args.fallbackFiles } : {}),
-        filesRead: args.filesRead,
-        ...(args.mergeBaseSha ? { mergeBaseSha: args.mergeBaseSha } : {}),
-        coverageComplete,
-        // Approvers preview the posted summary and every finding, which a
-        // batched review posts inline like a single one.
-        suggestedResponse: [
-          reviewSummary(
-            batch?.findingCount ?? args.findingCount ?? args.findings.length,
-            args.source.headSha,
-            coverage,
-            [
-              ...((batch?.findingCount ?? args.findingCount ?? 0) >
-              args.findings.length
-                ? [
-                    `Showing the ${args.findings.length} highest-priority findings out of ${batch?.findingCount ?? args.findingCount}.`,
-                  ]
-                : []),
-              ...refusalNotes(
-                args.refusedPaths,
-                args.refusalCategories,
-                args.fallbackFiles,
-              ),
-              ...openRequestNotes(openRequests),
-            ],
-          ),
-          ...args.findings.map(
-            (f) => `${f.path}:${f.line}\n${findingBody(f, suggestions)}`,
-          ),
-        ].join("\n\n"),
-      },
+      proposedChanges,
       // The no-findings summary is fixed text, so it needs no approval.
       status: unpublished
         ? "completed"
@@ -1206,6 +1206,7 @@ export const finish = internalMutation({
     group: v.optional(v.number()),
     error: v.optional(v.string()),
     reviewFailureDetails: v.optional(v.string()),
+    reviewFailureKind: v.optional(reviewFailureKindValidator),
     reviewId: v.optional(v.number()),
     reviewUrl: v.optional(v.string()),
     // Whether every finding of the post became its own review thread.
@@ -1242,6 +1243,7 @@ export const finish = internalMutation({
       ...ENDED_BATCH,
       errorMessage: args.error,
       reviewFailureDetails: args.error ? args.reviewFailureDetails : undefined,
+      reviewFailureKind: args.error ? args.reviewFailureKind : undefined,
       completedAt: Date.now(),
       executionResult: args.reviewId
         ? {
@@ -1286,10 +1288,13 @@ export const expire = internalMutation({
               reviewFailureDetails: `Stage · Review batch ${args.page}${args.group ? `, part ${args.group + 1}` : ""}\nReason · Review exceeded its processing deadline.`,
             }
           : {}),
-        errorMessage:
-          action.executionClaimedAt === undefined
-            ? "Review exceeded its processing deadline"
-            : "GitHub publication outcome requires inspection; automatic retries are disabled",
+        ...(action.executionClaimedAt === undefined
+          ? { errorMessage: "Review exceeded its processing deadline" }
+          : {
+              errorMessage:
+                "GitHub publication outcome requires inspection; automatic retries are disabled",
+              reviewFailureKind: "publication_unconfirmed" as const,
+            }),
       });
     if (action) {
       // Only an expiry that ended the review changes what the comment says.
@@ -1392,32 +1397,29 @@ export const recordCommand = internalMutation({
       .first();
     if (seen) return "duplicate" as const;
     const now = Date.now();
-    const recent = await ctx.db
-      .query("pullRequestCommands")
-      .withIndex("by_repository_user", (q) =>
-        q
-          .eq("repositoryId", args.repositoryId)
-          .eq("githubUserId", args.githubUserId)
-          .gt("createdAt", now - COMMAND_PAUSE_MS),
-      )
-      .take(COMMANDS_PER_DAY + 1);
-    if (recent.some((row) => row.outcome === "paused"))
-      return "paused" as const;
-    const lastHour = recent.filter((row) => row.createdAt > now - 60 * 60_000);
-    const pause =
-      lastHour.length >= COMMANDS_PER_HOUR || recent.length >= COMMANDS_PER_DAY;
+    const limit = await readTriggerLimit(
+      ctx,
+      "pullRequestCommands",
+      args.repositoryId,
+      args.githubUserId,
+      now,
+    );
+    if (limit === "paused") return "paused" as const;
+    const pause = limit === "pause_now";
     await ctx.db.insert("pullRequestCommands", {
       ...args,
       outcome: pause ? "paused" : "accepted",
       createdAt: now,
     });
+    const refused =
+      args.command === "resolve" ? "resolve_not_allowed" : "not_allowed";
     await ctx.scheduler.runAfter(
       0,
       internal.pullRequests.internalAction.runCommand,
       {
         repositoryId: args.repositoryId,
         number: args.githubNumber,
-        command: pause ? "pause_now" : allowed ? args.command : "not_allowed",
+        command: pause ? "pause_now" : allowed ? args.command : refused,
         login,
       },
     );
@@ -1497,6 +1499,7 @@ export const recordStatusComment = internalMutation({
 export const recordReview = internalMutation({
   args: {
     actionId: v.id("ticketActions"),
+    repositoryId: v.id("repositories"),
     page: v.optional(v.number()),
     group: v.optional(v.number()),
     kind: v.union(
@@ -1531,16 +1534,12 @@ export const recordReview = internalMutation({
     openRequests: v.number(),
     trace: v.array(reviewTraceStepValidator),
   },
+  // Reads nothing, so it never conflicts with the review it records.
   handler: async (ctx, args) => {
-    const action = await ctx.db.get(args.actionId);
-    if (!action || action.actionType !== "review") return;
-    const ticket = await ctx.db.get(action.ticketId);
-    if (!ticket?.repositoryId) return;
     const now = Date.now();
     const { trace, ...counts } = args;
     await ctx.db.insert("reviewRecords", {
       ...counts,
-      repositoryId: ticket.repositoryId,
       ...(trace.length
         ? { trace, traceExpiresAt: now + REVIEW_TRACE_RETENTION_MS }
         : {}),
