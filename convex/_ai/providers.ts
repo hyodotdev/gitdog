@@ -677,6 +677,9 @@ export class OpenAIProvider implements AiProvider {
 export class CreditFallbackProvider implements AiProvider {
   private active: AiProvider;
   private callIndex = 0;
+  // Out of credit stays out of credit for the rest of a run, so later calls
+  // skip the primary instead of asking it again.
+  private primaryExhausted = false;
   constructor(
     readonly primary: AiProvider,
     readonly fallback: AiProvider,
@@ -714,7 +717,7 @@ export class CreditFallbackProvider implements AiProvider {
       ...options,
       billingLabel: options?.billingLabel ?? `route/${this.callIndex++}`,
     };
-    if (this.primaryEnabled()) {
+    if (this.primaryEnabled() && !this.primaryExhausted) {
       try {
         this.active = this.primary;
         const result = await this.primary.chat(messages, callOptions);
@@ -724,6 +727,7 @@ export class CreditFallbackProvider implements AiProvider {
       } catch (error) {
         if (!(error instanceof ChatProviderRequestError) || !error.canFallback)
           throw error;
+        this.primaryExhausted = error.options.creditExhausted === true;
       }
     }
     this.active = this.fallback;

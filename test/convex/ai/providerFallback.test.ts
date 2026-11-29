@@ -274,26 +274,35 @@ describe("credit fallback and exclusive Claude deadline", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("uses OpenAI when no Claude key is configured and retries Claude on a later request", async () => {
+  it("uses OpenAI when no Claude key is configured", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(openai());
     await new CreditFallbackProvider(
       new ClaudeProvider(""),
       new OpenAIProvider("test"),
     ).chat(messages);
     expect(fetch).toHaveBeenCalledTimes(1);
-    fetch
-      .mockClear()
+  });
+
+  it("skips Claude for the rest of a run once its credit is exhausted", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         Response.json({ error: { type: "billing_error" } }, { status: 402 }),
       )
+      .mockResolvedValueOnce(openai())
       .mockResolvedValueOnce(openai())
       .mockResolvedValueOnce(claude());
     const provider = router();
     await provider.chat(messages);
     await provider.chat(messages);
-    expect(provider.providerId).toBe("anthropic");
+    expect(provider.providerId).toBe("openai");
+    // The next run asks Claude again.
+    const next = router();
+    await next.chat(messages);
+    expect(next.providerId).toBe("anthropic");
     expect(fetch.mock.calls.map((c) => String(c[0]))).toEqual([
       "https://api.anthropic.com/v1/messages",
+      "https://api.openai.com/v1/responses",
       "https://api.openai.com/v1/responses",
       "https://api.anthropic.com/v1/messages",
     ]);
