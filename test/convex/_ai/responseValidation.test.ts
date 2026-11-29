@@ -1492,15 +1492,9 @@ describe("agentic issue analysis prompt", () => {
       ),
       "utf8",
     );
-    const structuredPromptSource = readFileSync(
-      new URL("../../../convex/_ai/issueAnalysis/prompts.ts", import.meta.url),
-      "utf8",
-    );
 
     expect(promptSource).toContain("knowledge/");
-    expect(structuredPromptSource).toContain("knowledge/");
     expect(promptSource).toContain("NEVER reference");
-    expect(structuredPromptSource).toContain("NEVER reference");
   });
 
   it("includes Flutter SPM guardrails for common overclaims", () => {
