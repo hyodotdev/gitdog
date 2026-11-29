@@ -44,7 +44,9 @@ const CHAT_RESERVATION_RETENTION_MS = 24 * 60 * 60 * 1_000;
 const CHAT_RESERVATION_CLEANUP_LIMIT = 100;
 const CHAT_USAGE_MUTATION_MAX_ATTEMPTS = 3;
 const CHAT_USAGE_MUTATION_RETRY_BASE_DELAY_MS = 100;
-const ACTIVE_PROVIDER_POLL_MS = 2_000;
+// Each wait for another request's provider slot re-runs the reservation
+// mutation, so later polls are spaced further apart.
+const ACTIVE_PROVIDER_POLL_DELAYS_MS = [2_000, 5_000, 10_000];
 const CHAT_SETTLEMENT_RECOVERY_INTERVAL_MS = 5 * 60 * 1_000;
 const CHAT_SETTLEMENT_RECOVERY_LIMIT = 100;
 const CHAT_SETTLEMENT_INITIAL_DELAY_MS = 1_000;
@@ -2716,9 +2718,14 @@ export function createMeteredProvider(
   }
   let fallbackCallIndex = 0;
   let activeProviderWaitMs = args.activeProviderWaitMs ?? 0;
-  const waitForActiveProvider = async (): Promise<boolean> => {
+  const waitForActiveProvider = async (poll: number): Promise<boolean> => {
     if (activeProviderWaitMs <= 0) return false;
-    const delay = Math.min(ACTIVE_PROVIDER_POLL_MS, activeProviderWaitMs);
+    const delay = Math.min(
+      ACTIVE_PROVIDER_POLL_DELAYS_MS[
+        Math.min(poll, ACTIVE_PROVIDER_POLL_DELAYS_MS.length - 1)
+      ],
+      activeProviderWaitMs,
+    );
     activeProviderWaitMs -= delay;
     await new Promise((resolve) => setTimeout(resolve, delay));
     return true;
@@ -2764,10 +2771,11 @@ export function createMeteredProvider(
           ...limits,
         });
       let reservation = await reserve();
+      let polls = 0;
       while (
         !reservation.allowed &&
         reservation.reason === "provider_attempt_in_progress" &&
-        (await waitForActiveProvider())
+        (await waitForActiveProvider(polls++))
       ) {
         reservation = await reserve();
       }
@@ -2800,7 +2808,7 @@ export function createMeteredProvider(
         while (
           !providerStart.started &&
           providerStart.reason === "provider_attempt_in_progress" &&
-          (await waitForActiveProvider())
+          (await waitForActiveProvider(polls++))
         ) {
           providerStart = await startProvider();
         }

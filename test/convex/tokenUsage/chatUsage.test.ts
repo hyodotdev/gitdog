@@ -3298,19 +3298,24 @@ it("keeps a deadline-crossing in-flight request retryable without dispatching an
 });
 
 it("waits for another request on the account when given a wait budget", async () => {
-  // Only the wait poll is held back; convex-test keeps its real timers.
-  const polls: Array<() => void> = [];
+  // Only the wait polls are held back; convex-test keeps its real timers.
+  const pollDelays = [2_000, 5_000, 10_000];
+  const polls: Array<{ delay: number; resume: () => void }> = [];
   const realSetTimeout = globalThis.setTimeout;
+  /** Let the next poll proceed and return how long it asked to wait. */
   const poll = async () => {
     await vi.waitFor(() => expect(polls.length).toBeGreaterThan(0));
-    polls.shift()?.();
+    const next = polls.shift()!;
+    next.resume();
+    return next.delay;
   };
   vi.spyOn(globalThis, "setTimeout").mockImplementation(((
     callback: () => void,
     delay?: number,
   ) => {
-    if (delay !== 2_000) return realSetTimeout(callback, delay);
-    polls.push(callback);
+    if (delay === undefined || !pollDelays.includes(delay))
+      return realSetTimeout(callback, delay);
+    polls.push({ delay, resume: callback });
     return 0;
   }) as typeof setTimeout);
   try {
@@ -3361,21 +3366,22 @@ it("waits for another request on the account when given a wait budget", async ()
     await expect(second()).rejects.toMatchObject({
       reason: "provider_attempt_in_progress",
     });
+    // The second poll would back off to five seconds, but the budget only
+    // has two left.
     const expired = expect(second(4_000)).rejects.toMatchObject({
       reason: "provider_attempt_in_progress",
     });
-    await poll();
-    await poll();
+    expect([await poll(), await poll()]).toEqual([2_000, 2_000]);
     await expired;
     expect(fast).not.toHaveBeenCalled();
 
-    const waiting = second(10_000);
-    await poll();
+    const waiting = second(17_000);
+    expect([await poll(), await poll()]).toEqual([2_000, 5_000]);
     await vi.waitFor(() => expect(polls).toHaveLength(1));
     expect(fast).not.toHaveBeenCalled();
     finishFirst();
     await first;
-    await poll();
+    expect(await poll()).toBe(10_000);
     await expect(waiting).resolves.toMatchObject({
       providerRequestId: "second",
     });
