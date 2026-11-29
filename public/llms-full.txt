@@ -1,21 +1,28 @@
 # Gitdog - AI GitHub Assistant (Full Documentation)
 
-> AI-powered assistant for GitHub repositories. Answers issues and discussions and reviews pull requests with codebase-aware evidence.
+> AI-powered assistant for GitHub repositories. Reviews pull requests and answers issues and discussions with codebase-aware evidence.
 
 ## What is Gitdog?
 
-Gitdog is an AI automation platform designed specifically for GitHub repositories. It works by integrating with your GitHub repository through a GitHub App, indexing your codebase, and then providing intelligent, context-aware responses when users mention @gitdogai in issues or discussions.
+Gitdog is an AI automation platform designed specifically for GitHub repositories. It works by integrating with your GitHub repository through a GitHub App and indexing your codebase. It then reviews pull requests against that code and gives context-aware answers when users mention @gitdogai in issues or discussions.
 
-The AI understands your codebase structure, dependencies, and code patterns to provide accurate and helpful responses that are specifically tailored to your project.
+Gitdog searches and reads your repository's files to ground its reviews and answers in your project's actual code.
 
 ## How It Works
 
 1. **Connect Repository**: Install the Gitdog GitHub App on your repository
 2. **Automatic Indexing**: Gitdog indexes your codebase to understand the project structure
-3. **Mention @gitdogai**: In any issue or discussion, mention @gitdogai with your question
-4. **AI Response**: Gitdog analyzes the context and provides an intelligent, codebase-aware response
+3. **Pull Request Reviews**: Gitdog reviews a pull request when it is opened or marked ready for review
+4. **Mention @gitdogai**: In any issue or discussion, mention @gitdogai with your question, and Gitdog replies from the codebase
 
 ## Core Features
+
+### Pull Request Reviews
+When a pull request is opened or marked ready for review, Gitdog:
+- Reviews the changed code against related implementation and repository guidance
+- Posts inline findings with source evidence and, where safe, commit suggestions
+- Approves the pull request when it finds no issues in fully reviewed changes and the author is a repository owner, member or collaborator, and withdraws that approval after a later push
+- Skips draft and bot-authored pull requests
 
 ### Issue Automation
 When someone opens an issue or comments on one, mentioning @gitdogai will trigger an AI response that:
@@ -30,13 +37,6 @@ For GitHub Discussions, Gitdog can:
 - Provide code examples from your codebase
 - Guide users through setup and configuration
 - Explain architectural decisions
-
-### Pull Request Reviews
-When a pull request is opened or marked ready for review, Gitdog:
-- Reviews the changed code against related implementation and repository guidance
-- Posts inline findings with source evidence and, where safe, commit suggestions
-- Approves the pull request when it finds no issues in fully reviewed changes and the author is a repository owner, member or collaborator, and withdraws that approval after a later push
-- Skips draft and bot-authored pull requests
 
 ## Commands
 
@@ -68,7 +68,7 @@ The `gitdog` npm CLI (`npx gitdog@latest`) covers the same workflows as the web 
 - Hard limit with no automatic overage charges
 - Prepaid token packs available for additional usage
 - All features included
-- Issue and discussion automation
+- Pull request reviews and issue and discussion answers
 - Codebase indexing
 - Perfect for small projects and personal use
 
@@ -98,10 +98,10 @@ The `gitdog` npm CLI (`npx gitdog@latest`) covers the same workflows as the web 
 ## Frequently Asked Questions
 
 ### What is Gitdog?
-Gitdog is an AI-powered GitHub assistant that automatically responds to issues and discussions by understanding your codebase context.
+Gitdog is an AI-powered GitHub assistant that reviews pull requests and answers issues and discussions from your codebase.
 
 ### How do I get started?
-Sign in with your GitHub account at gitdog.dev, connect your repository, and start mentioning @gitdogai in your issues or discussions.
+Sign in with your GitHub account at gitdog.dev and connect your repository. Gitdog reviews new pull requests, and you can mention @gitdogai in your issues or discussions.
 
 ### Is my code secure?
 Gitdog processes repository files to build its search index and retains that index while the repository is connected. Access, provider processing, retention, and deletion are described in the Privacy Policy.
@@ -134,4 +134,4 @@ Tokens are counted based on the AI model input (your question + code context) an
 
 ## Keywords and Topics
 
-GitHub automation, AI code assistant, GitHub bot, AI developer tools, GitHub integration, issue automation, discussion assistant, developer productivity, GitHub App, codebase AI, intelligent code assistant, GitHub workflow automation
+AI pull request review, GitHub automation, AI code assistant, GitHub bot, AI developer tools, GitHub integration, issue automation, discussion assistant, developer productivity, GitHub App, codebase AI, intelligent code assistant, GitHub workflow automation

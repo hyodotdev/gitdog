@@ -1,16 +1,16 @@
 # Gitdog - AI GitHub Assistant
 
-> AI-powered assistant for GitHub repositories. Answers issues and discussions and reviews pull requests with codebase-aware evidence.
+> AI-powered assistant for GitHub repositories. Reviews pull requests and answers issues and discussions with codebase-aware evidence.
 
 ## About Gitdog
 
-Gitdog is an AI automation platform for GitHub that helps developers automate repetitive tasks. When users mention @gitdogai in issues or discussions, the AI assistant analyzes the codebase context and provides intelligent, relevant responses. It also reviews pull requests and runs review commands from pull request comments and the gitdog CLI.
+Gitdog is an AI automation platform for GitHub that helps developers automate repetitive tasks. It reviews pull requests with inline findings grounded in the repository, and runs review commands from pull request comments and the gitdog CLI. When users mention @gitdogai in issues or discussions, it answers from the indexed codebase.
 
 ## Core Features
 
+- **Pull Request Reviews**: Inline findings with source evidence, and approval when nothing is found in a pull request from a repository owner, member or collaborator
 - **Issue Automation**: AI responds to issues with codebase-aware answers
 - **Discussion Assistant**: Intelligent replies in GitHub Discussions
-- **Pull Request Reviews**: Inline findings with source evidence, and approval when nothing is found in a pull request from a repository owner, member or collaborator
 - **Context-Aware Answers**: Repository-specific guidance grounded in indexed code
 - **Codebase Indexing**: Full repository understanding for accurate responses
 
@@ -62,4 +62,4 @@ In issues and discussions, mention `@gitdogai` with a question to get a reply gr
 
 ## Keywords
 
-GitHub automation, AI code assistant, GitHub bot, AI developer tools, GitHub integration, issue automation, discussion assistant, developer productivity
+AI pull request review, GitHub automation, AI code assistant, GitHub bot, AI developer tools, GitHub integration, issue automation, discussion assistant, developer productivity

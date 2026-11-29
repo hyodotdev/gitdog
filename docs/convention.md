@@ -411,7 +411,7 @@ if (isError) return <Error message={error} />;
   - **UI components** (buttons, inputs, indicators) → `src/components/uis/`
     - Examples: `LoadingIndicator.tsx`, `Button.tsx`, `Modal.tsx`, `Toast.tsx`
   - **Layouts and shared feature components** → `src/components/`
-    - Examples: `Layout.tsx`, `AdminLayout.tsx`, `UpgradeModal.tsx`
+    - Examples: `Layout.tsx`, `AdminLayout.tsx`, `InviteMemberModal.tsx`
 - Keep one component per file
 - Example:
 
