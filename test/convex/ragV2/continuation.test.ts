@@ -10,7 +10,6 @@ import {
   internalMutation,
   internalQuery,
 } from "../../../convex/_generated/server";
-import { EMBEDDING_DIMENSIONS } from "../../../convex/_ai/legacyEmbeddings";
 import {
   getUtf8ByteLength,
   MAX_RAG_CHUNK_CODE_BYTES,
@@ -69,40 +68,6 @@ const multibyteLongLineFileContent = `export function localized() { return "${"í
 const embeddingErrorFileContent = "export const value = 1;";
 
 const EMBEDDING_ENDPOINT = "https://api.openai.com/v1/embeddings";
-
-type BatchRequestBody = {
-  model: string;
-  input: string[];
-  dimensions: number;
-};
-
-function parseBatchRequest(init?: RequestInit): BatchRequestBody {
-  return JSON.parse(String(init?.body)) as BatchRequestBody;
-}
-
-function createVector(seed = 0): Array<number> {
-  return Array.from(
-    { length: EMBEDDING_DIMENSIONS },
-    (_, index) => seed + index / 10_000,
-  );
-}
-
-function createBatchResponse(
-  count: number,
-  tokens = Math.max(1, count),
-): Response {
-  return new Response(
-    JSON.stringify({
-      model: EMBEDDING_MODEL,
-      data: Array.from({ length: count }, (_, index) => ({
-        index,
-        embedding: createVector(index + 1),
-      })),
-      usage: { prompt_tokens: tokens, total_tokens: tokens },
-    }),
-    { status: 200, headers: { "Content-Type": "application/json" } },
-  );
-}
 
 const getById = internalQuery({
   args: { repositoryId: v.id("repositories") },
@@ -560,37 +525,33 @@ describe("RAG embedding work continuations", () => {
       );
       let sourceRequests = 0;
       let embeddingRequests = 0;
-      globalThis.fetch = vi.fn(
-        async (input: string | URL | Request, init?: RequestInit) => {
-          const url =
-            typeof input === "string"
-              ? input
-              : input instanceof URL
-                ? input.toString()
-                : input.url;
+      globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
 
-          if (url === "https://storage.test/embedding-error.ts") {
-            sourceRequests++;
-            if (sourceRequests === 1) {
-              if (failure === "503") {
-                return new Response("temporarily unavailable", {
-                  status: 503,
-                });
-              }
-              throw new Error("source request timed out");
+        if (url === "https://storage.test/embedding-error.ts") {
+          sourceRequests++;
+          if (sourceRequests === 1) {
+            if (failure === "503") {
+              return new Response("temporarily unavailable", {
+                status: 503,
+              });
             }
-            return new Response(embeddingErrorFileContent, { status: 200 });
+            throw new Error("source request timed out");
           }
+          return new Response(embeddingErrorFileContent, { status: 200 });
+        }
 
-          if (url === EMBEDDING_ENDPOINT) {
-            embeddingRequests++;
-            const body = parseBatchRequest(init);
-            return createBatchResponse(body.input.length);
-          }
+        if (url === EMBEDDING_ENDPOINT) {
+          embeddingRequests++;
+        }
 
-          throw new Error(`Unexpected fetch: ${url}`);
-        },
-      ) as unknown as typeof fetch;
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as unknown as typeof fetch;
       vi.spyOn(console, "warn").mockImplementation(() => {});
 
       const firstAttempt = await t.action(
@@ -714,33 +675,25 @@ describe("RAG embedding work continuations", () => {
   it("stores every chunk batch of a large file in one run", async () => {
     const t = convexTest(schema, modules);
     const repositoryId = await insertRepository(t, "pending", 3, "chunked");
-    const embeddingBatchSizes: Array<number> = [];
-    const fetchMock = vi.fn(
-      async (input: string | URL | Request, init?: RequestInit) => {
-        const url =
-          typeof input === "string"
-            ? input
-            : input instanceof URL
-              ? input.toString()
-              : input.url;
+    let embeddingRequests = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
 
-        if (url === "https://storage.test/chunked.ts") {
-          return new Response(chunkedFileContent, { status: 200 });
-        }
+      if (url === "https://storage.test/chunked.ts") {
+        return new Response(chunkedFileContent, { status: 200 });
+      }
 
-        if (url === EMBEDDING_ENDPOINT) {
-          const body = parseBatchRequest(init);
-          embeddingBatchSizes.push(body.input.length);
-          expect(body).toMatchObject({
-            model: EMBEDDING_MODEL,
-            dimensions: EMBEDDING_DIMENSIONS,
-          });
-          return createBatchResponse(body.input.length);
-        }
+      if (url === EMBEDDING_ENDPOINT) {
+        embeddingRequests++;
+      }
 
-        throw new Error(`Unexpected fetch: ${url}`);
-      },
-    );
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const firstBatch = await t.action(
@@ -806,7 +759,7 @@ describe("RAG embedding work continuations", () => {
           chunk.embedding === undefined && chunk.embeddingKey === undefined,
       ),
     ).toBe(true);
-    expect(embeddingBatchSizes).toEqual([]);
+    expect(embeddingRequests).toBe(0);
   });
 
   it("skips a non-text file before fetching its stored content", async () => {
@@ -1559,7 +1512,9 @@ describe("RAG embedding work continuations", () => {
       3,
       "language-filter-limit",
     );
-    const fetchMock = vi.fn(async () => createBatchResponse(1, 3));
+    const fetchMock = vi.fn(async () => {
+      throw new Error("Unexpected fetch");
+    });
     globalThis.fetch = fetchMock as typeof fetch;
 
     await expect(

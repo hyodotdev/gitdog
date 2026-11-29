@@ -515,28 +515,16 @@ export const generateChunkEmbeddings = internalAction({
     const upsertProcessedChunkBatch = async (
       processedChunks: Array<{ chunk: CodeChunk }>,
     ): Promise<void> => {
-      const published = await ctx.runMutation(
-        internal.ragV2.internalMutation.upsertChunks,
-        {
-          repositoryId: args.repositoryId,
-          chunks: processedChunks.map(({ chunk }) => chunk),
-          indexVersion,
-        },
-      );
-      if (published === null) {
-        throw new Error(
-          `stale RAG chunk upsert for index version ${indexVersion}`,
-        );
-      }
+      await ctx.runMutation(internal.ragV2.internalMutation.upsertChunks, {
+        repositoryId: args.repositoryId,
+        chunks: processedChunks.map(({ chunk }) => chunk),
+        indexVersion,
+      });
     };
 
     const buildProcessedChunkBatches = (
       processedChunks: Array<{ chunk: CodeChunk }>,
-    ) =>
-      buildRagChunkPublicationBatches(processedChunks, ({ chunk }) => chunk, {
-        includeMissingEmbeddings: false,
-        cacheEmbeddings: false,
-      });
+    ) => buildRagChunkPublicationBatches(processedChunks, ({ chunk }) => chunk);
 
     const processChunks = async (chunks: Array<CodeChunk>): Promise<void> => {
       const storeWithoutEmbeddings = async (
