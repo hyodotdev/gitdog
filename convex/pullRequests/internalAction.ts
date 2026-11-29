@@ -54,7 +54,7 @@ import {
   ReviewQuotaError,
   reviewFailureDetails,
   runReviewRequest,
-  UNINSPECTED_REVIEW,
+  UninspectedReviewError,
 } from "./errors";
 import {
   byPriority,
@@ -649,7 +649,7 @@ export const generate = internalAction({
             : undefined;
       // Base guide reads do not count: some changed file must be inspected.
       if (batched && !next && tally.inspectedFiles === 0)
-        throw new Error(UNINSPECTED_REVIEW);
+        throw new UninspectedReviewError(tally.skippedFiles === 0);
       if (batched) tally.findings.sort(byPriority);
       stage = "Final source validation";
       await ensureCurrent();

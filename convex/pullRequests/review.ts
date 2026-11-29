@@ -218,6 +218,9 @@ export const reviewBatchProgressValidator = v.object({
   // Changed files read at head, and changed files left without that review.
   inspectedFiles: v.number(),
   uncoveredFiles: v.number(),
+  // Uncovered files whose source could be read: a review that inspected
+  // nothing can then be asked again.
+  skippedFiles: v.optional(v.number()),
   // Groups left on this page plus at least one per page not yet read.
   remainingBatches: v.number(),
   coverageLimited: v.boolean(),

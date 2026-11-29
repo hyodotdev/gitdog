@@ -152,6 +152,7 @@ export async function reviewGroup(
         reads: [],
         excludedPaths: files.map((file) => file.filename),
         openRequests: [],
+        unreadablePaths: [],
       },
       recovered: false,
     };

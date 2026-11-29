@@ -19,6 +19,8 @@ export type ReviewTally = {
   // Changed files read at head, and changed files left without that review.
   inspectedFiles: number;
   uncoveredFiles: number;
+  // Uncovered files whose source could be read.
+  skippedFiles: number;
   // Groups whose model output could not be used, and groups a safety filter
   // declined, with the files and categories it declined.
   failedGroups: number;
@@ -40,6 +42,7 @@ export function createTally(previous: BatchResult | undefined): ReviewTally {
     findingCount: previous?.findingCount ?? 0,
     inspectedFiles: previous?.inspectedFiles ?? 0,
     uncoveredFiles: previous?.uncoveredFiles ?? 0,
+    skippedFiles: previous?.skippedFiles ?? 0,
     failedGroups: previous?.failedGroups ?? 0,
     refusedGroups: previous?.refusedGroups ?? 0,
     refusedPaths: new Set(previous?.refusedPaths),
@@ -92,6 +95,11 @@ export function addGroup(
     } else {
       tally.uncoveredFiles++;
       counts.uncovered++;
+      if (
+        hasReviewablePatch(file) &&
+        !result.unreadablePaths.includes(file.filename)
+      )
+        tally.skippedFiles++;
     }
   }
   for (const path of result.excludedPaths) tally.excludedPaths.add(path);
@@ -120,6 +128,7 @@ export function batchProgress(
     findingCount: tally.findingCount,
     inspectedFiles: tally.inspectedFiles,
     uncoveredFiles: tally.uncoveredFiles,
+    ...(tally.skippedFiles ? { skippedFiles: tally.skippedFiles } : {}),
     failedGroups: tally.failedGroups,
     refusedGroups: tally.refusedGroups,
     ...(refusalCategories.size

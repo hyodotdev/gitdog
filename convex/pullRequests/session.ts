@@ -86,6 +86,8 @@ export type ReviewResult = {
   reads: ReadEvidence[];
   excludedPaths: string[];
   openRequests: OpenRequest[];
+  // Files whose source could not be read at all, such as binary ones.
+  unreadablePaths: string[];
 };
 
 // Everything one review remembers between its steps. Each step takes the

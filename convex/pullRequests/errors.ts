@@ -171,9 +171,20 @@ export class ReviewEvidenceError extends Error {
   }
 }
 
-// Thrown, as a plain error, by a review that read none of the changed files.
 export const UNINSPECTED_REVIEW =
   "Reviewer did not inspect the changed implementation";
+
+/**
+ * A review that read none of the changed files. `unreadable` when none of
+ * them could be read at all, so asking again cannot help; otherwise the
+ * reviewer skipped a file it could read, and asking again may.
+ */
+export class UninspectedReviewError extends Error {
+  constructor(readonly unreadable: boolean) {
+    super(UNINSPECTED_REVIEW);
+    this.name = "UninspectedReviewError";
+  }
+}
 
 const fixedFailureReasons = new Map([
   [
@@ -565,6 +576,8 @@ export function reviewFailureKind(
       return "usage_pending";
     case cause instanceof GitHubAppRateLimitError:
       return "github_rate_limit";
+    case cause instanceof UninspectedReviewError:
+      return cause.unreadable ? "unreadable" : undefined;
     case cause instanceof ReviewContextLimitError ||
       (cause instanceof Error && cause.message === UNINSPECTED_REVIEW):
       return "unreadable";

@@ -17,7 +17,7 @@ import {
 import { coverUnread } from "./coverage";
 import {
   ReviewEvidenceError,
-  UNINSPECTED_REVIEW,
+  UninspectedReviewError,
   type ModelFailure,
 } from "./errors";
 import {
@@ -34,6 +34,7 @@ import {
 import { preloadContext } from "./preload";
 import {
   byPriority,
+  hasReviewablePatch,
   REVIEW_RESPONSE_FORMAT,
   validateFindings,
   type Finding,
@@ -91,6 +92,7 @@ export async function reviewWithContext(
           ...incompleteGuides,
         ]),
       ],
+      unreadablePaths: [...session.unreadablePaths],
     };
   session.messages = initialMessages(session, headContext);
   session.task = initialMetadata(session, headContext);
@@ -308,6 +310,7 @@ async function finalize(
     args,
     reads,
     unavailablePaths,
+    unreadablePaths,
     incompleteGuides,
     doubtfulPaths,
     excludedPaths,
@@ -316,7 +319,11 @@ async function finalize(
     (r) => r.ref === "head" && args.files.some((f) => f.filename === r.path),
   );
   if (!inspectedChange && !(args.batchGroup && findings.length === 0))
-    throw new Error(UNINSPECTED_REVIEW);
+    throw new UninspectedReviewError(
+      args.files.every(
+        (f) => !hasReviewablePatch(f) || unreadablePaths.has(f.filename),
+      ),
+    );
   if (
     args.allowSuggestions === false &&
     findings.some((f) => f.suggestion !== undefined)
@@ -358,5 +365,6 @@ async function finalize(
       (r) => !(r.ref === "head" && doubtfulPaths.has(r.path)),
     ),
     excludedPaths: coverage,
+    unreadablePaths: [...unreadablePaths],
   };
 }

@@ -4045,6 +4045,34 @@ describe("batched PR reviews", () => {
     expect(action?.reviewFailureDetails).toContain("review batch 4");
     expect(f.fetch).not.toHaveBeenCalled();
   });
+  it("offers a retry when every batch failed on files it could read", async () => {
+    const { ChatProviderRequestError } =
+      await import("../../../convex/_ai/providerErrors");
+    // Two large diffs, one of them a deletion, batch 32 files. Only the
+    // first page has code to review, and the model fails on both its groups.
+    const f = await batchFixture(
+      -1,
+      1,
+      10_000_000,
+      [16],
+      32,
+      () => new ChatProviderRequestError("Unreadable output", "billed"),
+    );
+    for (const [page, group] of [
+      [undefined, undefined],
+      [1, 1],
+      [2, undefined],
+      [2, 1],
+    ])
+      await f.generate(page, group);
+    const action = await f.getAction();
+    expect(action?.status).toBe("failed");
+    expect(action?.errorMessage).toContain(
+      "finished without inspecting a changed file",
+    );
+    expect(action?.reviewFailureKind).toBeUndefined();
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
 
   it("drops a push that lands while a review runs and finishes on its commit", async () => {
     const f = await batchFixture();

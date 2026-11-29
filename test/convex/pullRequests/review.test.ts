@@ -20,7 +20,11 @@ import type {
   ChatMessage,
   ChatCompletionOptions,
 } from "../../../convex/_ai/model";
-import { ReviewContextLimitError } from "../../../convex/pullRequests/errors";
+import {
+  ReviewContextLimitError,
+  reviewFailureKind,
+  UninspectedReviewError,
+} from "../../../convex/pullRequests/errors";
 const file: ChangedFile = {
   filename: "src/service.ts",
   status: "modified",
@@ -1514,6 +1518,24 @@ describe("bounded review workflow", () => {
         vi.fn(async () => "x".repeat(100_001)),
       ),
     ).rejects.toThrow("did not inspect");
+  });
+  it("reports an uninspected review as unreadable when no changed file could be read", async () => {
+    const error = await run(
+      provider([use, stop([])]),
+      vi.fn(async () => {
+        throw new ReviewContextLimitError();
+      }),
+    ).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(UninspectedReviewError);
+    expect(reviewFailureKind(error)).toBe("unreadable");
+  });
+  it("offers a retry when a readable changed file was left uninspected", async () => {
+    const error = await run(
+      provider([stop([])]),
+      vi.fn(async () => "x".repeat(100_001)),
+    ).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(UninspectedReviewError);
+    expect(reviewFailureKind(error)).toBeUndefined();
   });
   it("does not publish speculative candidates removed by the critique pass", async () => {
     const refuted = verified([], [{ id: "F1", quote: "function find(key) {" }]);
