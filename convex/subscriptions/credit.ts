@@ -14,6 +14,7 @@ import {
 import {
   readEffectiveSubscriptionQuota,
   refreshFreeSubscriptionPeriod,
+  UnverifiedPurchasedWalletError,
 } from "./quotaEntitlement";
 import { consolidatePurchasedTokenWallet } from "./wallet";
 
@@ -58,7 +59,22 @@ export async function creditPurchasedTokens(
     });
   }
 
-  await refreshFreeSubscriptionPeriod(ctx, subscription, args.now);
+  try {
+    await refreshFreeSubscriptionPeriod(ctx, subscription, args.now);
+  } catch (error) {
+    // Paid tokens must land even while an ended Pro period cannot settle.
+    // That period stays pending, or in manual review, and settles from the
+    // next quota check against a wallet that already holds these tokens.
+    if (
+      !(error instanceof TerminalProQuotaUnavailableError) &&
+      !(error instanceof UnverifiedPurchasedWalletError)
+    ) {
+      throw error;
+    }
+    console.warn(
+      `Credited purchased tokens for user ${args.userId} before an ended Pro period settled: ${error.message}`,
+    );
+  }
 
   await consolidatePurchasedTokenWallet(ctx, {
     userId: args.userId,
