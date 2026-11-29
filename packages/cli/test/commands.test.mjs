@@ -542,3 +542,69 @@ test("C1 controls and bidi overrides never reach the terminal raw", () => {
   assert.equal(/[\u0080-\u009f‪-‮⁦-⁩]/.test(json), false);
   assert.deepEqual(JSON.parse(json), { title: hostile });
 });
+
+/** Run the built CLI without a terminal and return how it failed. */
+async function failure(t, args, extra = {}) {
+  const env = {
+    ...process.env,
+    GITDOG_CONFIG_DIR: await fixture(t),
+    NO_COLOR: "1",
+    ...extra,
+  };
+  for (const name of ["GITDOG_TOKEN", "GITDOG_API_KEY", "GITDOG_API_KEY_FILE"])
+    if (!(name in extra)) delete env[name];
+  try {
+    await run(process.execPath, [entry, ...args], { env });
+  } catch (error) {
+    return error;
+  }
+  assert.fail(`gitdog ${args.join(" ")} must fail`);
+}
+
+test("subcommand usage errors are JSON on stderr with --json", async (t) => {
+  for (const [args, expected] of [
+    [["tickets", "get"], /missing required argument 'id'/],
+    [["tickets"], /needs a subcommand\. Add --help/],
+    [["projects", "lst"], /unknown command 'lst'[^]*Did you mean list/],
+    [["whoami", "extra"], /too many arguments/],
+    [["tickets", "list", "--status", "stale"], /Allowed choices are open/],
+  ]) {
+    const error = await failure(t, ["--json", ...args]);
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, "");
+    assert.match(JSON.parse(error.stderr).error.message, expected);
+  }
+});
+
+test("usage errors redact a secret-looking unknown option", async (t) => {
+  const secret = `gdk_${"a".repeat(64)}`;
+  const json = await failure(t, [
+    "--json",
+    "tickets",
+    "list",
+    `--bogus=${secret}`,
+  ]);
+  assert.equal(json.stderr.includes(secret), false);
+  assert.match(
+    JSON.parse(json.stderr).error.message,
+    /unknown option '--bogus=\[redacted API key\]'/,
+  );
+  const plain = await failure(t, ["tickets", "list", `--bogus=${secret}`]);
+  assert.equal(plain.code, 1);
+  assert.equal(plain.stderr.includes(secret), false);
+  assert.match(plain.stderr, /unknown option '--bogus=\[redacted API key\]'/);
+  assert.match(plain.stderr, /Usage: gitdog tickets list/);
+});
+
+test("an unknown root command is named, with a suggestion", async (t) => {
+  const plain = await failure(t, ["projcts", "list"]);
+  assert.equal(plain.code, 1);
+  assert.equal(plain.stdout, "");
+  assert.match(plain.stderr, /unknown command 'projcts'/);
+  assert.match(plain.stderr, /Did you mean projects\?/);
+  const json = await failure(t, ["--json", "nosuchcmd"]);
+  assert.equal(
+    JSON.parse(json.stderr).error.message,
+    "error: unknown command 'nosuchcmd'",
+  );
+});

@@ -26,7 +26,7 @@ import {
   saveProjectKey,
   projectHttpUrl,
 } from "./api-keys.js";
-import { Ui, VERSION, asRecord, integer } from "./ui.js";
+import { Ui, VERSION, asRecord, clean, integer } from "./ui.js";
 
 type Options = Record<string, unknown>;
 type Context = {
@@ -107,9 +107,21 @@ function providerKeyErrorReason(error: unknown): string | undefined {
 }
 
 export function createProgram(
-  dependencies: { api?: Api; ui?: Ui } = {},
+  dependencies: { api?: Api; ui?: Ui; json?: boolean } = {},
 ): Command {
   const program = new Command();
+  // Commander copies both settings to each subcommand as it is created, so
+  // they come first: usage errors are thrown to the caller, redacted, and
+  // stay off stderr when the caller reports them as JSON.
+  program.exitOverride().configureOutput(
+    dependencies.json
+      ? { writeErr: () => {}, outputError: () => {} }
+      : {
+          writeErr: (value) => {
+            process.stderr.write(clean(value));
+          },
+        },
+  );
   program
     .name("gitdog")
     .description("Your Gitdog workspace, from the terminal.")
@@ -217,6 +229,10 @@ export function createProgram(
     });
 
   program.action(() => {
+    // The root has an action, so Commander would call an unknown command an
+    // excess argument; report it as it does below a command group.
+    if (program.args.length > 0)
+      (program as Command & { unknownCommand(): void }).unknownCommand();
     const ui = dependencies.ui ?? new Ui(flag(program.opts().json));
     ui.banner();
     if (ui.json)
@@ -1730,6 +1746,8 @@ export function createProgram(
       });
     },
   );
+  // Set last so that no subcommand inherits it.
+  program.allowExcessArguments();
   return program;
 }
 
