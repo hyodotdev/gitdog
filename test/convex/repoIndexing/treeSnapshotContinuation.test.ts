@@ -94,6 +94,23 @@ async function yieldToRuntime(): Promise<void> {
   });
 }
 
+/**
+ * Lets the backend run until `done`, bounded by real time rather than by a
+ * number of steps: a cold first import of the backend modules can take longer
+ * than any fixed count of fake-time steps. Fake time moves at most
+ * `maxFakeMs`, so jobs scheduled further out never run on their own.
+ */
+async function runUntil(done: () => boolean, maxFakeMs: number): Promise<void> {
+  const deadline = process.hrtime.bigint() + 10_000_000_000n;
+  let fakeMs = 0;
+  while (!done() && process.hrtime.bigint() < deadline) {
+    const step = fakeMs < maxFakeMs ? 1 : 0;
+    await advanceTestTime(step);
+    fakeMs += step;
+    await yieldToRuntime();
+  }
+}
+
 async function advanceTestTime(milliseconds: number): Promise<void> {
   if (timerApi.advanceTimersByTimeAsync) {
     await timerApi.advanceTimersByTimeAsync(milliseconds);
@@ -1795,12 +1812,7 @@ describe("repository tree snapshot continuations", () => {
     // Let the headerless secondary limit reach the durable retry path. Keeping
     // fake time below its one-minute fallback prevents convex-test from
     // auto-running the job that this assertion intentionally invokes manually.
-    for (let attempt = 0; attempt < 20; attempt++) {
-      await advanceTestTime(1);
-      if (blobCalls.get("rate-8") === 1) {
-        break;
-      }
-    }
+    await runUntil(() => blobCalls.get("rate-8") === 1, 20);
     expect(blobCalls.get("rate-8")).toBe(1);
     await expect(initialIndex).resolves.toMatchObject({
       success: true,
@@ -1832,12 +1844,7 @@ describe("repository tree snapshot continuations", () => {
       rateLimitResume: true,
       rateLimitRetryToken: deferred!.indexRateLimitRetryToken!,
     });
-    for (let attempt = 0; attempt < 20; attempt++) {
-      await advanceTestTime(0);
-      if (successfulRetryPending) {
-        break;
-      }
-    }
+    await runUntil(() => successfulRetryPending, 0);
     expect(successfulRetryPending).toBe(true);
     await advanceTestTime(1);
     const retryResult = await retry;
