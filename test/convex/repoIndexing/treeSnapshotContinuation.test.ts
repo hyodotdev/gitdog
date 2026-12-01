@@ -98,7 +98,8 @@ async function yieldToRuntime(): Promise<void> {
  * Lets the backend run until `done`, bounded by real time rather than by a
  * number of steps: a cold first import of the backend modules can take longer
  * than any fixed count of fake-time steps. Fake time moves at most
- * `maxFakeMs`, so jobs scheduled further out never run on their own.
+ * `maxFakeMs`, so jobs scheduled further out never run on their own. A test
+ * that uses it needs a timeout above the ten-second deadline.
  */
 async function runUntil(done: () => boolean, maxFakeMs: number): Promise<void> {
   const deadline = process.hrtime.bigint() + 10_000_000_000n;
@@ -1859,7 +1860,7 @@ describe("repository tree snapshot continuations", () => {
     expect(fileMaps).toHaveLength(10);
     expect(blobCalls.get("rate-8")).toBe(2);
     expect(blobCalls.get("rate-9")).toBe(1);
-  });
+  }, 30_000);
 
   it("refetches after a late blob upload loses the publication fence", async () => {
     const t = convexTest(schema, modules);
