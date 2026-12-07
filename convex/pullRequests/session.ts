@@ -88,6 +88,8 @@ export type ReviewResult = {
   openRequests: OpenRequest[];
   // Files whose source could not be read at all, such as binary ones.
   unreadablePaths: string[];
+  // Readable changed files the coverage passes ran out of time or passes for.
+  leftoverPaths: string[];
 };
 
 // Everything one review remembers between its steps. Each step takes the
@@ -125,6 +127,9 @@ export type ReviewSession = {
   // Paths whose source cannot be read at all, unlike ones the main
   // conversation had no room left to show.
   readonly unreadablePaths: Set<string>;
+  // Files a coverage pass gave up on: too large alone, an unusable answer or
+  // a candidate that could not be validated.
+  readonly coverageSkipped: Set<string>;
   // Guides shown only in part, or not at all.
   readonly incompleteGuides: Set<string>;
   // Files a dropped closing finding pointed at: they count as not reviewed,
@@ -205,6 +210,7 @@ export function createSession(args: ReviewArgs): ReviewSession {
     readBudget: 0,
     unavailablePaths: new Set<string>(),
     unreadablePaths: new Set<string>(),
+    coverageSkipped: new Set<string>(),
     incompleteGuides: new Set<string>(),
     doubtfulPaths: new Set<string>(),
     excludedPaths: args.files

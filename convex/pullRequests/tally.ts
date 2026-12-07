@@ -5,6 +5,7 @@ import {
   type ChangedFile,
   type Finding,
 } from "./review";
+import { CONTINUATION_FILES } from "./limits";
 import { presentFiles, type BatchScope } from "./scope";
 import type { ReviewResult } from "./session";
 
@@ -33,6 +34,8 @@ export type ReviewTally = {
   readonly excludedPaths: Set<string>;
   // Digests of every changed file the batches have listed.
   readonly fileKeys: Set<string>;
+  // Uncovered files left for the continuation group.
+  readonly leftoverPaths: Set<string>;
 };
 
 export function createTally(previous: BatchResult | undefined): ReviewTally {
@@ -51,7 +54,21 @@ export function createTally(previous: BatchResult | undefined): ReviewTally {
     filesRead: new Set(previous?.filesRead),
     excludedPaths: new Set(previous?.excludedPaths),
     fileKeys: new Set(previous?.fileKeys),
+    leftoverPaths: new Set(previous?.leftoverPaths),
   };
+}
+
+/**
+ * The continuation group reviews files the earlier groups counted as
+ * uncovered but readable; they are counted again from its result.
+ */
+export function reopenLeftovers(tally: ReviewTally, files: ChangedFile[]) {
+  for (const file of files) {
+    if (!tally.leftoverPaths.has(file.filename)) continue;
+    tally.uncoveredFiles--;
+    tally.skippedFiles--;
+    tally.excludedPaths.delete(file.filename);
+  }
 }
 
 /** A group no model reviews: none of its files has a diff to review. */
@@ -102,6 +119,9 @@ export function addGroup(
         tally.skippedFiles++;
     }
   }
+  for (const path of result.leftoverPaths)
+    if (tally.leftoverPaths.size < CONTINUATION_FILES)
+      tally.leftoverPaths.add(path);
   for (const path of result.excludedPaths) tally.excludedPaths.add(path);
   for (const read of result.reads)
     tally.filesRead.add(`${read.ref}:${read.path}`);
@@ -141,5 +161,8 @@ export function batchProgress(
       filesRead.size > REVIEW_COVERAGE_PREVIEW ||
       excludedPaths.size > REVIEW_COVERAGE_PREVIEW,
     ...(batch.scope ? { scope: batch.scope } : {}),
+    ...(tally.leftoverPaths.size
+      ? { leftoverPaths: [...tally.leftoverPaths] }
+      : {}),
   };
 }

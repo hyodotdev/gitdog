@@ -44,6 +44,9 @@ export type GroupReview = {
   provider: AiProvider;
   startedAt: number;
   batched: boolean;
+  // The continuation group, which only adds to a finished review: a failure
+  // that leaves no usage unknown leaves just its files unreviewed.
+  continuation?: boolean;
   files: ChangedFile[];
   tally: ReviewTally;
   record: RunRecord;
@@ -129,11 +132,16 @@ export async function reviewGroup(
     // content, so they have their own, larger limit, and a single review
     // reports declined files instead of failing.
     const refused = isReviewRefusal(error);
+    const leftOnly =
+      group.continuation === true &&
+      !isLifecycleChange(error) &&
+      !isAmbiguousProviderOutcome(error);
     if (
-      !isReviewGroupModelFailure(error) ||
-      (!group.batched && !refused) ||
-      (!refused && tally.failedGroups >= MAX_FAILED_REVIEW_GROUPS) ||
-      (refused && tally.refusedGroups >= MAX_REFUSED_REVIEW_GROUPS)
+      !leftOnly &&
+      (!isReviewGroupModelFailure(error) ||
+        (!group.batched && !refused) ||
+        (!refused && tally.failedGroups >= MAX_FAILED_REVIEW_GROUPS) ||
+        (refused && tally.refusedGroups >= MAX_REFUSED_REVIEW_GROUPS))
     )
       throw error;
     record.outcome = refused ? "refused" : "group_failed";
@@ -153,6 +161,7 @@ export async function reviewGroup(
         excludedPaths: files.map((file) => file.filename),
         openRequests: [],
         unreadablePaths: [],
+        leftoverPaths: [],
       },
       recovered: false,
     };

@@ -1385,8 +1385,10 @@ describe("bounded review workflow", () => {
         options,
       );
       expect(result.findings).toEqual([at(flagged!)]);
-      // The file whose candidate was dropped is not reported as clean.
+      // The file whose candidate was dropped is not reported as clean, nor
+      // left for a continuation that might.
       expect(result.excludedPaths).toEqual([doubtful]);
+      expect(result.leftoverPaths).toEqual([]);
     });
     it("reports a pass the model cannot complete and continues", async () => {
       let failed: string[] = [];
@@ -1404,6 +1406,7 @@ describe("bounded review workflow", () => {
       );
       expect(failed.length).toBeGreaterThan(0);
       expect(result.excludedPaths).toEqual(failed);
+      expect(result.leftoverPaths).toEqual([]);
     });
     it("keeps the review when a coverage request times out", async () => {
       const { ChatProviderRequestError } =
@@ -1459,10 +1462,15 @@ describe("bounded review workflow", () => {
     });
     it("starts no coverage request late in the action", async () => {
       const p = scripted(() => stop([]));
+      const lockfile = { ...file, filename: "pnpm-lock.yaml" };
       const result = await run(
         p,
         vi.fn(async () => padded),
-        { ...options, startedAt: Date.now() - 5 * 60_000 - 1 },
+        {
+          files: [...files, lockfile],
+          paths: [...options.paths, lockfile.filename],
+          startedAt: Date.now() - 5 * 60_000 - 1,
+        },
       );
       expect(
         vi
@@ -1472,6 +1480,11 @@ describe("bounded review workflow", () => {
           ),
       ).toBe(false);
       expect(result.excludedPaths.length).toBeGreaterThan(0);
+      // The files left unread wait for a continuation; the lockfile does not.
+      expect(result.leftoverPaths).toEqual(
+        result.excludedPaths.filter((path) => path !== lockfile.filename),
+      );
+      expect(result.leftoverPaths.length).toBeGreaterThan(0);
     });
     it("stops at the account limit and reports the rest", async () => {
       const { ChatBillingError } =

@@ -78,6 +78,10 @@ export const REVIEW_RESPONSE_FORMAT = {
 };
 
 export type OpenRequest = { author: string; request: string };
+export const openRequestValidator = v.object({
+  author: v.string(),
+  request: v.string(),
+});
 export const MAX_OPEN_REQUESTS = 5;
 
 const words = (text: string) =>
@@ -243,10 +247,16 @@ export const reviewBatchProgressValidator = v.object({
       removedFiles: v.number(),
     }),
   ),
+  // Readable changed files a group's passes ran out of time or passes for,
+  // reviewed once more in a continuation group after the last batch.
+  leftoverPaths: v.optional(v.array(v.string())),
 });
 export const reviewBatchResultValidator = v.object({
   ...reviewBatchProgressValidator.fields,
   findings: v.array(findingValidator),
+  // A single review's open requests, kept for the post after its
+  // continuation.
+  openRequests: v.optional(v.array(openRequestValidator)),
   filesRead: v.array(v.string()),
   excludedPaths: v.array(v.string()),
   refusedPaths: v.optional(v.array(v.string())),

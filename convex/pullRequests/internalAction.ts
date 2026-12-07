@@ -23,6 +23,7 @@ import {
   isBotPullRequestAuthor,
   minimumReviewBatches,
   root,
+  snapshot,
   readReviewJson,
   splitReviewDiff,
   treePaths,
@@ -39,13 +40,20 @@ import {
 } from "./publication";
 import { summarizeReviewTrace } from "./records";
 import {
+  CONTINUATION_PAGE,
   hasReviewableDiff,
   presentFiles,
   readReviewDiff,
   scopeFollowUp,
 } from "./scope";
 import { readReviewSource } from "./sources";
-import { addGroup, addUnreviewable, batchProgress, createTally } from "./tally";
+import {
+  addGroup,
+  addUnreviewable,
+  batchProgress,
+  createTally,
+  reopenLeftovers,
+} from "./tally";
 import {
   generationFailure,
   isLifecycleChange,
@@ -327,6 +335,7 @@ export const generate = internalAction({
     if (!token) return;
     const page = args.page ?? 1;
     const group = args.group ?? 0;
+    const continuation = args.page === CONTINUATION_PAGE;
     let stage = "Source preflight";
     let batched = args.page !== undefined;
     // What this run did, recorded once a model was chosen to measure review
@@ -405,17 +414,27 @@ export const generate = internalAction({
       const batchScope = followUp?.batchScope ?? previous?.scope;
       // Set before the diff is read, so a failed read names its batch.
       if (followUp?.batchScope) batched = true;
-      const diff = await readReviewDiff(access, pr, verificationOnly, {
-        scoped,
-        batched,
-        page,
-        batchScope,
-      });
+      const diff =
+        continuation && previous?.leftoverPaths
+          ? {
+              data: await snapshot(access, pr, verificationOnly, {
+                findingPaths: new Set(previous.leftoverPaths),
+              }),
+              batched,
+            }
+          : await readReviewDiff(access, pr, verificationOnly, {
+              scoped,
+              batched,
+              page,
+              batchScope,
+            });
       batched = diff.batched;
       const { data } = diff;
+      // The continuation reads its files outside the pages, which count the
+      // changed files differently for a batched follow-up.
       if (
         previous &&
-        (previous.changedFiles !== data.changedFiles ||
+        ((!continuation && previous.changedFiles !== data.changedFiles) ||
           previous.mergeBaseSha !== data.baseSha)
       )
         throw new Error(
@@ -458,7 +477,7 @@ export const generate = internalAction({
         await postReviewingStatus(ctx, access, initial, data);
       const tally = createTally(previous);
       const { fileKeys } = tally;
-      if (batched) {
+      if (batched && !continuation) {
         // Keep the complete file inventory bounded even when paths are long.
         const keys = await Promise.all(
           data.files.map(({ filename }) => sha256Base64(filename)),
@@ -556,6 +575,7 @@ export const generate = internalAction({
         ? await treePaths(access, data.baseSha)
         : [];
       stage = "AI generation and evidence validation";
+      if (continuation) reopenLeftovers(tally, selected);
       if (batched && !hasReviewableFiles) {
         // No model is called for this group, so there is no run to record.
         run = undefined;
@@ -637,12 +657,17 @@ export const generate = internalAction({
           provider: rawAiProvider,
           startedAt,
           batched,
+          continuation,
           files: selected,
           tally,
           record,
           ensureCurrent,
         });
-        openRequests = result.openRequests;
+        // A batch group reads no discussion; a single review's requests wait
+        // in the batch state for the post after its continuation.
+        openRequests = continuation
+          ? (previous?.openRequests ?? [])
+          : result.openRequests;
         run.findings = result.findings.length;
         run.openRequests = result.openRequests.length;
         const counts = addGroup(tally, selected, result, windowedPaths);
@@ -650,13 +675,42 @@ export const generate = internalAction({
         run.uncoveredFiles = counts.uncovered;
         if (recovered) tally.fallbackFiles += run.inspectedFiles;
       }
-      const next = !batched
-        ? undefined
-        : group + 1 < groups.length
-          ? { page, group: group + 1 }
-          : fileKeys.size < data.changedFiles
-            ? { page: page + 1, group: 0 }
-            : undefined;
+      let next =
+        !batched || continuation
+          ? undefined
+          : group + 1 < groups.length
+            ? { page, group: group + 1 }
+            : fileKeys.size < data.changedFiles
+              ? { page: page + 1, group: 0 }
+              : undefined;
+      // A batched review's hold already covers the continuation; a single
+      // review holds one batch for it, and goes without when it cannot.
+      const holdContinuation = async () =>
+        batched ||
+        (
+          await ctx
+            .runMutation(
+              internal.pullRequests.internalMutation.reserveBatchedReviewQuota,
+              {
+                actionId: args.actionId,
+                userKey: usesUserKey(rawAiProvider),
+                batches: 1,
+              },
+            )
+            .catch(() => undefined)
+        )?.reserved === true;
+      // Readable files the passes ran out of time or passes for get one
+      // continuation group once nothing else is left.
+      if (
+        !next &&
+        !continuation &&
+        !verificationOnly &&
+        tally.leftoverPaths.size > 0 &&
+        (await holdContinuation())
+      )
+        next = { page: CONTINUATION_PAGE, group: 0 };
+      // A single review followed by a continuation is saved as its first batch.
+      const batchState = batched || next !== undefined;
       // Base guide reads do not count: some changed file must be inspected.
       if (batched && !next && tally.inspectedFiles === 0)
         throw new UninspectedReviewError(tally.skippedFiles === 0);
@@ -694,19 +748,33 @@ export const generate = internalAction({
           0,
           batched ? REVIEW_COVERAGE_PREVIEW : undefined,
         ),
-        ...(batched
+        ...(batchState
           ? {
               batchProgress: batchProgress(tally, {
-                changedFiles: data.changedFiles,
+                changedFiles: !batched
+                  ? presentFiles(data.files).length
+                  : continuation
+                    ? previous!.changedFiles
+                    : data.changedFiles,
                 mergeBaseSha: data.baseSha,
-                remainingBatches: next
-                  ? groups.length -
-                    group -
-                    1 +
-                    minimumReviewBatches(data.changedFiles - fileKeys.size)
-                  : 0,
+                remainingBatches:
+                  next?.page === CONTINUATION_PAGE
+                    ? 1
+                    : next
+                      ? groups.length -
+                        group -
+                        1 +
+                        minimumReviewBatches(data.changedFiles - fileKeys.size)
+                      : 0,
                 pageLayout,
-                scope: batchScope,
+                scope:
+                  scoped && since
+                    ? {
+                        since: since.headSha,
+                        paths: data.files.map((f) => f.filename),
+                        removedFiles: leftDiff,
+                      }
+                    : batchScope,
               }),
             }
           : {
@@ -734,7 +802,8 @@ export const generate = internalAction({
     } catch (error) {
       await recordRun(error);
       // Do not persist provider bodies, source snippets or credentials in errors.
-      if (batched)
+      if (continuation) stage = `${stage} (review continuation)`;
+      else if (batched)
         stage = `${stage} (review batch ${page}${group ? `, part ${group + 1}` : ""})`;
       await ctx.runMutation(internal.pullRequests.internalMutation.finish, {
         actionId: args.actionId,

@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 import {
   findingValidator,
   MAX_REVIEW_FINDINGS,
+  openRequestValidator,
   type BatchReviewSummary,
   type Finding,
   type OpenRequest,
@@ -14,11 +15,6 @@ export const snapshotValidator = v.object({
   baseSha: v.string(),
   title: v.string(),
   body: v.string(),
-});
-
-export const openRequestValidator = v.object({
-  author: v.string(),
-  request: v.string(),
 });
 
 /**

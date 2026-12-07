@@ -144,5 +144,9 @@ export const MAX_COVERAGE_PASSES = 8;
 // The per-batch quota hold does not count these passes: each request's own
 // reservation is what keeps spend within the account limit.
 export const MAX_BATCH_COVERAGE_PASSES = 2;
+// Readable files the passes ran out of time or passes for are reviewed once
+// more, after the last batch, in one continuation group of at most this
+// many files. It holds and bills like one more batch.
+export const CONTINUATION_FILES = 16;
 // Other changed paths a coverage pass lists beside the files it reviews.
 export const LISTED_OTHER_PATHS = 80;

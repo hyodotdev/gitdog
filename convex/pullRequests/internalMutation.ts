@@ -22,17 +22,14 @@ import {
   findingBody,
   findingValidator,
   openRequestNotes,
+  openRequestValidator,
   refusalNotes,
   reviewBatchProgressValidator,
   reviewSummary,
 } from "./review";
 import { isBotPullRequestAuthor, reviewBatchTokenEstimate } from "./github";
 import { REVIEW_TRACE_RETENTION_MS, reviewTraceStepValidator } from "./records";
-import {
-  openRequestValidator,
-  snapshotValidator,
-  type ReviewProposal,
-} from "./proposal";
+import { snapshotValidator, type ReviewProposal } from "./proposal";
 
 const SUPERSEDED_REVIEW =
   "Pull request changed or closed; this review is superseded";
@@ -943,6 +940,9 @@ export const propose = internalMutation({
           result: {
             ...batch,
             findings: args.findings,
+            ...(args.openRequests?.length
+              ? { openRequests: args.openRequests }
+              : {}),
             filesRead: args.filesRead,
             excludedPaths: args.excludedPaths,
             refusedPaths: args.refusedPaths,

@@ -4847,3 +4847,232 @@ describe("batched PR reviews", () => {
     expect(f.fetch).not.toHaveBeenCalled();
   });
 });
+describe("continuation of files the passes left", () => {
+  const request = {
+    author: "maintainer",
+    request: "Keep the requested key when the cache misses.",
+  };
+  // Every review leaves the files in `left` unread, as when its passes ran
+  // out of time; `continued` is what the continuation group then reads.
+  async function continuationFixture(
+    continued: string[],
+    left = ["src/file-3.ts", "src/file-4.ts"],
+    fileCount = 4,
+    // What the continuation's review throws instead.
+    failure?: Error,
+  ) {
+    const files = Array.from({ length: fileCount }, (_, index) => ({
+      filename: `src/file-${index + 1}.ts`,
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch:
+        "@@ -2 +2 @@\n- return cache.get(key);\n+ return cache.get('constant');",
+    }));
+    const f = await fixture();
+    await f.t.run(async (ctx) => {
+      const now = new Date(Date.now());
+      await ctx.db.insert("subscriptions", {
+        userId: f.userId,
+        plan: "free",
+        status: "active",
+        includedTokens: getFreeIncludedTokens(Date.now()),
+        purchasedTokens: 10_000_000,
+        serviceFeeRate: PRICING.PLATFORM_FEE_FREE,
+        periodStart: Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+        periodEnd: Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1),
+        createdAt: now.getTime(),
+        updatedAt: now.getTime(),
+      });
+      await ctx.db.patch(f.repositoryId, {
+        settings: { ...settings, requireApprovalForPullRequests: false },
+      });
+    });
+    const repository = (await f.t.run((ctx) => ctx.db.get(f.repositoryId)))!;
+    vi.spyOn(
+      repositoryIdentity,
+      "resolveVerifiedRepositoryAccess",
+    ).mockResolvedValue({
+      repository,
+      installation: {} as never,
+      owner: "owner",
+      repo: "repo",
+      githubRepo: "owner/repo",
+      githubRepositoryId: 123,
+      token: "fixture-token",
+    });
+    vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry").mockImplementation(
+      async (url) => {
+        const { pathname } = new URL(url);
+        if (pathname.includes("/compare/"))
+          return { merge_base_commit: { sha: source.baseSha }, files } as never;
+        if (pathname.endsWith("/pulls/12"))
+          return {
+            id: 1,
+            number: 12,
+            state: "open",
+            draft: false,
+            title: source.title,
+            body: source.body,
+            user: { login: "author" },
+            head: { sha: source.headSha },
+            base: { sha: source.baseSha, repo: { id: 123 } },
+            changed_files: files.length,
+          } as never;
+        throw new Error(`Unexpected fixture request: ${pathname}`);
+      },
+    );
+    vi.spyOn(pullRequestGitHub, "treePaths").mockResolvedValue(
+      files.map((file) => file.filename),
+    );
+    const keys: string[] = [];
+    const billing = await import("../../../convex/_ai/chatBilling");
+    vi.spyOn(billing, "createMeteredProvider").mockImplementation(
+      (_ctx, args) => {
+        keys.push(args.generationKey);
+        return args.provider;
+      },
+    );
+    const workflow = await import("../../../convex/pullRequests/workflow");
+    const review = vi
+      .spyOn(workflow, "reviewWithContext")
+      .mockImplementation(async (args) => {
+        const paths = args.files.map((file) => file.filename);
+        const continuing = paths.every((path) => left.includes(path));
+        if (continuing && failure) throw failure;
+        const read = paths.filter((path) =>
+          continuing ? continued.includes(path) : !left.includes(path),
+        );
+        const unread = paths.filter((path) => !read.includes(path));
+        return {
+          findings: [],
+          reads: read.map((path) => ({
+            path,
+            ref: "head" as const,
+            content: "source",
+          })),
+          excludedPaths: unread,
+          openRequests: args.batchGroup ? [] : [request],
+          unreadablePaths: [],
+          leftoverPaths: unread,
+        };
+      });
+    const actionId = (await f.observe())!;
+    return {
+      ...f,
+      actionId,
+      keys,
+      review,
+      generate: (page?: number, group?: number) =>
+        f.t.action(internal.pullRequests.internalAction.generate, {
+          actionId,
+          page,
+          group,
+        }),
+      getAction: () => f.t.run((ctx) => ctx.db.get(actionId)),
+    };
+  }
+
+  it("reviews them in one held continuation group and posts once", async () => {
+    const f = await continuationFixture(["src/file-3.ts", "src/file-4.ts"]);
+    await f.generate();
+    expect(await f.getAction()).toMatchObject({
+      status: "pending",
+      reviewQuotaHold: reviewBatchTokenEstimate(),
+      reviewBatch: {
+        page: 0,
+        group: 0,
+        claimed: false,
+        result: {
+          uncoveredFiles: 2,
+          leftoverPaths: ["src/file-3.ts", "src/file-4.ts"],
+          openRequests: [request],
+        },
+      },
+    });
+
+    await f.generate(0, 0);
+    expect(f.review.mock.calls[1][0]).toMatchObject({ batchGroup: true });
+    expect(f.review.mock.calls[1][0].files.map((x) => x.filename)).toEqual([
+      "src/file-3.ts",
+      "src/file-4.ts",
+    ]);
+    expect(f.keys).toEqual([
+      `pr/${f.actionId}/${source.headSha}`,
+      `pr/${f.actionId}/${source.headSha}/batch/0/1`,
+    ]);
+    const done = await f.getAction();
+    expect(done?.status).toBe("approved");
+    expect(done?.reviewBatch).toBeUndefined();
+    expect(done).not.toHaveProperty("reviewQuotaHold");
+    expect(done?.proposedChanges).toMatchObject({
+      batchCount: 2,
+      changedFiles: 4,
+      uncoveredFiles: 0,
+      coverageComplete: true,
+      openRequests: [request],
+      excludedPaths: [],
+    });
+    // A continuation never schedules another.
+    expect(f.review).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a file the continuation could not read reported as not reviewed", async () => {
+    const f = await continuationFixture(["src/file-3.ts"]);
+    await f.generate();
+    await f.generate(0, 0);
+    const done = await f.getAction();
+    expect(done?.reviewBatch).toBeUndefined();
+    expect(done?.proposedChanges).toMatchObject({
+      changedFiles: 4,
+      uncoveredFiles: 1,
+      coverageComplete: false,
+      excludedPaths: ["src/file-4.ts"],
+    });
+  });
+
+  it("still posts the review when the continuation cannot run", async () => {
+    const { ChatBillingError } =
+      await import("../../../convex/_ai/chatBilling");
+    const f = await continuationFixture(
+      [],
+      undefined,
+      undefined,
+      new ChatBillingError("Token limit reached", "limit_reached"),
+    );
+    await f.generate();
+    await f.generate(0, 0);
+    const done = await f.getAction();
+    expect(done?.status).toBe("approved");
+    expect(done?.proposedChanges).toMatchObject({
+      uncoveredFiles: 2,
+      coverageComplete: false,
+      openRequests: [request],
+    });
+  });
+
+  it("continues a batched review once, after its last page", async () => {
+    const f = await continuationFixture(
+      ["src/file-5.ts"],
+      ["src/file-5.ts"],
+      61,
+    );
+    await f.generate();
+    for (const page of [2, 3, 4]) await f.generate(page, 0);
+    expect((await f.getAction())?.reviewBatch).toMatchObject({
+      page: 0,
+      result: { uncoveredFiles: 1, leftoverPaths: ["src/file-5.ts"] },
+    });
+    expect((await f.getAction())?.reviewQuotaHold).toBe(
+      reviewBatchTokenEstimate(),
+    );
+    await f.generate(0, 0);
+    expect(f.keys.at(-1)).toBe(`pr/${f.actionId}/${source.headSha}/batch/0/1`);
+    expect((await f.getAction())?.proposedChanges).toMatchObject({
+      batchCount: 5,
+      changedFiles: 61,
+      uncoveredFiles: 0,
+      coverageComplete: true,
+    });
+  });
+});

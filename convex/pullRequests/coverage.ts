@@ -26,6 +26,8 @@ import {
   TITLE_CHARS,
 } from "./limits";
 import {
+  hasReviewablePatch,
+  isLockfileOrGenerated,
   REVIEW_RESPONSE_FORMAT,
   type ChangedFile,
   type Finding,
@@ -58,15 +60,29 @@ function coverageRank(path: string): number {
   return 2;
 }
 
+/**
+ * Changed files with a reviewable diff that no pass reached, the most
+ * important first, which a continuation can still review. Never files a pass
+ * gave up on, so a dropped candidate's file cannot later read as clean, and
+ * never lockfiles or generated files.
+ */
+export function leftoverFiles(session: ReviewSession): string[] {
+  if (session.accountLimited) return [];
+  return unread(session)
+    .filter((f) => hasReviewablePatch(f) && !isLockfileOrGenerated(f.filename))
+    .map((f) => f.filename);
+}
+
 // The changed files still to review, the most important first.
-function unread(session: ReviewSession, skipped: Set<string>) {
-  const { args, reads, excludedPaths, unreadablePaths } = session;
+function unread(session: ReviewSession) {
+  const { args, reads, excludedPaths, unreadablePaths, coverageSkipped } =
+    session;
   return args.files
     .filter(
       (f) =>
         !excludedPaths.includes(f.filename) &&
         !unreadablePaths.has(f.filename) &&
-        !skipped.has(f.filename) &&
+        !coverageSkipped.has(f.filename) &&
         !reads.some((r) => r.ref === "head" && r.path === f.filename),
     )
     .sort((a, b) => coverageRank(a.filename) - coverageRank(b.filename));
@@ -113,6 +129,7 @@ function coverageMessages(
 // reviewed in fresh requests of their own, each verified on its own source.
 // A pass the model cannot complete leaves its files reported as not
 // reviewed, and the account limit or the time budget ends the passes.
+// What the time budget or the pass limit left is reported by leftoverFiles.
 export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
   const { args, reads, unavailablePaths, guideContext } = session;
   const found: Finding[] = [];
@@ -120,9 +137,9 @@ export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
   const passes = args.batchGroup
     ? MAX_BATCH_COVERAGE_PASSES
     : MAX_COVERAGE_PASSES;
-  const skipped = new Set<string>();
+  const skipped = session.coverageSkipped;
   for (let pass = 1; pass <= passes && beforeOptionalCutoff(session); pass++) {
-    const pending = unread(session, skipped);
+    const pending = unread(session);
     if (pending.length === 0) break;
     await args.guard();
     const files: ChangedFile[] = [];
