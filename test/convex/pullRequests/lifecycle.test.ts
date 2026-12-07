@@ -1958,6 +1958,7 @@ async function publicationFixture(
   vi.spyOn(github, "snapshot").mockResolvedValue({
     headSha: source.headSha,
     baseSha: source.baseSha,
+    recoveredPatches: new Map(),
     files: [
       {
         filename: "src/main.ts",
@@ -3387,6 +3388,7 @@ describe("explicit verification of failed reviews", () => {
     const snapshot = vi.spyOn(github, "snapshot").mockResolvedValue({
       headSha: source.headSha,
       baseSha: source.baseSha,
+      recoveredPatches: new Map(),
       changedFiles: 1,
       files: [
         {

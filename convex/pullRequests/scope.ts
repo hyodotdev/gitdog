@@ -119,7 +119,10 @@ export async function readReviewDiff(
     return { data: await snapshot(access, pr, verificationOnly), batched };
   } catch (error) {
     if (!(error instanceof PullRequestDiffBudgetError)) throw error;
-    const paged = await snapshot(access, pr, verificationOnly, { page });
+    const paged = await snapshot(access, pr, verificationOnly, {
+      page,
+      patches: error.patches,
+    });
     // Batches cannot help when no diff is left after the oversized ones are
     // dropped.
     if (

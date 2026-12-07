@@ -15,6 +15,8 @@ import {
   type PullRequest,
 } from "../../../convex/pullRequests/github";
 import { handlePullRequestEvent } from "../../../convex/pullRequests/webhook";
+import { revalidateEvidence } from "../../../convex/pullRequests/publication";
+import { readReviewDiff } from "../../../convex/pullRequests/scope";
 import type { VerifiedRepositoryAccess } from "../../../convex/github/repositoryIdentity";
 import type { ActionCtx } from "../../../convex/_generated/server";
 import { ReviewContextLimitError } from "../../../convex/pullRequests/errors";
@@ -200,6 +202,84 @@ describe("authoritative PR snapshots", () => {
       await expect(snapshot(access, pr)).rejects.toBeInstanceOf(
         PullRequestDiffBudgetError,
       );
+    });
+    it("reads the whole diff once when the review falls back to batches", async () => {
+      const added = (count: number, text: string) =>
+        `@@ -0,0 +1,${count} @@\n${Array.from({ length: count }, (_, i) => `+${text}${i}`).join("\n")}`;
+      vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry").mockResolvedValue(
+        diff([
+          {
+            ...listed,
+            additions: 3_000,
+            deletions: 0,
+            patch: added(3_000, ""),
+          },
+          { ...large, additions: 7_000, deletions: 0 },
+        ]),
+      );
+      const text = vi
+        .spyOn(helpers, "fetchGitHubAppTextWithRetry")
+        .mockResolvedValue(
+          `diff --git a/ios/Sound.swift b/ios/Sound.swift\n--- a/ios/Sound.swift\n+++ b/ios/Sound.swift\n${added(7_000, "line ")}\n`,
+        );
+      const { data, batched } = await readReviewDiff(access, pr, false, {
+        scoped: undefined,
+        batched: false,
+        page: 1,
+        batchScope: undefined,
+      });
+      expect(batched).toBe(true);
+      expect(data.files[1].patch).toContain("+line 6999");
+      expect(text).toHaveBeenCalledTimes(1);
+    });
+    it("checks findings at publication against the stored recovered diff", async () => {
+      const content = [
+        ...Array.from({ length: 9 }, (_, i) => `// line ${i + 1}`),
+        "let a = 1",
+        "let b = 3",
+        "let c = 4",
+        "let d = 5",
+      ].join("\n");
+      vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry").mockImplementation(
+        async (url) =>
+          (url.includes("/compare/")
+            ? diff([listed, large])
+            : {
+                type: "file",
+                encoding: "base64",
+                content: btoa(content),
+                size: content.length,
+              }) as never,
+      );
+      // The whole diff cannot be read again at publication.
+      const text = vi
+        .spyOn(helpers, "fetchGitHubAppTextWithRetry")
+        .mockRejectedValue(new Error("HTTP 502"));
+      const patch = unified.slice(unified.indexOf("@@ -10")).replace(/\n$/, "");
+      const finding = {
+        path: large.filename,
+        line: 11,
+        priority: "P2" as const,
+        title: "Keep the earlier value",
+        body: "The new value changes what every caller of this setting receives without a migration.",
+        confidence: 0.95,
+        evidence: [
+          {
+            path: large.filename,
+            ref: "head" as const,
+            quote: "let b = 3\nlet c = 4",
+          },
+        ],
+      };
+      await expect(
+        revalidateEvidence(
+          access,
+          pr,
+          [finding],
+          new Map([[large.filename, patch]]),
+        ),
+      ).resolves.toBeUndefined();
+      expect(text).not.toHaveBeenCalled();
     });
   });
   it("identifies the file limit separately from access and binary failures", async () => {

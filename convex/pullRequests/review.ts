@@ -83,6 +83,11 @@ export const openRequestValidator = v.object({
   request: v.string(),
 });
 export const MAX_OPEN_REQUESTS = 5;
+// A diff GitHub left out of the file list, kept for the findings it anchors.
+export const recoveredPatchValidator = v.object({
+  path: v.string(),
+  patch: v.string(),
+});
 
 const words = (text: string) =>
   new Set(text.toLowerCase().match(/[a-z0-9_]{4,}/g) ?? []);
@@ -257,6 +262,7 @@ export const reviewBatchResultValidator = v.object({
   // A single review's open requests, kept for the post after its
   // continuation.
   openRequests: v.optional(v.array(openRequestValidator)),
+  recoveredPatches: v.optional(v.array(recoveredPatchValidator)),
   filesRead: v.array(v.string()),
   excludedPaths: v.array(v.string()),
   refusedPaths: v.optional(v.array(v.string())),

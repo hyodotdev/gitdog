@@ -32,7 +32,16 @@ export type PullRequest = {
 };
 export class PullRequestSizeLimitError extends Error {}
 /** The whole diff is too large for one review; batches may still cover it. */
-export class PullRequestDiffBudgetError extends PullRequestSizeLimitError {}
+export class PullRequestDiffBudgetError extends PullRequestSizeLimitError {
+  // Diffs already recovered for files GitHub listed without one, so the
+  // batched attempt that follows does not read the whole diff again.
+  constructor(
+    message: string,
+    readonly patches: ReadonlyMap<string, string> = new Map(),
+  ) {
+    super(message);
+  }
+}
 export function isBotPullRequestAuthor(author: PullRequest["user"]): boolean {
   return author.type?.toLowerCase() === "bot" || /\[bot\]$/i.test(author.login);
 }
@@ -144,13 +153,17 @@ function filePatches(diff: string, paths: ReadonlySet<string>) {
  * pinned commits. Lockfiles and generated files keep today's report as not
  * reviewed, and so does a patch over the single-file budget, which the
  * batch split would drop anyway. A diff GitHub refuses, such as one over its
- * size limit, changes nothing. Returns the characters added.
+ * size limit, changes nothing. Patches recovered earlier for the same commits
+ * are used without reading the diff again. Returns the characters added and
+ * the patches recovered.
  */
 async function recoverOmittedPatches(
   access: VerifiedRepositoryAccess,
   pr: Pick<PullRequest, "head" | "base">,
   files: ChangedFile[],
-): Promise<number> {
+  known: ReadonlyMap<string, string> = new Map(),
+): Promise<{ chars: number; patches: Map<string, string> }> {
+  const recovered = { chars: 0, patches: new Map<string, string>() };
   const omitted = files.filter(
     (file) =>
       file.patch === undefined &&
@@ -158,25 +171,22 @@ async function recoverOmittedPatches(
       file.additions + file.deletions > 0 &&
       !isLockfileOrGenerated(file.filename),
   );
-  if (!omitted.length) return 0;
-  let diff: string | null;
-  try {
-    diff = await fetchGitHubAppTextWithRetry(
+  if (!omitted.length) return recovered;
+  let read: ReadonlyMap<string, string> = new Map();
+  if (omitted.some((file) => !known.has(file.filename))) {
+    const diff = await fetchGitHubAppTextWithRetry(
       `${root(access)}/compare/${pr.base.sha}...${pr.head.sha}`,
       access.token,
       "Read omitted file diffs",
       "application/vnd.github.diff",
       OMITTED_PATCH_DIFF_BYTES,
       { maxAttempts: REVIEW_READ_ATTEMPTS },
-    );
-  } catch {
-    return 0;
+    ).catch(() => null);
+    if (diff !== null)
+      read = filePatches(diff, new Set(omitted.map((f) => f.filename)));
   }
-  if (diff === null) return 0;
-  const patches = filePatches(diff, new Set(omitted.map((f) => f.filename)));
-  let recovered = 0;
   for (const file of omitted) {
-    const patch = patches.get(file.filename);
+    const patch = known.get(file.filename) ?? read.get(file.filename);
     if (
       patch === undefined ||
       addedLines(patch).size !== file.additions ||
@@ -184,7 +194,8 @@ async function recoverOmittedPatches(
     )
       continue;
     file.patch = patch;
-    recovered += JSON.stringify(patch).length + ',"patch":'.length;
+    recovered.patches.set(file.filename, patch);
+    recovered.chars += JSON.stringify(patch).length + ',"patch":'.length;
   }
   return recovered;
 }
@@ -199,15 +210,20 @@ export async function snapshot(
   pr: Pick<PullRequest, "head" | "base">,
   _verificationOnly = false,
   // A page of the diff (of only `findingPaths` when given, for a batched
-  // follow-up), or just the files at `findingPaths`.
-  options?:
-    | { page: number; findingPaths?: ReadonlySet<string> }
-    | { findingPaths: ReadonlySet<string> },
+  // follow-up), or just the files at `findingPaths`, and the diffs already
+  // recovered for files GitHub listed without one.
+  options: {
+    page?: number;
+    findingPaths?: ReadonlySet<string>;
+    patches?: ReadonlyMap<string, string>;
+  } = {},
 ): Promise<{
   files: ChangedFile[];
   baseSha: string;
   headSha: string;
   changedFiles: number;
+  // The diffs recovered for files GitHub listed without one.
+  recoveredPatches: ReadonlyMap<string, string>;
 }> {
   if (!sha(pr.head.sha) || !sha(pr.base.sha))
     throw new Error("Pull request diff is incomplete");
@@ -266,9 +282,7 @@ export async function snapshot(
       ...(file.patch !== undefined ? { patch: file.patch } : {}),
     });
   }
-  const batchPage = options && "page" in options ? options.page : undefined;
-  const findingPaths =
-    options && "findingPaths" in options ? options.findingPaths : undefined;
+  const { page: batchPage, findingPaths } = options;
   // A renamed file is in scope when either of its names is.
   const scoped = findingPaths
     ? all.filter(
@@ -298,15 +312,21 @@ export async function snapshot(
       // Measured as GitHub returned it, before transport metadata is dropped.
       JSON.stringify(rows).length + recovered > REVIEW_DIFF_BUDGET);
   if (overBudget(0)) throw new PullRequestDiffBudgetError(DIFF_LIMIT_MESSAGE);
-  const recovered = await recoverOmittedPatches(access, pr, files);
-  if (recovered > 0 && overBudget(recovered))
-    throw new PullRequestDiffBudgetError(DIFF_LIMIT_MESSAGE);
+  const recovered = await recoverOmittedPatches(
+    access,
+    pr,
+    files,
+    options.patches,
+  );
+  if (recovered.chars > 0 && overBudget(recovered.chars))
+    throw new PullRequestDiffBudgetError(DIFF_LIMIT_MESSAGE, recovered.patches);
   return {
     files,
     headSha: pr.head.sha,
     baseSha: mergeBase,
     // The inventory batches page through: the scoped files of a follow-up.
     changedFiles: batchPage !== undefined ? scoped.length : all.length,
+    recoveredPatches: recovered.patches,
   };
 }
 

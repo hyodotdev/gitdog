@@ -31,7 +31,7 @@ import {
 } from "./github";
 import { reviewWithContext } from "./workflow";
 import { reviewGroup, type RunRecord } from "./group";
-import { parseReviewProposal } from "./proposal";
+import { findingPatches, parseReviewProposal } from "./proposal";
 import {
   isNoChangeFollowUp,
   postReview,
@@ -750,6 +750,15 @@ export const generate = internalAction({
           0,
           batched ? REVIEW_COVERAGE_PREVIEW : undefined,
         ),
+        recoveredPatches: findingPatches(
+          findings.slice(0, MAX_REVIEW_FINDINGS),
+          new Map([
+            ...(previous?.recoveredPatches ?? []).map(
+              ({ path, patch }) => [path, patch] as const,
+            ),
+            ...data.recoveredPatches,
+          ]),
+        ),
         ...(batchState
           ? {
               batchProgress: batchProgress(tally, {
@@ -980,7 +989,12 @@ export const publish = internalAction({
       }
       const proposal = parseReviewProposal(initial.action.proposedChanges);
       const { findings, findingCount, openRequests } = proposal;
-      await revalidateEvidence(access, pinned(live, source), findings);
+      await revalidateEvidence(
+        access,
+        pinned(live, source),
+        findings,
+        proposal.recoveredPatches,
+      );
       const marker = `<!-- gitdog-pr-review:${args.actionId} -->`;
       const { prior, approvals, changesRequested } = await ownReviews(
         access,

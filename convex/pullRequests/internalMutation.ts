@@ -23,6 +23,7 @@ import {
   findingValidator,
   openRequestNotes,
   openRequestValidator,
+  recoveredPatchValidator,
   refusalNotes,
   reviewBatchProgressValidator,
   reviewSummary,
@@ -858,6 +859,7 @@ export const propose = internalMutation({
     refusedPaths: v.optional(v.array(v.string())),
     fallbackFiles: v.optional(v.number()),
     filesRead: v.array(v.string()),
+    recoveredPatches: v.optional(v.array(recoveredPatchValidator)),
     page: v.optional(v.number()),
     group: v.optional(v.number()),
     next: v.optional(v.object({ page: v.number(), group: v.number() })),
@@ -942,6 +944,9 @@ export const propose = internalMutation({
             findings: args.findings,
             ...(args.openRequests?.length
               ? { openRequests: args.openRequests }
+              : {}),
+            ...(args.recoveredPatches?.length
+              ? { recoveredPatches: args.recoveredPatches }
               : {}),
             filesRead: args.filesRead,
             excludedPaths: args.excludedPaths,
@@ -1044,6 +1049,9 @@ export const propose = internalMutation({
       ...(args.fallbackFiles ? { fallbackFiles: args.fallbackFiles } : {}),
       filesRead: args.filesRead,
       ...(mergeBaseSha ? { mergeBaseSha } : {}),
+      ...(args.recoveredPatches?.length
+        ? { recoveredPatches: args.recoveredPatches }
+        : {}),
       coverageComplete,
       // Approvers preview the posted summary and every finding, which a
       // batched review posts inline like a single one.
