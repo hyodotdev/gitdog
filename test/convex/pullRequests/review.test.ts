@@ -1427,8 +1427,39 @@ describe("bounded review workflow", () => {
       expect(declined.length).toBeGreaterThan(0);
       // Later passes cover the rest; the declined files wait.
       expect(result.excludedPaths).toEqual(declined);
-      expect(result.leftoverPaths).toEqual(declined);
+      expect(result.declinedPaths).toEqual(declined);
+      expect(result.leftoverPaths).toEqual([]);
       expect(result.refusalCategory).toBe("cyber");
+    });
+    it("gives up a pass's files when the decline comes after it flagged one", async () => {
+      const { ChatProviderRequestError } =
+        await import("../../../convex/_ai/providerErrors");
+      let flagged: string[] = [];
+      const p = scripted((messages, pass) => {
+        if (pass > 1) return stop([]);
+        flagged = passFiles(messages);
+        return stop([at(flagged[0])]);
+      });
+      const chat = p.chat;
+      p.chat = vi.fn(async (...a: Parameters<AiProvider["chat"]>) => {
+        if (
+          /^pr-review\/coverage\/\d+\/critique$/.test(a[1]?.billingLabel ?? "")
+        )
+          throw new ChatProviderRequestError("Claude declined", "billed", {
+            refusal: "cyber",
+          });
+        return chat(...a);
+      });
+      const result = await run(
+        p,
+        vi.fn(async () => padded),
+        options,
+      );
+      expect(flagged.length).toBeGreaterThan(0);
+      // A flagged file must never be reviewed again and read as clean.
+      expect(result.excludedPaths).toEqual(flagged);
+      expect(result.declinedPaths).toEqual([]);
+      expect(result.leftoverPaths).toEqual([]);
     });
     it("keeps the review when a coverage request times out", async () => {
       const { ChatProviderRequestError } =

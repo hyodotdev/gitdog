@@ -144,9 +144,12 @@ export const MAX_COVERAGE_PASSES = 8;
 // The per-batch quota hold does not count these passes: each request's own
 // reservation is what keeps spend within the account limit.
 export const MAX_BATCH_COVERAGE_PASSES = 2;
-// Readable files the passes ran out of time or passes for are reviewed once
-// more, after the last batch, in one continuation group of at most this
-// many files. It holds and bills like one more batch.
+// Readable files the passes ran out of time or passes for, and a declined
+// pass's files when a fallback model can review them, are reviewed once more
+// after the last batch in one continuation group: at most this many files,
+// and only what fits one review group. It bills under a batch key; a single
+// review holds one batch of quota for it first, while a batched review's
+// continuation runs within what its batches already hold.
 export const CONTINUATION_FILES = 16;
 // Other changed paths a coverage pass lists beside the files it reviews.
 export const LISTED_OTHER_PATHS = 80;

@@ -47,6 +47,9 @@ export type GroupReview = {
   // The continuation group, which only adds to a finished review: a failure
   // that leaves no usage unknown leaves just its files unreviewed.
   continuation?: boolean;
+  // Files Claude's safety filter already declined, reviewed straight on the
+  // fallback model.
+  declined?: boolean;
   files: ChangedFile[];
   tally: ReviewTally;
   record: RunRecord;
@@ -68,6 +71,9 @@ async function reviewWithRecovery(
   group: GroupReview,
 ): Promise<{ result: ReviewResult; recovered: boolean }> {
   const { review, record } = group;
+  const fallback = declineFallback(group.provider);
+  if (group.declined && fallback)
+    return { result: await review("openai", fallback), recovered: true };
   const first = await settle(review());
   if (first.ok) return { result: first.value, recovered: false };
   const { error } = first;
@@ -76,7 +82,6 @@ async function reviewWithRecovery(
     // Claude's safety filter also declines ordinary code, so a declined
     // review runs once on the OpenAI model when the account has one. If that
     // cannot finish it stays declined.
-    const fallback = declineFallback(group.provider);
     if (!fallback || !early) throw error;
     record.refusal = reviewRefusalCategory(error);
     // A fallback that fails is recorded as Claude's decline.
@@ -162,6 +167,7 @@ export async function reviewGroup(
         openRequests: [],
         unreadablePaths: [],
         leftoverPaths: [],
+        declinedPaths: [],
       },
       recovered: false,
     };

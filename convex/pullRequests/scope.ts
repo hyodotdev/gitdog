@@ -23,10 +23,6 @@ export type BatchScope = {
   removedFiles: number;
 };
 
-// The batch cursor of the continuation group, after every page of a batched
-// review or after a single review; diff pages start at 1.
-export const CONTINUATION_PAGE = 0;
-
 // Whether any file keeps a diff to review once oversized diffs are dropped.
 export const hasReviewableDiff = (files: ChangedFile[]) =>
   splitReviewDiff(files).flat().some(hasReviewablePatch);

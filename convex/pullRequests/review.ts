@@ -255,6 +255,7 @@ export const reviewBatchProgressValidator = v.object({
   // Readable changed files a group's passes ran out of time or passes for,
   // reviewed once more in a continuation group after the last batch.
   leftoverPaths: v.optional(v.array(v.string())),
+  leftoverChars: v.optional(v.number()),
 });
 export const reviewBatchResultValidator = v.object({
   ...reviewBatchProgressValidator.fields,

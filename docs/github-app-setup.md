@@ -103,14 +103,19 @@ immutable head/merge-base source and never execute pull-request code.
 
 Every changed file's head source is read. When GitHub leaves a large file's
 diff out of the file list, it is taken from the full diff of the same commits
-(up to 5 MB; lockfiles and generated files excepted). When a single review cannot hold
+(up to 5 MB). Lockfiles, generated files, quoted paths and recovered diffs
+over 100,000 characters are skipped. When a single review cannot hold
 them all, the rest are reviewed in coverage passes of their own, implementation
 files first; a batched review covers files through its groups instead. Passes
 stop at the account's token limit, at a provider error, or four minutes into
-the review. Up to 16 files with a diff they did not reach, or whose pass the
-safety filter declined (not lockfiles or generated files), are reviewed in one
-continuation group, which can fall back like any declined group, after the last
-batch, held and billed like one more batch; the files still left, or any whose
+the review. Files with a diff they did not reach (not lockfiles or generated
+files), and files of a pass the safety filter declined when OpenAI's model can
+review them instead, are reviewed in one continuation group after the last
+batch: up to 16 files, the most important first, and only as many as fit one
+review group. Declined files alone go straight to OpenAI's model. A single
+review holds one batch of quota for the continuation first; a batched review's
+continuation runs within what its batches already hold. If the continuation
+fails, the review is posted without it. The files still left, or any whose
 candidate could not be validated, are reported as not fully reviewed. A candidate is
 dropped in verification only when the verifier quotes source that refutes it.
 `e2e/recall/cases.json` lists past commits with the issues other reviewers

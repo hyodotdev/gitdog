@@ -17,6 +17,7 @@ import {
 import { handlePullRequestEvent } from "../../../convex/pullRequests/webhook";
 import { revalidateEvidence } from "../../../convex/pullRequests/publication";
 import { readReviewDiff } from "../../../convex/pullRequests/scope";
+import { readContinuationDiff } from "../../../convex/pullRequests/continuation";
 import type { VerifiedRepositoryAccess } from "../../../convex/github/repositoryIdentity";
 import type { ActionCtx } from "../../../convex/_generated/server";
 import { ReviewContextLimitError } from "../../../convex/pullRequests/errors";
@@ -202,6 +203,33 @@ describe("authoritative PR snapshots", () => {
       await expect(snapshot(access, pr)).rejects.toBeInstanceOf(
         PullRequestDiffBudgetError,
       );
+    });
+    it("reads only the continuation's files, by exact name, in its order", async () => {
+      const added = (filename: string, extra = {}) => ({
+        filename,
+        status: "added",
+        additions: 1,
+        deletions: 0,
+        patch: "@@ -0,0 +1 @@\n+x",
+        ...extra,
+      });
+      vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry").mockResolvedValueOnce(
+        diff([
+          added("src/a.ts"),
+          added("src/b.ts", {
+            status: "renamed",
+            previous_filename: "src/a.ts",
+          }),
+          added("src/c.ts"),
+        ]),
+      );
+      const data = await readContinuationDiff(access, pr, false, {
+        leftoverPaths: ["src/c.ts", "src/a.ts"],
+      });
+      expect(data.files.map((f) => f.filename)).toEqual([
+        "src/c.ts",
+        "src/a.ts",
+      ]);
     });
     it("reads the whole diff once when the review falls back to batches", async () => {
       const added = (count: number, text: string) =>

@@ -4959,8 +4959,13 @@ describe("continuation of files the passes left", () => {
           excludedPaths: unread,
           openRequests: args.batchGroup ? [] : [request],
           unreadablePaths: [],
-          leftoverPaths: unread,
-          ...(declined && !continuing ? { refusalCategory: declined } : {}),
+          ...(declined && !continuing
+            ? {
+                leftoverPaths: [],
+                declinedPaths: unread,
+                refusalCategory: declined,
+              }
+            : { leftoverPaths: unread, declinedPaths: [] }),
         };
       });
     const actionId = (await f.observe())!;
@@ -5078,9 +5083,119 @@ describe("continuation of files the passes left", () => {
       { outcome: "proposed", page: 0, inspectedFiles: 2 },
     ]);
     expect(records[1]).not.toHaveProperty("refusalCategory");
-    expect((await f.getAction())?.proposedChanges).toMatchObject({
+    // Only declined files: the continuation goes straight to the fallback.
+    expect(f.keys.at(-1)).toBe(
+      `pr/${f.actionId}/${source.headSha}/batch/0/1/openai`,
+    );
+    const proposal = (await f.getAction())?.proposedChanges;
+    expect(proposal).toMatchObject({
       uncoveredFiles: 0,
       coverageComplete: true,
+      fallbackFiles: 2,
+    });
+    expect(proposal).not.toHaveProperty("refusedPaths");
+  });
+
+  it("reports a declined coverage pass when no other model can review it", async () => {
+    const resolution = await import("../../../convex/_ai/providerResolution");
+    vi.spyOn(resolution, "declineFallback").mockReturnValue(undefined);
+    const f = await continuationFixture(
+      [],
+      undefined,
+      undefined,
+      undefined,
+      "cyber",
+    );
+    await f.generate();
+    const done = await f.getAction();
+    expect(done?.status).toBe("approved");
+    expect(done?.proposedChanges).toMatchObject({
+      uncoveredFiles: 2,
+      coverageComplete: false,
+      refusedPaths: ["src/file-3.ts", "src/file-4.ts"],
+      refusalCategories: ["cyber"],
+    });
+    expect(done?.proposedChanges?.suggestedResponse).toContain(
+      "safety filter declined to review 2 files (category: `cyber`)",
+    );
+    expect(f.review).toHaveBeenCalledTimes(1);
+  });
+
+  it("posts the finished review when the continuation cannot read GitHub", async () => {
+    const f = await continuationFixture(["src/file-3.ts", "src/file-4.ts"]);
+    await f.generate();
+    const answer = vi
+      .mocked(helpers.fetchGitHubAppJsonWithRetry)
+      .getMockImplementation()!;
+    vi.mocked(helpers.fetchGitHubAppJsonWithRetry).mockImplementation(
+      async (url, ...rest) => {
+        if (url.includes("/compare/"))
+          throw new Error("Read pull request diff failed (HTTP 502)");
+        return answer(url, ...rest);
+      },
+    );
+    await f.generate(0, 0);
+    const done = await f.getAction();
+    expect(done?.status).toBe("approved");
+    expect(done?.reviewBatch).toBeUndefined();
+    expect(done?.proposedChanges).toMatchObject({
+      uncoveredFiles: 2,
+      coverageComplete: false,
+      openRequests: [request],
+      excludedPaths: ["src/file-3.ts", "src/file-4.ts"],
+    });
+  });
+
+  it("still cancels the review when the pull request moves during the continuation", async () => {
+    const f = await continuationFixture(["src/file-3.ts", "src/file-4.ts"]);
+    await f.generate();
+    await f.t.run(async (ctx) => {
+      const action = (await ctx.db.get(f.actionId))!;
+      await ctx.db.patch(action.ticketId, {
+        pullRequestHeadSha: "d".repeat(40),
+      });
+    });
+    await f.generate(0, 0);
+    expect(await f.getAction()).toMatchObject({
+      status: "failed",
+      reviewCancelled: true,
+    });
+  });
+
+  it("posts the finished review when the continuation expires", async () => {
+    const f = await continuationFixture(["src/file-3.ts", "src/file-4.ts"]);
+    await f.generate();
+    await f.t.mutation(internal.pullRequests.internalMutation.expire, {
+      actionId: f.actionId,
+      page: 0,
+      group: 0,
+    });
+    const done = await f.getAction();
+    expect(done?.status).toBe("approved");
+    expect(done?.proposedChanges).toMatchObject({
+      uncoveredFiles: 2,
+      coverageComplete: false,
+    });
+  });
+
+  it("names the continuation when it expires on a pull request that moved on", async () => {
+    const f = await continuationFixture(["src/file-3.ts", "src/file-4.ts"]);
+    await f.generate();
+    await f.t.run(async (ctx) => {
+      const action = (await ctx.db.get(f.actionId))!;
+      await ctx.db.patch(action.ticketId, {
+        pullRequestHeadSha: "d".repeat(40),
+      });
+    });
+    await f.t.mutation(internal.pullRequests.internalMutation.expire, {
+      actionId: f.actionId,
+      page: 0,
+      group: 0,
+    });
+    expect(await f.getAction()).toMatchObject({
+      status: "failed",
+      reviewFailureDetails:
+        "Stage · Review continuation\nReason · Review exceeded its processing deadline.",
     });
   });
 

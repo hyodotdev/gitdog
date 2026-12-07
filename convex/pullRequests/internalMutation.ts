@@ -1,7 +1,7 @@
 import { internalMutation, type MutationCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
-import { v } from "convex/values";
+import { v, type ObjectType } from "convex/values";
 import {
   COMMAND_PAUSE_MS,
   QUOTA_FAILURE_KINDS,
@@ -31,6 +31,7 @@ import {
 import { isBotPullRequestAuthor, reviewBatchTokenEstimate } from "./github";
 import { REVIEW_TRACE_RETENTION_MS, reviewTraceStepValidator } from "./records";
 import { snapshotValidator, type ReviewProposal } from "./proposal";
+import { CONTINUATION } from "./continuation";
 
 const SUPERSEDED_REVIEW =
   "Pull request changed or closed; this review is superseded";
@@ -849,271 +850,340 @@ export const reserveBatchedReviewQuota = internalMutation({
   },
 });
 
+const proposeArgs = {
+  actionId: v.id("ticketActions"),
+  source: snapshotValidator,
+  findings: v.array(findingValidator),
+  openRequests: v.optional(v.array(openRequestValidator)),
+  excludedPaths: v.array(v.string()),
+  refusedPaths: v.optional(v.array(v.string())),
+  fallbackFiles: v.optional(v.number()),
+  filesRead: v.array(v.string()),
+  recoveredPatches: v.optional(v.array(recoveredPatchValidator)),
+  page: v.optional(v.number()),
+  group: v.optional(v.number()),
+  next: v.optional(v.object({ page: v.number(), group: v.number() })),
+  batchProgress: v.optional(reviewBatchProgressValidator),
+  // The fields below describe a single (non-batched) review; a batch
+  // carries its own in batchProgress.
+  // The finding count when more were found than kept.
+  findingCount: v.optional(v.number()),
+  // The merge base the review compared against, so a later push can tell
+  // whether a merge of the base branch brought new changes into the diff.
+  mergeBaseSha: v.optional(v.string()),
+  refusalCategories: v.optional(v.array(v.string())),
+  coverage: v.optional(
+    v.object({
+      changedFiles: v.number(),
+      uncoveredFiles: v.number(),
+      // Set when only the files changed since this reviewed head were covered.
+      since: v.optional(v.string()),
+      removedFiles: v.optional(v.number()),
+    }),
+  ),
+};
+
 export const propose = internalMutation({
-  args: {
-    actionId: v.id("ticketActions"),
-    source: snapshotValidator,
-    findings: v.array(findingValidator),
-    openRequests: v.optional(v.array(openRequestValidator)),
-    excludedPaths: v.array(v.string()),
-    refusedPaths: v.optional(v.array(v.string())),
-    fallbackFiles: v.optional(v.number()),
-    filesRead: v.array(v.string()),
-    recoveredPatches: v.optional(v.array(recoveredPatchValidator)),
-    page: v.optional(v.number()),
-    group: v.optional(v.number()),
-    next: v.optional(v.object({ page: v.number(), group: v.number() })),
-    batchProgress: v.optional(reviewBatchProgressValidator),
-    // The fields below describe a single (non-batched) review; a batch
-    // carries its own in batchProgress.
-    // The finding count when more were found than kept.
-    findingCount: v.optional(v.number()),
-    // The merge base the review compared against, so a later push can tell
-    // whether a merge of the base branch brought new changes into the diff.
-    mergeBaseSha: v.optional(v.string()),
-    refusalCategories: v.optional(v.array(v.string())),
-    coverage: v.optional(
-      v.object({
-        changedFiles: v.number(),
-        uncoveredFiles: v.number(),
-        // Set when only the files changed since this reviewed head were covered.
-        since: v.optional(v.string()),
-        removedFiles: v.optional(v.number()),
-      }),
-    ),
-  },
-  handler: async (ctx, args) => {
-    const action = await ctx.db.get(args.actionId);
-    const ticket = action ? await ctx.db.get(action.ticketId) : null;
-    const repo = ticket?.repositoryId
-      ? await ctx.db.get(ticket.repositoryId)
-      : null;
-    if (
-      !action ||
-      action.actionType !== "review" ||
-      action.status !== "pending" ||
-      !isBatchCursor(action.reviewBatch, args) ||
-      (action.reviewBatch &&
-        (!action.reviewBatch.claimed || !args.batchProgress)) ||
-      !ticket ||
-      (ticket.status !== "open" && action.reviewVerificationOnly !== true) ||
-      ticket.deletedAt !== undefined ||
-      !repo ||
-      repo.settings.pullRequestReviewsEnabled !== true ||
-      !repo.isActive ||
-      repo.disconnectCleanupPending ||
-      ticket.pullRequestHeadSha !== args.source.headSha ||
-      ticket.pullRequestBaseSha !== args.source.baseSha
-    )
-      return false;
-    const batch = args.batchProgress;
-    if (batch && args.next) {
-      const { page, group } = args.next;
-      const hold = batch.remainingBatches * reviewBatchTokenEstimate();
-      // A page that split into more groups than estimated needs more tokens:
-      // check again and stop now rather than at the account limit.
-      if (action.reviewQuotaUserId && hold > (action.reviewQuotaHold ?? 0)) {
-        const quota = await checkBatchQuota(
-          ctx,
-          action._id,
-          action.reviewQuotaUserId,
-          batch.remainingBatches,
-        );
-        if (!quota.ok) {
-          await ctx.db.patch(action._id, {
-            ...ENDED_BATCH,
-            status: "failed",
-            errorMessage: REVIEW_QUOTA_FAILURES[quota.reason],
-            reviewFailureKind: QUOTA_FAILURE_KINDS[quota.reason],
-            reviewFailureDetails: `Stage · Token quota check (review batch ${page})\nReason · ${quota.message}`,
-            completedAt: Date.now(),
-          });
-          await settleStatus(ctx, action._id);
-          return false;
-        }
+  args: proposeArgs,
+  handler: proposeReview,
+});
+
+async function proposeReview(
+  ctx: MutationCtx,
+  args: ObjectType<typeof proposeArgs>,
+): Promise<boolean> {
+  const action = await ctx.db.get(args.actionId);
+  const ticket = action ? await ctx.db.get(action.ticketId) : null;
+  const repo = ticket?.repositoryId
+    ? await ctx.db.get(ticket.repositoryId)
+    : null;
+  if (
+    !action ||
+    action.actionType !== "review" ||
+    action.status !== "pending" ||
+    !isBatchCursor(action.reviewBatch, args) ||
+    (action.reviewBatch &&
+      (!action.reviewBatch.claimed || !args.batchProgress)) ||
+    !ticket ||
+    (ticket.status !== "open" && action.reviewVerificationOnly !== true) ||
+    ticket.deletedAt !== undefined ||
+    !repo ||
+    repo.settings.pullRequestReviewsEnabled !== true ||
+    !repo.isActive ||
+    repo.disconnectCleanupPending ||
+    ticket.pullRequestHeadSha !== args.source.headSha ||
+    ticket.pullRequestBaseSha !== args.source.baseSha
+  )
+    return false;
+  const batch = args.batchProgress;
+  if (batch && args.next) {
+    const { page, group } = args.next;
+    const hold = batch.remainingBatches * reviewBatchTokenEstimate();
+    // A page that split into more groups than estimated needs more tokens:
+    // check again and stop now rather than at the account limit.
+    if (action.reviewQuotaUserId && hold > (action.reviewQuotaHold ?? 0)) {
+      const quota = await checkBatchQuota(
+        ctx,
+        action._id,
+        action.reviewQuotaUserId,
+        batch.remainingBatches,
+      );
+      if (!quota.ok) {
+        await ctx.db.patch(action._id, {
+          ...ENDED_BATCH,
+          status: "failed",
+          errorMessage: REVIEW_QUOTA_FAILURES[quota.reason],
+          reviewFailureKind: QUOTA_FAILURE_KINDS[quota.reason],
+          reviewFailureDetails: `Stage · Token quota check (review batch ${page})\nReason · ${quota.message}`,
+          completedAt: Date.now(),
+        });
+        await settleStatus(ctx, action._id);
+        return false;
       }
-      // Hold only what the remaining batches are still expected to spend.
-      await ctx.db.patch(action._id, {
-        ...(action.reviewQuotaUserId ? { reviewQuotaHold: hold } : {}),
-        reviewBatch: {
-          page,
-          group,
-          claimed: false,
-          result: {
-            ...batch,
-            findings: args.findings,
-            ...(args.openRequests?.length
-              ? { openRequests: args.openRequests }
-              : {}),
-            ...(args.recoveredPatches?.length
-              ? { recoveredPatches: args.recoveredPatches }
-              : {}),
-            filesRead: args.filesRead,
-            excludedPaths: args.excludedPaths,
-            refusedPaths: args.refusedPaths,
-            fallbackFiles: args.fallbackFiles,
-          },
-        },
-      });
-      await ctx.scheduler.runAfter(
-        0,
-        internal.pullRequests.internalAction.generate,
-        { actionId: action._id, page, group },
-      );
-      await ctx.scheduler.runAfter(
-        15 * 60_000,
-        internal.pullRequests.internalMutation.expire,
-        { actionId: action._id, page, group },
-      );
-      return true;
     }
-    // Reviewer requests left open are reported in the review like findings.
-    const openRequests = args.openRequests?.slice(0, MAX_OPEN_REQUESTS) ?? [];
-    const noFindings = args.findings.length === 0 && openRequests.length === 0;
-    // A push that changed nothing in the PR diff, such as a base merge.
-    const nothingNew = noFindings && args.coverage?.changedFiles === 0;
-    const verificationOnly = action.reviewVerificationOnly === true;
-    // Reviews post at once unless the owner asked to approve them first.
-    const approval = repo.settings.requireApprovalForPullRequests === true;
-    const suggestions = repo.settings.pullRequestSuggestionsEnabled !== false;
-    // A batched follow-up covered only the files changed since its scope.
-    const coverage = batch
+    // Hold only what the remaining batches are still expected to spend.
+    await ctx.db.patch(action._id, {
+      ...(action.reviewQuotaUserId ? { reviewQuotaHold: hold } : {}),
+      reviewBatch: {
+        page,
+        group,
+        claimed: false,
+        result: {
+          ...batch,
+          findings: args.findings,
+          ...(args.openRequests?.length
+            ? { openRequests: args.openRequests }
+            : {}),
+          ...(args.recoveredPatches?.length
+            ? { recoveredPatches: args.recoveredPatches }
+            : {}),
+          filesRead: args.filesRead,
+          excludedPaths: args.excludedPaths,
+          refusedPaths: args.refusedPaths,
+          fallbackFiles: args.fallbackFiles,
+        },
+      },
+    });
+    await ctx.scheduler.runAfter(
+      0,
+      internal.pullRequests.internalAction.generate,
+      { actionId: action._id, page, group },
+    );
+    await ctx.scheduler.runAfter(
+      15 * 60_000,
+      internal.pullRequests.internalMutation.expire,
+      { actionId: action._id, page, group },
+    );
+    return true;
+  }
+  // Reviewer requests left open are reported in the review like findings.
+  const openRequests = args.openRequests?.slice(0, MAX_OPEN_REQUESTS) ?? [];
+  const noFindings = args.findings.length === 0 && openRequests.length === 0;
+  // A push that changed nothing in the PR diff, such as a base merge.
+  const nothingNew = noFindings && args.coverage?.changedFiles === 0;
+  const verificationOnly = action.reviewVerificationOnly === true;
+  // Reviews post at once unless the owner asked to approve them first.
+  const approval = repo.settings.requireApprovalForPullRequests === true;
+  const suggestions = repo.settings.pullRequestSuggestionsEnabled !== false;
+  // A batched follow-up covered only the files changed since its scope.
+  const coverage = batch
+    ? {
+        changedFiles: batch.changedFiles,
+        uncoveredFiles: batch.uncoveredFiles,
+        since: batch.scope?.since,
+      }
+    : args.coverage;
+  const removedFiles = batch
+    ? batch.scope?.removedFiles
+    : args.coverage?.removedFiles;
+  // Whether every file of the PR so far was reviewed: by this review, and
+  // for a follow-up also by the review it built on.
+  const since = coverage?.since;
+  const base = since
+    ? latestFinishedReview(await listTicketActions(ctx, ticket._id), since)
+    : undefined;
+  // An earlier finding without its own thread can never be seen resolved.
+  const baseFindings =
+    base?.proposedChanges?.findingCount ??
+    base?.proposedChanges?.findings?.length;
+  // A deletion is never reviewed: nothing added remains to point at.
+  const coverageComplete =
+    coverage !== undefined &&
+    coverage.uncoveredFiles === 0 &&
+    !removedFiles &&
+    // A review that reviewed nothing approves nothing.
+    (since !== undefined || coverage.changedFiles > 0) &&
+    (!since ||
+      (base?.proposedChanges?.coverageComplete === true &&
+        (baseFindings === 0 || base.executionResult?.inlineFindings === true)));
+  // A requested follow-up with nothing new still posts when it can
+  // approve, so "@gitdogai review" restores an approval a push such as a
+  // base merge withdrew.
+  const unpublished = verificationOnly || (nothingNew && !coverageComplete);
+  // A batch carries its merge base and refusal categories in its progress.
+  const mergeBaseSha = batch?.mergeBaseSha ?? args.mergeBaseSha;
+  const refusalCategories = batch?.refusalCategories ?? args.refusalCategories;
+  const proposedChanges: ReviewProposal = {
+    source: args.source,
+    ...(batch
       ? {
+          batchCount: batch.batchCount,
+          findingCount: batch.findingCount,
           changedFiles: batch.changedFiles,
           uncoveredFiles: batch.uncoveredFiles,
-          since: batch.scope?.since,
+          coverageLimited: batch.coverageLimited,
+          ...(batch.scope ? { reviewedSince: batch.scope.since } : {}),
         }
-      : args.coverage;
-    const removedFiles = batch
-      ? batch.scope?.removedFiles
-      : args.coverage?.removedFiles;
-    // Whether every file of the PR so far was reviewed: by this review, and
-    // for a follow-up also by the review it built on.
-    const since = coverage?.since;
-    const base = since
-      ? latestFinishedReview(await listTicketActions(ctx, ticket._id), since)
-      : undefined;
-    // An earlier finding without its own thread can never be seen resolved.
-    const baseFindings =
-      base?.proposedChanges?.findingCount ??
-      base?.proposedChanges?.findings?.length;
-    // A deletion is never reviewed: nothing added remains to point at.
-    const coverageComplete =
-      coverage !== undefined &&
-      coverage.uncoveredFiles === 0 &&
-      !removedFiles &&
-      // A review that reviewed nothing approves nothing.
-      (since !== undefined || coverage.changedFiles > 0) &&
-      (!since ||
-        (base?.proposedChanges?.coverageComplete === true &&
-          (baseFindings === 0 ||
-            base.executionResult?.inlineFindings === true)));
-    // A requested follow-up with nothing new still posts when it can
-    // approve, so "@gitdogai review" restores an approval a push such as a
-    // base merge withdrew.
-    const unpublished = verificationOnly || (nothingNew && !coverageComplete);
-    // A batch carries its merge base and refusal categories in its progress.
-    const mergeBaseSha = batch?.mergeBaseSha ?? args.mergeBaseSha;
-    const refusalCategories =
-      batch?.refusalCategories ?? args.refusalCategories;
-    const proposedChanges: ReviewProposal = {
-      source: args.source,
-      ...(batch
+      : args.coverage
         ? {
-            batchCount: batch.batchCount,
-            findingCount: batch.findingCount,
-            changedFiles: batch.changedFiles,
-            uncoveredFiles: batch.uncoveredFiles,
-            coverageLimited: batch.coverageLimited,
-            ...(batch.scope ? { reviewedSince: batch.scope.since } : {}),
+            changedFiles: args.coverage.changedFiles,
+            uncoveredFiles: args.coverage.uncoveredFiles,
+            ...(args.coverage.since
+              ? { reviewedSince: args.coverage.since }
+              : {}),
+            ...(args.findingCount !== undefined
+              ? { findingCount: args.findingCount }
+              : {}),
           }
-        : args.coverage
-          ? {
-              changedFiles: args.coverage.changedFiles,
-              uncoveredFiles: args.coverage.uncoveredFiles,
-              ...(args.coverage.since
-                ? { reviewedSince: args.coverage.since }
-                : {}),
-              ...(args.findingCount !== undefined
-                ? { findingCount: args.findingCount }
-                : {}),
-            }
-          : {}),
-      findings: args.findings,
-      ...(openRequests.length ? { openRequests } : {}),
-      excludedPaths: args.excludedPaths,
-      ...(args.refusedPaths?.length ? { refusedPaths: args.refusedPaths } : {}),
-      ...(refusalCategories?.length
-        ? { refusalCategories: refusalCategories }
         : {}),
-      ...(args.fallbackFiles ? { fallbackFiles: args.fallbackFiles } : {}),
-      filesRead: args.filesRead,
-      ...(mergeBaseSha ? { mergeBaseSha } : {}),
-      ...(args.recoveredPatches?.length
-        ? { recoveredPatches: args.recoveredPatches }
-        : {}),
-      coverageComplete,
-      // Approvers preview the posted summary and every finding, which a
-      // batched review posts inline like a single one.
-      suggestedResponse: [
-        reviewSummary(
-          batch?.findingCount ?? args.findingCount ?? args.findings.length,
-          args.source.headSha,
-          coverage,
-          [
-            ...((batch?.findingCount ?? args.findingCount ?? 0) >
-            args.findings.length
-              ? [
-                  `Showing the ${args.findings.length} highest-priority findings out of ${batch?.findingCount ?? args.findingCount}.`,
-                ]
-              : []),
-            ...refusalNotes(
-              args.refusedPaths,
-              refusalCategories,
-              args.fallbackFiles,
-            ),
-            ...openRequestNotes(openRequests),
-          ],
-        ),
-        ...args.findings.map(
-          (f) => `${f.path}:${f.line}\n${findingBody(f, suggestions)}`,
-        ),
-      ].join("\n\n"),
-    };
+    findings: args.findings,
+    ...(openRequests.length ? { openRequests } : {}),
+    excludedPaths: args.excludedPaths,
+    ...(args.refusedPaths?.length ? { refusedPaths: args.refusedPaths } : {}),
+    ...(refusalCategories?.length
+      ? { refusalCategories: refusalCategories }
+      : {}),
+    ...(args.fallbackFiles ? { fallbackFiles: args.fallbackFiles } : {}),
+    filesRead: args.filesRead,
+    ...(mergeBaseSha ? { mergeBaseSha } : {}),
+    ...(args.recoveredPatches?.length
+      ? { recoveredPatches: args.recoveredPatches }
+      : {}),
+    coverageComplete,
+    // Approvers preview the posted summary and every finding, which a
+    // batched review posts inline like a single one.
+    suggestedResponse: [
+      reviewSummary(
+        batch?.findingCount ?? args.findingCount ?? args.findings.length,
+        args.source.headSha,
+        coverage,
+        [
+          ...((batch?.findingCount ?? args.findingCount ?? 0) >
+          args.findings.length
+            ? [
+                `Showing the ${args.findings.length} highest-priority findings out of ${batch?.findingCount ?? args.findingCount}.`,
+              ]
+            : []),
+          ...refusalNotes(
+            args.refusedPaths,
+            refusalCategories,
+            args.fallbackFiles,
+          ),
+          ...openRequestNotes(openRequests),
+        ],
+      ),
+      ...args.findings.map(
+        (f) => `${f.path}:${f.line}\n${findingBody(f, suggestions)}`,
+      ),
+    ].join("\n\n"),
+  };
+  await ctx.db.patch(action._id, {
+    ...ENDED_BATCH,
+    proposedChanges,
+    // The no-findings summary is fixed text, so it needs no approval.
+    status: unpublished
+      ? "completed"
+      : approval && !noFindings
+        ? "pending_approval"
+        : "approved",
+    // When publication was scheduled, for the post's expiry window.
+    ...(!unpublished && !(approval && !noFindings)
+      ? { approvedAt: Date.now() }
+      : {}),
+    completedAt: unpublished ? Date.now() : undefined,
+    executionResult: unpublished
+      ? {
+          published: false,
+          reason: verificationOnly ? "verification_only" : "no_new_changes",
+        }
+      : undefined,
+  });
+  if (!unpublished && (!approval || noFindings))
+    await ctx.scheduler.runAfter(
+      0,
+      internal.pullRequests.internalAction.publish,
+      { actionId: action._id, manual: false },
+    );
+  // A review that ended unpublished is done, so a dropped push can be
+  // reviewed now. One waiting for approval keeps it: reviewing the newer
+  // head would supersede the review before the owner sees it.
+  else if (unpublished) await observeDroppedPush(ctx, action.ticketId);
+  // The status comment says the review is ready, waiting or found nothing.
+  await settleStatus(ctx, action._id);
+  return true;
+}
+
+/**
+ * Proposes a review whose continuation failed or expired as the runs before
+ * it left it, with the continuation's files reported as not reviewed.
+ */
+async function proposeWithoutContinuation(
+  ctx: MutationCtx,
+  action: Doc<"ticketActions">,
+): Promise<boolean> {
+  const batch = action.reviewBatch;
+  const source = action.proposedChanges?.source;
+  if (
+    batch?.page !== CONTINUATION.page ||
+    typeof source?.headSha !== "string" ||
+    typeof source.baseSha !== "string" ||
+    typeof source.title !== "string" ||
+    typeof source.body !== "string"
+  )
+    return false;
+  const {
+    findings,
+    openRequests,
+    filesRead,
+    excludedPaths,
+    refusedPaths,
+    fallbackFiles,
+    recoveredPatches,
+    ...progress
+  } = batch.result;
+  if (!batch.claimed)
     await ctx.db.patch(action._id, {
-      ...ENDED_BATCH,
-      proposedChanges,
-      // The no-findings summary is fixed text, so it needs no approval.
-      status: unpublished
-        ? "completed"
-        : approval && !noFindings
-          ? "pending_approval"
-          : "approved",
-      // When publication was scheduled, for the post's expiry window.
-      ...(!unpublished && !(approval && !noFindings)
-        ? { approvedAt: Date.now() }
-        : {}),
-      completedAt: unpublished ? Date.now() : undefined,
-      executionResult: unpublished
-        ? {
-            published: false,
-            reason: verificationOnly ? "verification_only" : "no_new_changes",
-          }
-        : undefined,
+      reviewBatch: { ...batch, claimed: true },
     });
-    if (!unpublished && (!approval || noFindings))
-      await ctx.scheduler.runAfter(
-        0,
-        internal.pullRequests.internalAction.publish,
-        { actionId: action._id, manual: false },
-      );
-    // A review that ended unpublished is done, so a dropped push can be
-    // reviewed now. One waiting for approval keeps it: reviewing the newer
-    // head would supersede the review before the owner sees it.
-    else if (unpublished) await observeDroppedPush(ctx, action.ticketId);
-    // The status comment says the review is ready, waiting or found nothing.
-    await settleStatus(ctx, action._id);
-    return true;
+  return await proposeReview(ctx, {
+    actionId: action._id,
+    source: {
+      headSha: source.headSha,
+      baseSha: source.baseSha,
+      title: source.title,
+      body: source.body,
+    },
+    findings,
+    ...(openRequests ? { openRequests } : {}),
+    filesRead,
+    excludedPaths,
+    ...(refusedPaths ? { refusedPaths } : {}),
+    ...(fallbackFiles ? { fallbackFiles } : {}),
+    ...(recoveredPatches ? { recoveredPatches } : {}),
+    page: batch.page,
+    group: batch.group,
+    batchProgress: { ...progress, remainingBatches: 0 },
+  });
+}
+
+/** Posts the review before a continuation that failed. */
+export const endContinuation = internalMutation({
+  args: { actionId: v.id("ticketActions") },
+  handler: async (ctx, args): Promise<boolean> => {
+    const action = await ctx.db.get(args.actionId);
+    return action?.actionType === "review" && action.status === "pending"
+      ? await proposeWithoutContinuation(ctx, action)
+      : false;
   },
 });
 
@@ -1286,14 +1356,26 @@ export const expire = internalMutation({
         ? action.status === "pending" && isBatchCursor(action.reviewBatch, args)
         : action.status === "approved" &&
           action.executionClaimedAt === args.claimedAt);
+    // A continuation that never finished still leaves a finished review.
+    if (
+      action &&
+      expired &&
+      args.claimedAt === undefined &&
+      (await proposeWithoutContinuation(ctx, action))
+    )
+      return;
     if (action && expired)
       await ctx.db.patch(action._id, {
         status: "failed",
         completedAt: Date.now(),
         ...ENDED_BATCH,
-        ...(args.page
+        ...(args.page !== undefined
           ? {
-              reviewFailureDetails: `Stage · Review batch ${args.page}${args.group ? `, part ${args.group + 1}` : ""}\nReason · Review exceeded its processing deadline.`,
+              reviewFailureDetails: `Stage · ${
+                args.page === CONTINUATION.page
+                  ? "Review continuation"
+                  : `Review batch ${args.page}${args.group ? `, part ${args.group + 1}` : ""}`
+              }\nReason · Review exceeded its processing deadline.`,
             }
           : {}),
         ...(action.executionClaimedAt === undefined

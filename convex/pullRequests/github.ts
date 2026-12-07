@@ -487,6 +487,22 @@ export function splitReviewDiff(files: ChangedFile[]): ChangedFile[][] {
   return groups;
 }
 
+/**
+ * The size of a group of files with diffs once `file` joins it, as
+ * splitReviewDiff measures it, or undefined when it would start a new group.
+ * An empty group has size 0.
+ */
+export function joinReviewGroup(
+  size: number,
+  file: ChangedFile,
+): number | undefined {
+  const fileSize = JSON.stringify(file).length;
+  if (size === 0) return 2 + fileSize;
+  return size + 1 + fileSize <= REVIEW_GROUP_DIFF_BUDGET
+    ? size + 1 + fileSize
+    : undefined;
+}
+
 // A changed file over the 40 KB limit is fetched up to this size, the largest
 // GitHub returns inline, then shown to the reviewer only around its diff.
 const LARGE_CHANGED_FILE_BYTES = 1_000_000;
