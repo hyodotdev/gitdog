@@ -56,6 +56,7 @@ export async function revalidateEvidence(
       ]),
     ),
     patches,
+    strict: true,
   });
   // Re-read each quoted file the way the review group that quoted it saw it.
   // Two groups can have seen one file differently, so reads are keyed by

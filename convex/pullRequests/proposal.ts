@@ -52,25 +52,33 @@ export type ReviewProposal = Infer<typeof reviewProposalValidator>;
 
 // Recovered diffs a proposal keeps, so publication checks its findings
 // against the diff the review saw without reading the whole diff again.
-// Past this many characters the rest are read again at publication.
-const STORED_PATCH_CHARS = 300_000;
+// A Convex document holds at most 1 MiB beside the findings and summary, so
+// past this many UTF-8 bytes the rest are read again at publication.
+const STORED_PATCH_BYTES = 150_000;
 
-/** The recovered diffs of the files the findings anchor in or quote. */
+/**
+ * The recovered diffs of the files the findings anchor in, then of the files
+ * they only quote, within the stored size.
+ */
 export function findingPatches(
   findings: Finding[],
   patches: ReadonlyMap<string, string>,
 ): Array<{ path: string; patch: string }> {
   const kept: Array<{ path: string; patch: string }> = [];
-  let chars = 0;
-  const paths = findings.flatMap((finding) => [
-    finding.path,
-    ...finding.evidence.filter((e) => e.ref === "head").map((e) => e.path),
-  ]);
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  const paths = [
+    ...findings.map((finding) => finding.path),
+    ...findings.flatMap((finding) =>
+      finding.evidence.filter((e) => e.ref === "head").map((e) => e.path),
+    ),
+  ];
   for (const path of new Set(paths)) {
     const patch = patches.get(path);
-    if (patch === undefined || chars + patch.length > STORED_PATCH_CHARS)
-      continue;
-    chars += patch.length;
+    if (patch === undefined) continue;
+    const size = encoder.encode(path).length + encoder.encode(patch).length;
+    if (bytes + size > STORED_PATCH_BYTES) continue;
+    bytes += size;
     kept.push({ path, patch });
   }
   return kept;

@@ -154,7 +154,9 @@ function filePatches(diff: string, paths: ReadonlySet<string>) {
  * reviewed, and so does a patch over the single-file budget, which the
  * batch split would drop anyway. A diff GitHub refuses, such as one over its
  * size limit, changes nothing. Patches recovered earlier for the same commits
- * are used without reading the diff again. Returns the characters added and
+ * are used without reading the diff again. A failed read leaves the files
+ * unreviewed, unless `strict`: publication must not mistake it for a diff
+ * without the lines a finding anchors in. Returns the characters added and
  * the patches recovered.
  */
 async function recoverOmittedPatches(
@@ -162,6 +164,7 @@ async function recoverOmittedPatches(
   pr: Pick<PullRequest, "head" | "base">,
   files: ChangedFile[],
   known: ReadonlyMap<string, string> = new Map(),
+  strict = false,
 ): Promise<{ chars: number; patches: Map<string, string> }> {
   const recovered = { chars: 0, patches: new Map<string, string>() };
   const omitted = files.filter(
@@ -174,14 +177,20 @@ async function recoverOmittedPatches(
   if (!omitted.length) return recovered;
   let read: ReadonlyMap<string, string> = new Map();
   if (omitted.some((file) => !known.has(file.filename))) {
-    const diff = await fetchGitHubAppTextWithRetry(
-      `${root(access)}/compare/${pr.base.sha}...${pr.head.sha}`,
-      access.token,
-      "Read omitted file diffs",
-      "application/vnd.github.diff",
-      OMITTED_PATCH_DIFF_BYTES,
-      { maxAttempts: REVIEW_READ_ATTEMPTS },
-    ).catch(() => null);
+    const operation = "Read omitted file diffs";
+    const diff = await runReviewRequest({ operation }, () =>
+      fetchGitHubAppTextWithRetry(
+        `${root(access)}/compare/${pr.base.sha}...${pr.head.sha}`,
+        access.token,
+        operation,
+        "application/vnd.github.diff",
+        OMITTED_PATCH_DIFF_BYTES,
+        { maxAttempts: REVIEW_READ_ATTEMPTS },
+      ),
+    ).catch((error: unknown) => {
+      if (strict) throw error;
+      return null;
+    });
     if (diff !== null)
       read = filePatches(diff, new Set(omitted.map((f) => f.filename)));
   }
@@ -211,11 +220,13 @@ export async function snapshot(
   _verificationOnly = false,
   // A page of the diff (of only `findingPaths` when given, for a batched
   // follow-up), or just the files at `findingPaths`, and the diffs already
-  // recovered for files GitHub listed without one.
+  // recovered for files GitHub listed without one. `strict` fails on a whole
+  // diff that cannot be read, for publication.
   options: {
     page?: number;
     findingPaths?: ReadonlySet<string>;
     patches?: ReadonlyMap<string, string>;
+    strict?: boolean;
   } = {},
 ): Promise<{
   files: ChangedFile[];
@@ -317,6 +328,7 @@ export async function snapshot(
     pr,
     files,
     options.patches,
+    options.strict,
   );
   if (recovered.chars > 0 && overBudget(recovered.chars))
     throw new PullRequestDiffBudgetError(DIFF_LIMIT_MESSAGE, recovered.patches);

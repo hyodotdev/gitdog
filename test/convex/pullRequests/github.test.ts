@@ -20,7 +20,11 @@ import { readReviewDiff } from "../../../convex/pullRequests/scope";
 import { readContinuationDiff } from "../../../convex/pullRequests/continuation";
 import type { VerifiedRepositoryAccess } from "../../../convex/github/repositoryIdentity";
 import type { ActionCtx } from "../../../convex/_generated/server";
-import { ReviewContextLimitError } from "../../../convex/pullRequests/errors";
+import {
+  ReviewContextLimitError,
+  reviewFailureCause,
+} from "../../../convex/pullRequests/errors";
+import { findingPatches } from "../../../convex/pullRequests/proposal";
 import {
   hasReviewablePatch,
   OMITTED_SOURCE_MARKER,
@@ -308,6 +312,36 @@ describe("authoritative PR snapshots", () => {
         ),
       ).resolves.toBeUndefined();
       expect(text).not.toHaveBeenCalled();
+      // Without the stored diff, the failed read is what fails publication.
+      const failure: unknown = await revalidateEvidence(access, pr, [
+        finding,
+      ]).catch((error: unknown) => error);
+      expect(text).toHaveBeenCalled();
+      expect(reviewFailureCause(failure)).toMatchObject({
+        message: "HTTP 502",
+      });
+    });
+    it("stores the diffs findings anchor in first, within 150 KB of UTF-8", () => {
+      // Two bytes a character, so each diff is twice its length in bytes.
+      const wide = (chars: number) => "é".repeat(chars);
+      const finding = (path: string, quoted: string) => ({
+        path,
+        line: 1,
+        priority: "P2" as const,
+        title: "Title",
+        body: "Body",
+        confidence: 0.9,
+        evidence: [{ path: quoted, ref: "head" as const, quote: "quote" }],
+      });
+      const stored = findingPatches(
+        [finding("a.ts", "b.ts"), finding("c.ts", "c.ts")],
+        new Map([
+          ["a.ts", wide(50_000)],
+          ["b.ts", wide(20_000)],
+          ["c.ts", wide(20_000)],
+        ]),
+      );
+      expect(stored.map((p) => p.path)).toEqual(["a.ts", "c.ts"]);
     });
   });
   it("identifies the file limit separately from access and binary failures", async () => {
