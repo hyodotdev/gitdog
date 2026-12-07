@@ -1,10 +1,14 @@
 import { getReservationQuotaWeight } from "../_ai/config";
-import { fetchGitHubAppJsonWithRetry } from "../github/helpers";
+import {
+  fetchGitHubAppJsonWithRetry,
+  fetchGitHubAppTextWithRetry,
+} from "../github/helpers";
 import type { VerifiedRepositoryAccess } from "../github/repositoryIdentity";
 import type { ChangedFile } from "./review";
 import {
   addedLines,
   hasReviewablePatch,
+  isLockfileOrGenerated,
   safePath,
   windowChangedSource,
 } from "./review";
@@ -110,6 +114,81 @@ const REVIEW_GROUP_DIFF_BUDGET = 40_000;
 const DIFF_LIMIT_MESSAGE =
   "Pull request diff exceeds the review budget; split this PR";
 
+// The comparison's whole unified diff is read only to recover file diffs the
+// file list left out, and never buffered past this size.
+const OMITTED_PATCH_DIFF_BYTES = 5_000_000;
+
+// Each file's hunks, as the file list's `patch` shows them, by new path.
+// Quoted paths (unusual characters) are skipped and stay unreviewed.
+function filePatches(diff: string, paths: ReadonlySet<string>) {
+  const patches = new Map<string, string>();
+  for (const section of diff.split(/^diff --git /m).slice(1)) {
+    const lines = section.split("\n");
+    const hunk = lines.findIndex((line) => line.startsWith("@@ "));
+    const path = lines
+      .slice(0, hunk)
+      .find((line) => line.startsWith("+++ b/"))
+      ?.slice("+++ b/".length)
+      .replace(/\t$/, "");
+    if (hunk < 0 || path === undefined || !paths.has(path)) continue;
+    const patch = lines.slice(hunk);
+    while (patch.at(-1) === "") patch.pop();
+    patches.set(path, patch.join("\n"));
+  }
+  return patches;
+}
+
+/**
+ * GitHub leaves `patch` out of the file list for a very large file diff, so
+ * such a text file is read from the comparison's unified diff of the same
+ * pinned commits. Lockfiles and generated files keep today's report as not
+ * reviewed, and so does a patch over the single-file budget, which the
+ * batch split would drop anyway. A diff GitHub refuses, such as one over its
+ * size limit, changes nothing. Returns the characters added.
+ */
+async function recoverOmittedPatches(
+  access: VerifiedRepositoryAccess,
+  pr: Pick<PullRequest, "head" | "base">,
+  files: ChangedFile[],
+): Promise<number> {
+  const omitted = files.filter(
+    (file) =>
+      file.patch === undefined &&
+      file.status !== "removed" &&
+      file.additions + file.deletions > 0 &&
+      !isLockfileOrGenerated(file.filename),
+  );
+  if (!omitted.length) return 0;
+  let diff: string | null;
+  try {
+    diff = await fetchGitHubAppTextWithRetry(
+      `${root(access)}/compare/${pr.base.sha}...${pr.head.sha}`,
+      access.token,
+      "Read omitted file diffs",
+      "application/vnd.github.diff",
+      OMITTED_PATCH_DIFF_BYTES,
+      { maxAttempts: REVIEW_READ_ATTEMPTS },
+    );
+  } catch {
+    return 0;
+  }
+  if (diff === null) return 0;
+  const patches = filePatches(diff, new Set(omitted.map((f) => f.filename)));
+  let recovered = 0;
+  for (const file of omitted) {
+    const patch = patches.get(file.filename);
+    if (
+      patch === undefined ||
+      addedLines(patch).size !== file.additions ||
+      JSON.stringify({ ...file, patch }).length + 2 > REVIEW_DIFF_BUDGET
+    )
+      continue;
+    file.patch = patch;
+    recovered += JSON.stringify(patch).length + ',"patch":'.length;
+  }
+  return recovered;
+}
+
 /**
  * The diff of one pinned commit pair, read from the compare API so a review
  * keeps reviewing the commit it started on even after newer pushes.
@@ -212,11 +291,15 @@ export async function snapshot(
       batchPage * REVIEW_BATCH_FILES,
     );
   } else if (findingPaths) files = scoped;
-  else if (
-    all.length > BATCH_REVIEW_THRESHOLD ||
-    // Measured as GitHub returned it, before transport metadata is dropped.
-    JSON.stringify(rows).length > REVIEW_DIFF_BUDGET
-  )
+  const whole = batchPage === undefined && !findingPaths;
+  const overBudget = (recovered: number) =>
+    whole &&
+    (all.length > BATCH_REVIEW_THRESHOLD ||
+      // Measured as GitHub returned it, before transport metadata is dropped.
+      JSON.stringify(rows).length + recovered > REVIEW_DIFF_BUDGET);
+  if (overBudget(0)) throw new PullRequestDiffBudgetError(DIFF_LIMIT_MESSAGE);
+  const recovered = await recoverOmittedPatches(access, pr, files);
+  if (recovered > 0 && overBudget(recovered))
     throw new PullRequestDiffBudgetError(DIFF_LIMIT_MESSAGE);
   return {
     files,

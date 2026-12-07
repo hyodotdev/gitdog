@@ -101,7 +101,9 @@ requires the Pull requests permission and event above on both dev and production
 existing installations must accept the expanded permission. Reviews inspect
 immutable head/merge-base source and never execute pull-request code.
 
-Every changed file's head source is read. When a single review cannot hold
+Every changed file's head source is read. When GitHub leaves a large file's
+diff out of the file list, it is taken from the full diff of the same commits
+(up to 5 MB; lockfiles and generated files excepted). When a single review cannot hold
 them all, the rest are reviewed in coverage passes of their own, implementation
 files first; a batched review covers files through its groups instead. Passes
 stop at the account's token limit, at a provider error, or four minutes into

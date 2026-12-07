@@ -138,6 +138,71 @@ export async function fetchGitHubAppJsonWithRetry<T>(
   operation: string,
   options: GitHubAppRequestOptions = {},
 ): Promise<T> {
+  return await fetchGitHubAppWithRetry(
+    url,
+    jwt,
+    operation,
+    options,
+    "application/vnd.github+json",
+    async (response) => (await response.json()) as T,
+  );
+}
+
+async function readTextUpTo(
+  response: Response,
+  maxBytes: number,
+): Promise<string | null> {
+  if (Number(response.headers.get("content-length")) > maxBytes) {
+    await response.body?.cancel();
+    return null;
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+/**
+ * A GET in another media type, such as a diff, read as text. Returns null when
+ * the body is larger than maxBytes, which is never buffered whole.
+ */
+export async function fetchGitHubAppTextWithRetry(
+  url: string,
+  jwt: string,
+  operation: string,
+  accept: string,
+  maxBytes: number,
+  options: GitHubAppRequestControls = {},
+): Promise<string | null> {
+  return await fetchGitHubAppWithRetry(
+    url,
+    jwt,
+    operation,
+    options,
+    accept,
+    (response) => readTextUpTo(response, maxBytes),
+  );
+}
+
+async function fetchGitHubAppWithRetry<T>(
+  url: string,
+  jwt: string,
+  operation: string,
+  options: GitHubAppRequestOptions,
+  accept: string,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
   const maxAttempts = Math.min(
     Math.max(
       Math.trunc(options.maxAttempts ?? GITHUB_APP_REQUEST_MAX_ATTEMPTS),
@@ -170,7 +235,7 @@ export async function fetchGitHubAppJsonWithRetry<T>(
       const response = await fetchImpl(url, {
         method: options.method ?? "GET",
         headers: {
-          Accept: "application/vnd.github+json",
+          Accept: accept,
           Authorization: `Bearer ${jwt}`,
           ...(requestBody === undefined
             ? {}
@@ -183,7 +248,7 @@ export async function fetchGitHubAppJsonWithRetry<T>(
       });
 
       if (response.ok) {
-        return (await response.json()) as T;
+        return await read(response);
       }
 
       const retryable = isRetryableGitHubAppResponse(response);

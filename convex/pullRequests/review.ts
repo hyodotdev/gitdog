@@ -293,6 +293,41 @@ export function hasReviewablePatch(file: ChangedFile): boolean {
   );
 }
 
+const LOCKFILES = new Set([
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "bun.lock",
+  "bun.lockb",
+  "deno.lock",
+  "Cargo.lock",
+  "Gemfile.lock",
+  "Podfile.lock",
+  "Package.resolved",
+  "composer.lock",
+  "poetry.lock",
+  "Pipfile.lock",
+  "uv.lock",
+  "pubspec.lock",
+  "mix.lock",
+  "flake.lock",
+  "go.sum",
+  "gradle.lockfile",
+]);
+// Output of a tool rather than a person, by the names tools conventionally
+// give it; a repository's own .gitattributes markers are not read.
+const GENERATED_FILE =
+  /(^|\/)(_generated|__generated__|generated|dist|vendor|node_modules)\/|\.(min\.(js|css)|map|snap|lock)$|(\.generated|\.g|\.freezed|\.pb)\.\w+$|_pb2\.py$/;
+
+/** Lockfiles and generated files, which reviews do not spend extra on. */
+export function isLockfileOrGenerated(path: string): boolean {
+  return (
+    LOCKFILES.has(path.slice(path.lastIndexOf("/") + 1)) ||
+    GENERATED_FILE.test(path)
+  );
+}
+
 export type ReadEvidence = {
   path: string;
   ref: "head" | "base";
