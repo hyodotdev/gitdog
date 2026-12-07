@@ -107,8 +107,9 @@ diff out of the file list, it is taken from the full diff of the same commits
 them all, the rest are reviewed in coverage passes of their own, implementation
 files first; a batched review covers files through its groups instead. Passes
 stop at the account's token limit, at a provider error, or four minutes into
-the review. Up to 16 files with a diff they did not reach (not lockfiles or
-generated files) are reviewed in one continuation group after the last
+the review. Up to 16 files with a diff they did not reach, or whose pass the
+safety filter declined (not lockfiles or generated files), are reviewed in one
+continuation group, which can fall back like any declined group, after the last
 batch, held and billed like one more batch; the files still left, or any whose
 candidate could not be validated, are reported as not fully reviewed. A candidate is
 dropped in verification only when the verifier quotes source that refutes it.

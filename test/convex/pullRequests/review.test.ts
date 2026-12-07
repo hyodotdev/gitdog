@@ -1408,6 +1408,28 @@ describe("bounded review workflow", () => {
       expect(result.excludedPaths).toEqual(failed);
       expect(result.leftoverPaths).toEqual([]);
     });
+    it("leaves a declined pass's files to the continuation", async () => {
+      const { ChatProviderRequestError } =
+        await import("../../../convex/_ai/providerErrors");
+      let declined: string[] = [];
+      const p = scripted((messages, pass) => {
+        if (pass > 1) return stop([]);
+        declined = passFiles(messages);
+        throw new ChatProviderRequestError("Claude declined", "billed", {
+          refusal: "cyber",
+        });
+      });
+      const result = await run(
+        p,
+        vi.fn(async () => padded),
+        options,
+      );
+      expect(declined.length).toBeGreaterThan(0);
+      // Later passes cover the rest; the declined files wait.
+      expect(result.excludedPaths).toEqual(declined);
+      expect(result.leftoverPaths).toEqual(declined);
+      expect(result.refusalCategory).toBe("cyber");
+    });
     it("keeps the review when a coverage request times out", async () => {
       const { ChatProviderRequestError } =
         await import("../../../convex/_ai/providerErrors");

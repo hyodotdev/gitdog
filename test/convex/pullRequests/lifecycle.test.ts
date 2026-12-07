@@ -4860,6 +4860,9 @@ describe("continuation of files the passes left", () => {
     fileCount = 4,
     // What the continuation's review throws instead.
     failure?: Error,
+    // The category of a coverage pass of the first review the safety filter
+    // declined, which left `left` to the continuation.
+    declined?: string,
   ) {
     const files = Array.from({ length: fileCount }, (_, index) => ({
       filename: `src/file-${index + 1}.ts`,
@@ -4955,6 +4958,7 @@ describe("continuation of files the passes left", () => {
           openRequests: args.batchGroup ? [] : [request],
           unreadablePaths: [],
           leftoverPaths: unread,
+          ...(declined && !continuing ? { refusalCategory: declined } : {}),
         };
       });
     const actionId = (await f.observe())!;
@@ -5048,6 +5052,33 @@ describe("continuation of files the passes left", () => {
       uncoveredFiles: 2,
       coverageComplete: false,
       openRequests: [request],
+    });
+  });
+
+  it("records a declined coverage pass and reviews its files in the continuation", async () => {
+    const f = await continuationFixture(
+      ["src/file-3.ts", "src/file-4.ts"],
+      undefined,
+      undefined,
+      undefined,
+      "cyber",
+    );
+    await f.generate();
+    await f.generate(0, 0);
+    const records = await f.t.run((ctx) =>
+      ctx.db
+        .query("reviewRecords")
+        .withIndex("by_action", (q) => q.eq("actionId", f.actionId))
+        .collect(),
+    );
+    expect(records).toMatchObject([
+      { outcome: "proposed", refusalCategory: "cyber" },
+      { outcome: "proposed", page: 0, inspectedFiles: 2 },
+    ]);
+    expect(records[1]).not.toHaveProperty("refusalCategory");
+    expect((await f.getAction())?.proposedChanges).toMatchObject({
+      uncoveredFiles: 0,
+      coverageComplete: true,
     });
   });
 

@@ -88,8 +88,11 @@ export type ReviewResult = {
   openRequests: OpenRequest[];
   // Files whose source could not be read at all, such as binary ones.
   unreadablePaths: string[];
-  // Readable changed files the coverage passes ran out of time or passes for.
+  // Readable changed files the coverage passes ran out of time or passes for,
+  // or whose pass was declined.
   leftoverPaths: string[];
+  // The safety filter's category when a coverage pass was declined.
+  refusalCategory?: string;
 };
 
 // Everything one review remembers between its steps. Each step takes the
@@ -130,6 +133,11 @@ export type ReviewSession = {
   // Files a coverage pass gave up on: too large alone, an unusable answer or
   // a candidate that could not be validated.
   readonly coverageSkipped: Set<string>;
+  // Files of a coverage pass the safety filter declined, left to the
+  // continuation, whose fallback model can review them, and the category the
+  // provider gave first.
+  readonly coverageDeclined: Set<string>;
+  coverageRefusal: string | undefined;
   // Guides shown only in part, or not at all.
   readonly incompleteGuides: Set<string>;
   // Files a dropped closing finding pointed at: they count as not reviewed,
@@ -211,6 +219,8 @@ export function createSession(args: ReviewArgs): ReviewSession {
     unavailablePaths: new Set<string>(),
     unreadablePaths: new Set<string>(),
     coverageSkipped: new Set<string>(),
+    coverageDeclined: new Set<string>(),
+    coverageRefusal: undefined,
     incompleteGuides: new Set<string>(),
     doubtfulPaths: new Set<string>(),
     excludedPaths: args.files

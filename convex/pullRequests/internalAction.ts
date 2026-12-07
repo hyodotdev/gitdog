@@ -668,6 +668,8 @@ export const generate = internalAction({
         openRequests = continuation
           ? (previous?.openRequests ?? [])
           : result.openRequests;
+        // A declined coverage pass is recorded like a declined group.
+        record.refusal ??= result.refusalCategory;
         run.findings = result.findings.length;
         run.openRequests = result.openRequests.length;
         const counts = addGroup(tally, selected, result, windowedPaths);

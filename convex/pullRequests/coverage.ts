@@ -13,7 +13,9 @@ import { lineAnchors } from "./conversation";
 import {
   isLifecycleChange,
   isReviewGroupModelFailure,
+  isReviewRefusal,
   reviewFailureCause,
+  reviewRefusalCategory,
   type ModelFailure,
 } from "./errors";
 import {
@@ -61,28 +63,39 @@ function coverageRank(path: string): number {
 }
 
 /**
- * Changed files with a reviewable diff that no pass reached, the most
- * important first, which a continuation can still review. Never files a pass
- * gave up on, so a dropped candidate's file cannot later read as clean, and
- * never lockfiles or generated files.
+ * Changed files with a reviewable diff that no pass reached or whose pass was
+ * declined, the most important first, which a continuation can still review.
+ * Never files a pass gave up on, so a dropped candidate's file cannot later
+ * read as clean, and never lockfiles or generated files.
  */
 export function leftoverFiles(session: ReviewSession): string[] {
   if (session.accountLimited) return [];
-  return unread(session)
+  const { args, coverageDeclined } = session;
+  return [
+    ...unread(session),
+    ...args.files.filter((f) => coverageDeclined.has(f.filename)),
+  ]
     .filter((f) => hasReviewablePatch(f) && !isLockfileOrGenerated(f.filename))
     .map((f) => f.filename);
 }
 
 // The changed files still to review, the most important first.
 function unread(session: ReviewSession) {
-  const { args, reads, excludedPaths, unreadablePaths, coverageSkipped } =
-    session;
+  const {
+    args,
+    reads,
+    excludedPaths,
+    unreadablePaths,
+    coverageSkipped,
+    coverageDeclined,
+  } = session;
   return args.files
     .filter(
       (f) =>
         !excludedPaths.includes(f.filename) &&
         !unreadablePaths.has(f.filename) &&
         !coverageSkipped.has(f.filename) &&
+        !coverageDeclined.has(f.filename) &&
         !reads.some((r) => r.ref === "head" && r.path === f.filename),
     )
     .sort((a, b) => coverageRank(a.filename) - coverageRank(b.filename));
@@ -255,6 +268,13 @@ export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
         !isReviewGroupModelFailure(error)
       )
         break;
+      // The safety filter also declines ordinary code; the continuation
+      // asks the fallback model instead of giving these files up.
+      if (isReviewRefusal(error)) {
+        session.coverageRefusal ??= reviewRefusalCategory(error);
+        for (const file of files) session.coverageDeclined.add(file.filename);
+        continue;
+      }
       if (!isReviewGroupModelFailure(error)) throw error;
       for (const file of files) skipped.add(file.filename);
       continue;

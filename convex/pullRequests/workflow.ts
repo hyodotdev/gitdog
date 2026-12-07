@@ -368,5 +368,8 @@ async function finalize(
     excludedPaths: coverage,
     unreadablePaths: [...unreadablePaths],
     leftoverPaths: leftoverFiles(session),
+    ...(session.coverageRefusal
+      ? { refusalCategory: session.coverageRefusal }
+      : {}),
   };
 }
