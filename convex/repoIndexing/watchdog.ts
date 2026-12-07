@@ -61,11 +61,52 @@ export async function cancelIndexWatchdog(
   }
 }
 
-/** Replace the previous heartbeat watchdog with one exact generation lease. */
+/**
+ * A heartbeat keeps the generation's pending watchdog instead of replacing
+ * it: when that watchdog fires after newer progress it rearms itself for the
+ * new stale time. Custom delays still replace it, because the stale time does
+ * not record every scheduled retry or deferral.
+ */
+async function findReusableIndexWatchdog(
+  ctx: MutationCtx,
+  args: ArmIndexWatchdogArgs,
+): Promise<IndexWatchdogReservation | undefined> {
+  if (args.delayMs !== undefined || args.previousScheduleId === undefined) {
+    return undefined;
+  }
+  const scheduled = await ctx.db.system.get(args.previousScheduleId);
+  const watchdogArgs = scheduled?.args[0] as
+    | {
+        repositoryId?: Id<"repositories">;
+        expectedIndexVersion?: number;
+        watchdogToken?: string;
+      }
+    | undefined;
+  if (
+    scheduled?.state.kind !== "pending" ||
+    scheduled.scheduledTime > Date.now() + INDEXING_STALE_THRESHOLD_MS ||
+    watchdogArgs?.repositoryId !== args.repositoryId ||
+    watchdogArgs.expectedIndexVersion !== args.expectedIndexVersion ||
+    watchdogArgs.watchdogToken === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    token: watchdogArgs.watchdogToken,
+    scheduleId: scheduled._id,
+    sequence: args.previousSequence ?? 0,
+  };
+}
+
+/** Keep or replace the one watchdog lease of an exact generation. */
 export async function armIndexWatchdog(
   ctx: MutationCtx,
   args: ArmIndexWatchdogArgs,
 ): Promise<IndexWatchdogReservation> {
+  const reusable = await findReusableIndexWatchdog(ctx, args);
+  if (reusable) {
+    return reusable;
+  }
   await cancelIndexWatchdog(ctx, args.previousScheduleId);
 
   const sequence = (args.previousSequence ?? 0) + 1;
@@ -230,6 +271,7 @@ export const recoverStalledIndex = internalMutation({
         repositoryId: args.repositoryId,
         expectedIndexVersion: args.expectedIndexVersion,
         previousSequence: repo.indexWatchdogSequence,
+        delayMs: staleAt - now,
       });
       await ctx.db.patch(args.repositoryId, getWatchdogFields(watchdog));
       return { outcome: "rearmed" as const };
