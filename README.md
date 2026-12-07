@@ -90,8 +90,8 @@ flowchart LR
    them.
 
 Gitdog reads the source of every changed file. Files that do not fit the main
-review are reviewed in further passes, and a review that still could not read
-a file says so.
+review are reviewed in further passes, then in one continuation if the passes
+run out of time, and a review that still could not read a file says so.
 
 A single review also reads the conversation: people's comments, review
 summaries and open review threads. A change a reviewer asked for that the code

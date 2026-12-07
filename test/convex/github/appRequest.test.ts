@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   fetchGitHubAppJsonWithRetry,
+  fetchGitHubAppTextWithRetry,
   GitHubAppRateLimitError,
   getRepositoryInstallationToken,
 } from "../../../convex/github/helpers";
@@ -187,6 +188,25 @@ describe("GitHub App request retries", () => {
     );
     expect((permanentError as Error).message).not.toMatch(/sensitive/i);
     expect((networkError as Error).message).not.toMatch(/sensitive/i);
+  });
+
+  it("reads another media type as text up to a byte limit", async () => {
+    const fetchImpl = vi.fn(async () => new Response("diff --git a/x b/x\n"));
+    const read = (maxBytes: number) =>
+      fetchGitHubAppTextWithRetry(
+        "https://api.github.com/repos/owner/repo/compare/a...b",
+        "sensitive-jwt",
+        "Read diff",
+        "application/vnd.github.diff",
+        maxBytes,
+        { fetchImpl: fetchImpl as typeof fetch },
+      );
+
+    await expect(read(100)).resolves.toBe("diff --git a/x b/x\n");
+    expect(new Headers(fetchImpl.mock.calls[0][1]?.headers).get("accept")).toBe(
+      "application/vnd.github.diff",
+    );
+    await expect(read(10)).resolves.toBeNull();
   });
 });
 

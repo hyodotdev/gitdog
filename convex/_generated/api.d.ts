@@ -104,6 +104,7 @@ import type * as pullRequests_candidates from "../pullRequests/candidates.js";
 import type * as pullRequests_catchUp from "../pullRequests/catchUp.js";
 import type * as pullRequests_commands from "../pullRequests/commands.js";
 import type * as pullRequests_context from "../pullRequests/context.js";
+import type * as pullRequests_continuation from "../pullRequests/continuation.js";
 import type * as pullRequests_conversation from "../pullRequests/conversation.js";
 import type * as pullRequests_coverage from "../pullRequests/coverage.js";
 import type * as pullRequests_errors from "../pullRequests/errors.js";
@@ -302,6 +303,7 @@ declare const fullApi: ApiFromModules<{
   "pullRequests/catchUp": typeof pullRequests_catchUp;
   "pullRequests/commands": typeof pullRequests_commands;
   "pullRequests/context": typeof pullRequests_context;
+  "pullRequests/continuation": typeof pullRequests_continuation;
   "pullRequests/conversation": typeof pullRequests_conversation;
   "pullRequests/coverage": typeof pullRequests_coverage;
   "pullRequests/errors": typeof pullRequests_errors;

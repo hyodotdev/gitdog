@@ -14,7 +14,7 @@ import {
   requestBytes,
   showUninspected,
 } from "./conversation";
-import { coverUnread } from "./coverage";
+import { coverUnread, declinedFiles, leftoverFiles } from "./coverage";
 import {
   ReviewEvidenceError,
   UninspectedReviewError,
@@ -93,6 +93,8 @@ export async function reviewWithContext(
         ]),
       ],
       unreadablePaths: [...session.unreadablePaths],
+      leftoverPaths: [],
+      declinedPaths: [],
     };
   session.messages = initialMessages(session, headContext);
   session.task = initialMetadata(session, headContext);
@@ -366,5 +368,10 @@ async function finalize(
     ),
     excludedPaths: coverage,
     unreadablePaths: [...unreadablePaths],
+    leftoverPaths: leftoverFiles(session),
+    declinedPaths: declinedFiles(session),
+    ...(session.coverageRefusal
+      ? { refusalCategory: session.coverageRefusal }
+      : {}),
   };
 }

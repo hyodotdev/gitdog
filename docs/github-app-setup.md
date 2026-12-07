@@ -101,12 +101,22 @@ requires the Pull requests permission and event above on both dev and production
 existing installations must accept the expanded permission. Reviews inspect
 immutable head/merge-base source and never execute pull-request code.
 
-Every changed file's head source is read. When a single review cannot hold
+Every changed file's head source is read. When GitHub leaves a large file's
+diff out of the file list, it is taken from the full diff of the same commits
+(up to 5 MB). Lockfiles, generated files, quoted paths and recovered diffs
+over 100,000 characters are skipped. When a single review cannot hold
 them all, the rest are reviewed in coverage passes of their own, implementation
 files first; a batched review covers files through its groups instead. Passes
 stop at the account's token limit, at a provider error, or four minutes into
-the review, and the files left, or any whose candidate could not be
-validated, are reported as not fully reviewed. A candidate is
+the review. Files with a diff they did not reach (not lockfiles or generated
+files), and files of a pass the safety filter declined when OpenAI's model can
+review them instead, are reviewed in one continuation group after the last
+batch: up to 16 files, the most important first, and only as many as fit one
+review group. Declined files alone go straight to OpenAI's model. A single
+review holds one batch of quota for the continuation first; a batched review's
+continuation runs within what its batches already hold. If the continuation
+fails, the review is posted without it. The files still left, or any whose
+candidate could not be validated, are reported as not fully reviewed. A candidate is
 dropped in verification only when the verifier quotes source that refutes it.
 `e2e/recall/cases.json` lists past commits with the issues other reviewers
 found there; `bun run test:e2e:recall` replays the reviewer on them.

@@ -5,6 +5,8 @@ import {
   type ChangedFile,
   type Finding,
 } from "./review";
+import { joinReviewGroup } from "./github";
+import { CONTINUATION_FILES } from "./limits";
 import { presentFiles, type BatchScope } from "./scope";
 import type { ReviewResult } from "./session";
 
@@ -33,6 +35,10 @@ export type ReviewTally = {
   readonly excludedPaths: Set<string>;
   // Digests of every changed file the batches have listed.
   readonly fileKeys: Set<string>;
+  // Uncovered files left for the continuation group, the most important
+  // first, and the size of their diffs as one review group.
+  readonly leftoverPaths: Set<string>;
+  leftoverChars: number;
 };
 
 export function createTally(previous: BatchResult | undefined): ReviewTally {
@@ -51,7 +57,22 @@ export function createTally(previous: BatchResult | undefined): ReviewTally {
     filesRead: new Set(previous?.filesRead),
     excludedPaths: new Set(previous?.excludedPaths),
     fileKeys: new Set(previous?.fileKeys),
+    leftoverPaths: new Set(previous?.leftoverPaths),
+    leftoverChars: previous?.leftoverChars ?? 0,
   };
+}
+
+/**
+ * The continuation group reviews files the earlier groups counted as
+ * uncovered but readable; they are counted again from its result.
+ */
+export function reopenLeftovers(tally: ReviewTally, files: ChangedFile[]) {
+  for (const file of files) {
+    if (!tally.leftoverPaths.has(file.filename)) continue;
+    tally.uncoveredFiles--;
+    tally.skippedFiles--;
+    tally.excludedPaths.delete(file.filename);
+  }
 }
 
 /** A group no model reviews: none of its files has a diff to review. */
@@ -70,6 +91,8 @@ export function addGroup(
   files: ChangedFile[],
   result: ReviewResult,
   windowedPaths: ReadonlySet<string>,
+  // Whether a fallback model can review files Claude declined.
+  continueDeclined = false,
 ): { inspected: number; uncovered: number } {
   // Each review group decides windowing for its own reads, so the way each
   // quoted file was seen travels with the evidence itself.
@@ -92,6 +115,8 @@ export function addGroup(
     if (hasReviewablePatch(file) && inspected.has(file.filename)) {
       tally.inspectedFiles++;
       counts.inspected++;
+      // A file declined earlier and reviewed now is no longer declined.
+      tally.refusedPaths.delete(file.filename);
     } else {
       tally.uncoveredFiles++;
       counts.uncovered++;
@@ -101,6 +126,23 @@ export function addGroup(
       )
         tally.skippedFiles++;
     }
+  }
+  // A declined coverage pass is reported like a declined group until the
+  // continuation reviews its files.
+  for (const path of result.declinedPaths) tally.refusedPaths.add(path);
+  if (result.declinedPaths.length && result.refusalCategory)
+    tally.refusalCategories.add(result.refusalCategory);
+  // The continuation reviews what fits one review group.
+  for (const path of [
+    ...result.leftoverPaths,
+    ...(continueDeclined ? result.declinedPaths : []),
+  ]) {
+    const file = files.find((f) => f.filename === path);
+    const size = file && joinReviewGroup(tally.leftoverChars, file);
+    if (size === undefined || tally.leftoverPaths.size >= CONTINUATION_FILES)
+      continue;
+    tally.leftoverPaths.add(path);
+    tally.leftoverChars = size;
   }
   for (const path of result.excludedPaths) tally.excludedPaths.add(path);
   for (const read of result.reads)
@@ -141,5 +183,11 @@ export function batchProgress(
       filesRead.size > REVIEW_COVERAGE_PREVIEW ||
       excludedPaths.size > REVIEW_COVERAGE_PREVIEW,
     ...(batch.scope ? { scope: batch.scope } : {}),
+    ...(tally.leftoverPaths.size
+      ? {
+          leftoverPaths: [...tally.leftoverPaths],
+          leftoverChars: tally.leftoverChars,
+        }
+      : {}),
   };
 }

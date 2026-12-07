@@ -78,7 +78,16 @@ export const REVIEW_RESPONSE_FORMAT = {
 };
 
 export type OpenRequest = { author: string; request: string };
+export const openRequestValidator = v.object({
+  author: v.string(),
+  request: v.string(),
+});
 export const MAX_OPEN_REQUESTS = 5;
+// A diff GitHub left out of the file list, kept for the findings it anchors.
+export const recoveredPatchValidator = v.object({
+  path: v.string(),
+  patch: v.string(),
+});
 
 const words = (text: string) =>
   new Set(text.toLowerCase().match(/[a-z0-9_]{4,}/g) ?? []);
@@ -243,10 +252,18 @@ export const reviewBatchProgressValidator = v.object({
       removedFiles: v.number(),
     }),
   ),
+  // Readable changed files a group's passes ran out of time or passes for,
+  // reviewed once more in a continuation group after the last batch.
+  leftoverPaths: v.optional(v.array(v.string())),
+  leftoverChars: v.optional(v.number()),
 });
 export const reviewBatchResultValidator = v.object({
   ...reviewBatchProgressValidator.fields,
   findings: v.array(findingValidator),
+  // A single review's open requests, kept for the post after its
+  // continuation.
+  openRequests: v.optional(v.array(openRequestValidator)),
+  recoveredPatches: v.optional(v.array(recoveredPatchValidator)),
   filesRead: v.array(v.string()),
   excludedPaths: v.array(v.string()),
   refusedPaths: v.optional(v.array(v.string())),
@@ -290,6 +307,41 @@ export function hasReviewablePatch(file: ChangedFile): boolean {
     file.status !== "removed" &&
     !!file.patch &&
     (file.additions <= 0 || file.patch.includes("\n+"))
+  );
+}
+
+const LOCKFILES = new Set([
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "bun.lock",
+  "bun.lockb",
+  "deno.lock",
+  "Cargo.lock",
+  "Gemfile.lock",
+  "Podfile.lock",
+  "Package.resolved",
+  "composer.lock",
+  "poetry.lock",
+  "Pipfile.lock",
+  "uv.lock",
+  "pubspec.lock",
+  "mix.lock",
+  "flake.lock",
+  "go.sum",
+  "gradle.lockfile",
+]);
+// Output of a tool rather than a person, by the names tools conventionally
+// give it; a repository's own .gitattributes markers are not read.
+const GENERATED_FILE =
+  /(^|\/)(_generated|__generated__|generated|dist|vendor|node_modules)\/|\.(min\.(js|css)|map|snap|lock)$|(\.generated|\.g|\.freezed|\.pb)\.\w+$|_pb2\.py$/;
+
+/** Lockfiles and generated files, which reviews do not spend extra on. */
+export function isLockfileOrGenerated(path: string): boolean {
+  return (
+    LOCKFILES.has(path.slice(path.lastIndexOf("/") + 1)) ||
+    GENERATED_FILE.test(path)
   );
 }
 

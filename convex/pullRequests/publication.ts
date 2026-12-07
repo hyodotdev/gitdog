@@ -41,6 +41,8 @@ export async function revalidateEvidence(
   access: VerifiedRepositoryAccess,
   pr: PullRequest,
   findings: Finding[],
+  // The diffs recovered at generation for files GitHub lists without one.
+  patches: ReadonlyMap<string, string> = new Map(),
 ): Promise<void> {
   if (findings.length === 0) return;
   // Re-read only the files the findings need, on the reviewed commit.
@@ -53,6 +55,8 @@ export async function revalidateEvidence(
         ...finding.evidence.filter((e) => e.ref === "head").map((e) => e.path),
       ]),
     ),
+    patches,
+    strict: true,
   });
   // Re-read each quoted file the way the review group that quoted it saw it.
   // Two groups can have seen one file differently, so reads are keyed by

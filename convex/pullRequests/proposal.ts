@@ -2,6 +2,8 @@ import { v, type Infer } from "convex/values";
 import {
   findingValidator,
   MAX_REVIEW_FINDINGS,
+  openRequestValidator,
+  recoveredPatchValidator,
   type BatchReviewSummary,
   type Finding,
   type OpenRequest,
@@ -14,11 +16,6 @@ export const snapshotValidator = v.object({
   baseSha: v.string(),
   title: v.string(),
   body: v.string(),
-});
-
-export const openRequestValidator = v.object({
-  author: v.string(),
-  request: v.string(),
 });
 
 /**
@@ -45,11 +42,47 @@ export const reviewProposalValidator = v.object({
   fallbackFiles: v.optional(v.number()),
   filesRead: v.array(v.string()),
   mergeBaseSha: v.optional(v.string()),
+  // Recovered diffs of the files the findings anchor in or quote.
+  recoveredPatches: v.optional(v.array(recoveredPatchValidator)),
   coverageComplete: v.boolean(),
   // The posted summary and every finding, for approvers to preview.
   suggestedResponse: v.string(),
 });
 export type ReviewProposal = Infer<typeof reviewProposalValidator>;
+
+// Recovered diffs a proposal keeps, so publication checks its findings
+// against the diff the review saw without reading the whole diff again.
+// A Convex document holds at most 1 MiB beside the findings and summary, so
+// past this many UTF-8 bytes the rest are read again at publication.
+const STORED_PATCH_BYTES = 150_000;
+
+/**
+ * The recovered diffs of the files the findings anchor in, then of the files
+ * they only quote, within the stored size.
+ */
+export function findingPatches(
+  findings: Finding[],
+  patches: ReadonlyMap<string, string>,
+): Array<{ path: string; patch: string }> {
+  const kept: Array<{ path: string; patch: string }> = [];
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  const paths = [
+    ...findings.map((finding) => finding.path),
+    ...findings.flatMap((finding) =>
+      finding.evidence.filter((e) => e.ref === "head").map((e) => e.path),
+    ),
+  ];
+  for (const path of new Set(paths)) {
+    const patch = patches.get(path);
+    if (patch === undefined) continue;
+    const size = encoder.encode(path).length + encoder.encode(patch).length;
+    if (bytes + size > STORED_PATCH_BYTES) continue;
+    bytes += size;
+    kept.push({ path, patch });
+  }
+  return kept;
+}
 
 // What publication reads from a stored proposal.
 export type PublishableProposal = {
@@ -63,6 +96,7 @@ export type PublishableProposal = {
   refusedPaths: string[] | undefined;
   refusalCategories: string[] | undefined;
   fallbackFiles: number | undefined;
+  recoveredPatches: ReadonlyMap<string, string>;
 };
 
 /**
@@ -115,5 +149,18 @@ export function parseReviewProposal(value: unknown): PublishableProposal {
       typeof proposal.fallbackFiles === "number"
         ? proposal.fallbackFiles
         : undefined,
+    recoveredPatches: new Map(
+      (Array.isArray(proposal.recoveredPatches)
+        ? (proposal.recoveredPatches as Array<{
+            path: unknown;
+            patch: unknown;
+          }>)
+        : []
+      ).flatMap(({ path, patch }) =>
+        typeof path === "string" && typeof patch === "string"
+          ? [[path, patch] as const]
+          : [],
+      ),
+    ),
   };
 }

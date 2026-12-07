@@ -838,4 +838,65 @@ describe("indexing watchdog", () => {
     );
     expect(state.scheduled[0]?.state.kind).toBe("canceled");
   });
+
+  it("keeps one watchdog per generation across heartbeats and still recovers on time", async () => {
+    const t = convexTest(schema, modules);
+    const repositoryId = await insertRepository(t, {
+      indexVersion: 3,
+      indexStatus: "indexing",
+      ragStatus: "pending",
+    });
+    const watchdogs = () =>
+      t.run(async (ctx) =>
+        (await ctx.db.system.query("_scheduled_functions").collect()).filter(
+          (scheduled) =>
+            scheduled.name === "repoIndexing/watchdog:recoverStalledIndex",
+        ),
+      );
+    const touch = () =>
+      t.mutation(internal.repoIndexing.mutation.touchIndexingProgress, {
+        repositoryId,
+        expectedIndexVersion: 3,
+      });
+
+    await touch();
+    const lastHeartbeat = TEST_NOW + 5 * 60 * 1_000;
+    vi.mocked(Date.now).mockReturnValue(lastHeartbeat);
+    await touch();
+    await touch();
+
+    const leased = await watchdogs();
+    expect(leased).toHaveLength(1);
+    expect(leased[0]).toMatchObject({
+      state: { kind: "pending" },
+      scheduledTime: TEST_NOW + INDEXING_STALE_THRESHOLD_MS,
+    });
+
+    vi.mocked(Date.now).mockReturnValue(TEST_NOW + INDEXING_STALE_THRESHOLD_MS);
+    const first = await t.run(async (ctx) => ctx.db.get(repositoryId));
+    await expect(
+      t.mutation(internal.repoIndexing.watchdog.recoverStalledIndex, {
+        repositoryId,
+        expectedIndexVersion: 3,
+        watchdogToken: first!.indexWatchdogToken!,
+      }),
+    ).resolves.toEqual({ outcome: "rearmed" });
+    const rearmed = await watchdogs();
+    expect(rearmed.filter((s) => s.state.kind === "canceled")).toHaveLength(0);
+    expect(rearmed.at(-1)?.scheduledTime).toBe(
+      lastHeartbeat + INDEXING_STALE_THRESHOLD_MS,
+    );
+
+    vi.mocked(Date.now).mockReturnValue(
+      lastHeartbeat + INDEXING_STALE_THRESHOLD_MS,
+    );
+    const second = await t.run(async (ctx) => ctx.db.get(repositoryId));
+    await expect(
+      t.mutation(internal.repoIndexing.watchdog.recoverStalledIndex, {
+        repositoryId,
+        expectedIndexVersion: 3,
+        watchdogToken: second!.indexWatchdogToken!,
+      }),
+    ).resolves.toMatchObject({ outcome: "restarted", indexVersion: 4 });
+  });
 });

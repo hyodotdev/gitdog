@@ -1,10 +1,14 @@
 import { getReservationQuotaWeight } from "../_ai/config";
-import { fetchGitHubAppJsonWithRetry } from "../github/helpers";
+import {
+  fetchGitHubAppJsonWithRetry,
+  fetchGitHubAppTextWithRetry,
+} from "../github/helpers";
 import type { VerifiedRepositoryAccess } from "../github/repositoryIdentity";
 import type { ChangedFile } from "./review";
 import {
   addedLines,
   hasReviewablePatch,
+  isLockfileOrGenerated,
   safePath,
   windowChangedSource,
 } from "./review";
@@ -28,7 +32,16 @@ export type PullRequest = {
 };
 export class PullRequestSizeLimitError extends Error {}
 /** The whole diff is too large for one review; batches may still cover it. */
-export class PullRequestDiffBudgetError extends PullRequestSizeLimitError {}
+export class PullRequestDiffBudgetError extends PullRequestSizeLimitError {
+  // Diffs already recovered for files GitHub listed without one, so the
+  // batched attempt that follows does not read the whole diff again.
+  constructor(
+    message: string,
+    readonly patches: ReadonlyMap<string, string> = new Map(),
+  ) {
+    super(message);
+  }
+}
 export function isBotPullRequestAuthor(author: PullRequest["user"]): boolean {
   return author.type?.toLowerCase() === "bot" || /\[bot\]$/i.test(author.login);
 }
@@ -110,6 +123,92 @@ const REVIEW_GROUP_DIFF_BUDGET = 40_000;
 const DIFF_LIMIT_MESSAGE =
   "Pull request diff exceeds the review budget; split this PR";
 
+// The comparison's whole unified diff is read only to recover file diffs the
+// file list left out, and never buffered past this size.
+const OMITTED_PATCH_DIFF_BYTES = 5_000_000;
+
+// Each file's hunks, as the file list's `patch` shows them, by new path.
+// Quoted paths (unusual characters) are skipped and stay unreviewed.
+function filePatches(diff: string, paths: ReadonlySet<string>) {
+  const patches = new Map<string, string>();
+  for (const section of diff.split(/^diff --git /m).slice(1)) {
+    const lines = section.split("\n");
+    const hunk = lines.findIndex((line) => line.startsWith("@@ "));
+    const path = lines
+      .slice(0, hunk)
+      .find((line) => line.startsWith("+++ b/"))
+      ?.slice("+++ b/".length)
+      .replace(/\t$/, "");
+    if (hunk < 0 || path === undefined || !paths.has(path)) continue;
+    const patch = lines.slice(hunk);
+    while (patch.at(-1) === "") patch.pop();
+    patches.set(path, patch.join("\n"));
+  }
+  return patches;
+}
+
+/**
+ * GitHub leaves `patch` out of the file list for a very large file diff, so
+ * such a text file is read from the comparison's unified diff of the same
+ * pinned commits. Lockfiles and generated files keep today's report as not
+ * reviewed, and so does a patch over the single-file budget, which the
+ * batch split would drop anyway. A diff GitHub refuses, such as one over its
+ * size limit, changes nothing. Patches recovered earlier for the same commits
+ * are used without reading the diff again. A failed read leaves the files
+ * unreviewed, unless `strict`: publication must not mistake it for a diff
+ * without the lines a finding anchors in. Returns the characters added and
+ * the patches recovered.
+ */
+async function recoverOmittedPatches(
+  access: VerifiedRepositoryAccess,
+  pr: Pick<PullRequest, "head" | "base">,
+  files: ChangedFile[],
+  known: ReadonlyMap<string, string> = new Map(),
+  strict = false,
+): Promise<{ chars: number; patches: Map<string, string> }> {
+  const recovered = { chars: 0, patches: new Map<string, string>() };
+  const omitted = files.filter(
+    (file) =>
+      file.patch === undefined &&
+      file.status !== "removed" &&
+      file.additions + file.deletions > 0 &&
+      !isLockfileOrGenerated(file.filename),
+  );
+  if (!omitted.length) return recovered;
+  let read: ReadonlyMap<string, string> = new Map();
+  if (omitted.some((file) => !known.has(file.filename))) {
+    const operation = "Read omitted file diffs";
+    const diff = await runReviewRequest({ operation }, () =>
+      fetchGitHubAppTextWithRetry(
+        `${root(access)}/compare/${pr.base.sha}...${pr.head.sha}`,
+        access.token,
+        operation,
+        "application/vnd.github.diff",
+        OMITTED_PATCH_DIFF_BYTES,
+        { maxAttempts: REVIEW_READ_ATTEMPTS },
+      ),
+    ).catch((error: unknown) => {
+      if (strict) throw error;
+      return null;
+    });
+    if (diff !== null)
+      read = filePatches(diff, new Set(omitted.map((f) => f.filename)));
+  }
+  for (const file of omitted) {
+    const patch = known.get(file.filename) ?? read.get(file.filename);
+    if (
+      patch === undefined ||
+      addedLines(patch).size !== file.additions ||
+      JSON.stringify({ ...file, patch }).length + 2 > REVIEW_DIFF_BUDGET
+    )
+      continue;
+    file.patch = patch;
+    recovered.patches.set(file.filename, patch);
+    recovered.chars += JSON.stringify(patch).length + ',"patch":'.length;
+  }
+  return recovered;
+}
+
 /**
  * The diff of one pinned commit pair, read from the compare API so a review
  * keeps reviewing the commit it started on even after newer pushes.
@@ -120,15 +219,22 @@ export async function snapshot(
   pr: Pick<PullRequest, "head" | "base">,
   _verificationOnly = false,
   // A page of the diff (of only `findingPaths` when given, for a batched
-  // follow-up), or just the files at `findingPaths`.
-  options?:
-    | { page: number; findingPaths?: ReadonlySet<string> }
-    | { findingPaths: ReadonlySet<string> },
+  // follow-up), or just the files at `findingPaths`, and the diffs already
+  // recovered for files GitHub listed without one. `strict` fails on a whole
+  // diff that cannot be read, for publication.
+  options: {
+    page?: number;
+    findingPaths?: ReadonlySet<string>;
+    patches?: ReadonlyMap<string, string>;
+    strict?: boolean;
+  } = {},
 ): Promise<{
   files: ChangedFile[];
   baseSha: string;
   headSha: string;
   changedFiles: number;
+  // The diffs recovered for files GitHub listed without one.
+  recoveredPatches: ReadonlyMap<string, string>;
 }> {
   if (!sha(pr.head.sha) || !sha(pr.base.sha))
     throw new Error("Pull request diff is incomplete");
@@ -187,9 +293,7 @@ export async function snapshot(
       ...(file.patch !== undefined ? { patch: file.patch } : {}),
     });
   }
-  const batchPage = options && "page" in options ? options.page : undefined;
-  const findingPaths =
-    options && "findingPaths" in options ? options.findingPaths : undefined;
+  const { page: batchPage, findingPaths } = options;
   // A renamed file is in scope when either of its names is.
   const scoped = findingPaths
     ? all.filter(
@@ -212,18 +316,29 @@ export async function snapshot(
       batchPage * REVIEW_BATCH_FILES,
     );
   } else if (findingPaths) files = scoped;
-  else if (
-    all.length > BATCH_REVIEW_THRESHOLD ||
-    // Measured as GitHub returned it, before transport metadata is dropped.
-    JSON.stringify(rows).length > REVIEW_DIFF_BUDGET
-  )
-    throw new PullRequestDiffBudgetError(DIFF_LIMIT_MESSAGE);
+  const whole = batchPage === undefined && !findingPaths;
+  const overBudget = (recovered: number) =>
+    whole &&
+    (all.length > BATCH_REVIEW_THRESHOLD ||
+      // Measured as GitHub returned it, before transport metadata is dropped.
+      JSON.stringify(rows).length + recovered > REVIEW_DIFF_BUDGET);
+  if (overBudget(0)) throw new PullRequestDiffBudgetError(DIFF_LIMIT_MESSAGE);
+  const recovered = await recoverOmittedPatches(
+    access,
+    pr,
+    files,
+    options.patches,
+    options.strict,
+  );
+  if (recovered.chars > 0 && overBudget(recovered.chars))
+    throw new PullRequestDiffBudgetError(DIFF_LIMIT_MESSAGE, recovered.patches);
   return {
     files,
     headSha: pr.head.sha,
     baseSha: mergeBase,
     // The inventory batches page through: the scoped files of a follow-up.
     changedFiles: batchPage !== undefined ? scoped.length : all.length,
+    recoveredPatches: recovered.patches,
   };
 }
 
@@ -382,6 +497,22 @@ export function splitReviewDiff(files: ChangedFile[]): ChangedFile[][] {
   }
   if (group.length) groups.push(group);
   return groups;
+}
+
+/**
+ * The size of a group of files with diffs once `file` joins it, as
+ * splitReviewDiff measures it, or undefined when it would start a new group.
+ * An empty group has size 0.
+ */
+export function joinReviewGroup(
+  size: number,
+  file: ChangedFile,
+): number | undefined {
+  const fileSize = JSON.stringify(file).length;
+  if (size === 0) return 2 + fileSize;
+  return size + 1 + fileSize <= REVIEW_GROUP_DIFF_BUDGET
+    ? size + 1 + fileSize
+    : undefined;
 }
 
 // A changed file over the 40 KB limit is fetched up to this size, the largest
