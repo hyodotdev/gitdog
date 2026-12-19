@@ -102,7 +102,10 @@ still keep it from approving. Every review, batched or not, reads what people
 who can push replied to Gitdog's findings on the files it reviews, in the
 newest 100 review threads: a finding
 they declined is not raised again, and one they call fixed only if the code
-still shows it.
+still shows it. When a pull request Gitdog posted findings on closes, their
+answers there are kept as lessons: a later review of another pull request that
+changes the same file sees up to three, each file's newest first, and does not
+repeat a finding whose newest answer called it intended or wrong.
 
 A pull request review with no findings and nothing left open needs no approval.
 It posts at once and

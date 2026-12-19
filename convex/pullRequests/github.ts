@@ -819,15 +819,24 @@ export async function canPush(
   access: VerifiedRepositoryAccess,
   login: string,
   association: string | undefined,
+  // Fail instead of answering no when GitHub cannot be asked.
+  strict = false,
 ): Promise<boolean> {
   if (association === "OWNER") return true;
   const { permission } = await readReviewJson<{ permission?: string }>(
     access,
     `/collaborators/${encodeURIComponent(login)}/permission`,
     "Read collaborator permission",
-  ).catch(() => ({ permission: undefined }));
+  ).catch((error) => {
+    if (strict) throw error;
+    return { permission: undefined };
+  });
   return permission === "admin" || permission === "write";
 }
+
+// Cut by code point, so a stored string never ends in half a surrogate pair.
+export const codePoints = (text: string, limit: number) =>
+  Array.from(text).slice(0, limit).join("");
 
 /** A maintainer's replies to one of Gitdog's earlier review findings. */
 export type FindingReplies = {
@@ -875,8 +884,11 @@ const replyText = (body: unknown) => {
     return BOT_COMMAND.test(line) ? "" : line;
   });
   const text = discussionText(lines.join("\n"));
-  return onlyCommandWords(text) ? "" : text.slice(0, REPLY_CHARS);
+  return onlyCommandWords(text) ? "" : codePoints(text, REPLY_CHARS);
 };
+
+/** An answered finding, and when its newest counted answer was written. */
+export type AnsweredFinding = { at: string; thread: FindingReplies };
 
 /**
  * What maintainers replied to Gitdog's findings on the given paths, resolved
@@ -889,6 +901,36 @@ export async function readFindingReplies(
   isGitdog: (login: string) => boolean,
   paths: ReadonlySet<string>,
 ): Promise<FindingReplies[]> {
+  const result: FindingReplies[] = [];
+  // As the list is sent: brackets, and a comma between threads.
+  let size = 2;
+  for (const { thread } of await readAnsweredFindings(
+    access,
+    number,
+    isGitdog,
+    paths,
+  )) {
+    const length = JSON.stringify(thread).length + (result.length ? 1 : 0);
+    if (size + length > FINDING_REPLIES_CHARS) continue;
+    size += length;
+    result.push(thread);
+  }
+  return result;
+}
+
+/**
+ * Every finding of Gitdog's on the pull request that people who can push
+ * answered, newest answer first, on the given paths or on all of them.
+ */
+export async function readAnsweredFindings(
+  access: VerifiedRepositoryAccess,
+  number: number,
+  isGitdog: (login: string) => boolean,
+  paths?: ReadonlySet<string>,
+  // Fail when a person's push access cannot be checked, rather than leave
+  // their answer out, as stored lessons need.
+  strict = false,
+): Promise<AnsweredFinding[]> {
   type Comment = {
     id?: string;
     createdAt?: string;
@@ -953,7 +995,7 @@ export async function readFindingReplies(
     const login = first?.author?.login;
     if (
       typeof t?.path !== "string" ||
-      !paths.has(t.path) ||
+      (paths && !paths.has(t.path)) ||
       first?.author?.__typename !== "Bot" ||
       typeof login !== "string" ||
       !isGitdog(login)
@@ -983,10 +1025,12 @@ export async function readFindingReplies(
       candidates.push({
         path: t.path,
         // The title line, without its markup and priority.
-        finding: discussionText(first.body?.split("\n")[0])
-          .replace(/\*\*/g, "")
-          .replace(/^\[P\d\]\s*/, "")
-          .slice(0, FINDING_TITLE_CHARS),
+        finding: codePoints(
+          discussionText(first.body?.split("\n")[0])
+            .replace(/\*\*/g, "")
+            .replace(/^\[P\d\]\s*/, ""),
+          FINDING_TITLE_CHARS,
+        ),
         answers,
       });
   }
@@ -1010,12 +1054,12 @@ export async function readFindingReplies(
     (
       await Promise.all(
         askable.map(async (login) =>
-          (await canPush(access, login, undefined)) ? login : undefined,
+          (await canPush(access, login, undefined, strict)) ? login : undefined,
         ),
       )
     ).filter((login) => login !== undefined),
   );
-  const threads: Array<{ at: string; thread: FindingReplies }> = [];
+  const threads: AnsweredFinding[] = [];
   for (const { path, finding, answers } of candidates) {
     const settled = answers.filter((a) => a.owner || pushers.has(a.author));
     // The newest replies decide, so they are the ones kept.
@@ -1032,16 +1076,7 @@ export async function readFindingReplies(
         thread: { path, finding, replies },
       });
   }
-  const result: FindingReplies[] = [];
-  // As the list is sent: brackets, and a comma between threads.
-  let size = 2;
-  for (const { thread } of threads.sort((a, b) => b.at.localeCompare(a.at))) {
-    const length = JSON.stringify(thread).length + (result.length ? 1 : 0);
-    if (size + length > FINDING_REPLIES_CHARS) continue;
-    size += length;
-    result.push(thread);
-  }
-  return result;
+  return threads.sort((a, b) => b.at.localeCompare(a.at));
 }
 
 /**

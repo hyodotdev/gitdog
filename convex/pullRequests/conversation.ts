@@ -18,7 +18,7 @@ import {
   type ChangedFile,
   type ReadEvidence,
 } from "./review";
-import { promptFor, type ReviewSession } from "./session";
+import { decisionContext, promptFor, type ReviewSession } from "./session";
 import { readCapReached, readOptionalContext, recordRead } from "./sources";
 
 export function lineAnchors(file: ChangedFile, content: string | undefined) {
@@ -77,9 +77,7 @@ export function initialMetadata(
     warning:
       "Excluded paths cannot be reviewed completely. No findings is not a clean bill of health.",
     ...(args.discussion?.length ? { discussion: args.discussion } : {}),
-    ...(args.findingReplies?.length
-      ? { findingReplies: args.findingReplies }
-      : {}),
+    ...decisionContext(args),
   };
 }
 
@@ -101,7 +99,7 @@ export function initialMessages(
 ): ChatMessage[] {
   const { args, guideContext } = session;
   return [
-    { role: "system", content: promptFor(session, args.findingReplies) },
+    { role: "system", content: promptFor(session, args) },
     reviewContextMessage(
       initialMetadata(session, sources),
       withTruncation(session, [...guideContext, ...sources]),

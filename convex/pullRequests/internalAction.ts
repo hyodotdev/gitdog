@@ -20,6 +20,7 @@ import {
   listOpenPullRequests,
   canPush,
   readDiscussion,
+  readAnsweredFindings,
   readFindingRepliesWithin,
   hasUnresolvedThreads,
   resolveOwnThreads,
@@ -89,6 +90,7 @@ import {
   reviewStatusBody,
 } from "./commands";
 import { getConfiguredGitHubAppSlug } from "../github/botIdentity";
+import { lessonContent, lessonKey, lessonSource } from "./lessons";
 
 type Source = { headSha: string; baseSha: string; title: string; body: string };
 
@@ -189,6 +191,7 @@ export const observe = internalAction({
         observedAt,
         author: pr.user.login,
         open: pr.state === "open" && !pr.draft,
+        closed: pr.state === "closed",
         snapshot: {
           headSha: pr.head.sha,
           baseSha: pr.base.sha,
@@ -214,6 +217,52 @@ export const observe = internalAction({
         "PR observation failed after bounded retries. Check GitHub App permissions and installation access.",
       );
     }
+  },
+});
+
+/**
+ * Stores what maintainers decided about Gitdog's findings on a closed pull
+ * request, read in full: a declined finding becomes a lesson for later
+ * reviews of the same file, and one no longer declined stops being one.
+ */
+export const recordLessons = internalAction({
+  args: { repositoryId: v.id("repositories"), number: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    const access = await resolveVerifiedRepositoryAccess(
+      ctx,
+      args.repositoryId,
+    );
+    // Every file's threads, failing rather than leaving out an answer whose
+    // author's push access could not be checked.
+    const answered = await readAnsweredFindings(
+      access,
+      args.number,
+      isGitdogLogin,
+      undefined,
+      true,
+    );
+    // Threads come newest first, so the newest decision on a file and
+    // finding is the one kept.
+    const lessons = new Map<
+      string,
+      { path: string; content: string; answeredAt: number }
+    >();
+    for (const { at, thread } of answered) {
+      const key = lessonKey(thread.path, thread.finding);
+      const answeredAt = Date.parse(at);
+      if (!lessons.has(key) && Number.isFinite(answeredAt))
+        lessons.set(key, {
+          path: thread.path,
+          content: lessonContent(thread),
+          answeredAt,
+        });
+    }
+    if (!lessons.size) return;
+    await ctx.runMutation(internal.pullRequests.internalMutation.saveLessons, {
+      repositoryId: args.repositoryId,
+      source: lessonSource(access.githubRepo, args.number),
+      lessons: [...lessons].map(([key, lesson]) => ({ key, ...lesson })),
+    });
   },
 });
 
@@ -610,8 +659,18 @@ export const generate = internalAction({
                 isGitdogLogin,
                 new Set(selected.map((f) => f.filename)),
               ),
+              ctx
+                .runQuery(internal.pullRequests.internalQuery.lessonsFor, {
+                  repositoryId: initial.repository._id,
+                  paths: selected.map((f) => f.filename),
+                  ownSource: lessonSource(access.githubRepo, pr.number),
+                })
+                .then(
+                  (lessons) => (lessons.length ? lessons : undefined),
+                  () => undefined,
+                ),
             ])
-          : Promise.resolve([undefined, undefined] as const);
+          : Promise.resolve([undefined, undefined, undefined] as const);
       const paths = hasReviewableFiles
         ? await treePaths(access, data.headSha)
         : [];
@@ -626,7 +685,8 @@ export const generate = internalAction({
         addUnreviewable(tally, selected);
       } else {
         const generationKey = `pr/${args.actionId}/${source.headSha}`;
-        const [discussion, findingReplies] = await conversation;
+        const [discussion, findingReplies, repositoryLessons] =
+          await conversation;
         // A retry or fallback run gets its own billing key, so it never
         // replays the failed attempt's checkpoint, and reuses the sources
         // already read.
@@ -657,6 +717,7 @@ export const generate = internalAction({
             startedAt,
             discussion,
             findingReplies,
+            repositoryLessons,
             trace: (event) => record.trace.push(event),
             secondLooks: !verificationOnly,
             provider,
