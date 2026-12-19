@@ -878,6 +878,9 @@ const replyText = (body: unknown) => {
   return onlyCommandWords(text) ? "" : text.slice(0, REPLY_CHARS);
 };
 
+/** An answered finding, and when its newest counted answer was written. */
+export type AnsweredFinding = { at: string; thread: FindingReplies };
+
 /**
  * What maintainers replied to Gitdog's findings on the given paths, resolved
  * or not, newest first, so a later review does not raise an answered finding
@@ -889,6 +892,33 @@ export async function readFindingReplies(
   isGitdog: (login: string) => boolean,
   paths: ReadonlySet<string>,
 ): Promise<FindingReplies[]> {
+  const result: FindingReplies[] = [];
+  // As the list is sent: brackets, and a comma between threads.
+  let size = 2;
+  for (const { thread } of await readAnsweredFindings(
+    access,
+    number,
+    isGitdog,
+    paths,
+  )) {
+    const length = JSON.stringify(thread).length + (result.length ? 1 : 0);
+    if (size + length > FINDING_REPLIES_CHARS) continue;
+    size += length;
+    result.push(thread);
+  }
+  return result;
+}
+
+/**
+ * Every finding of Gitdog's on the pull request that people who can push
+ * answered, newest answer first, on the given paths or on all of them.
+ */
+export async function readAnsweredFindings(
+  access: VerifiedRepositoryAccess,
+  number: number,
+  isGitdog: (login: string) => boolean,
+  paths?: ReadonlySet<string>,
+): Promise<AnsweredFinding[]> {
   type Comment = {
     id?: string;
     createdAt?: string;
@@ -953,7 +983,7 @@ export async function readFindingReplies(
     const login = first?.author?.login;
     if (
       typeof t?.path !== "string" ||
-      !paths.has(t.path) ||
+      (paths && !paths.has(t.path)) ||
       first?.author?.__typename !== "Bot" ||
       typeof login !== "string" ||
       !isGitdog(login)
@@ -1015,7 +1045,7 @@ export async function readFindingReplies(
       )
     ).filter((login) => login !== undefined),
   );
-  const threads: Array<{ at: string; thread: FindingReplies }> = [];
+  const threads: AnsweredFinding[] = [];
   for (const { path, finding, answers } of candidates) {
     const settled = answers.filter((a) => a.owner || pushers.has(a.author));
     // The newest replies decide, so they are the ones kept.
@@ -1032,16 +1062,7 @@ export async function readFindingReplies(
         thread: { path, finding, replies },
       });
   }
-  const result: FindingReplies[] = [];
-  // As the list is sent: brackets, and a comma between threads.
-  let size = 2;
-  for (const { thread } of threads.sort((a, b) => b.at.localeCompare(a.at))) {
-    const length = JSON.stringify(thread).length + (result.length ? 1 : 0);
-    if (size + length > FINDING_REPLIES_CHARS) continue;
-    size += length;
-    result.push(thread);
-  }
-  return result;
+  return threads.sort((a, b) => b.at.localeCompare(a.at));
 }
 
 /**

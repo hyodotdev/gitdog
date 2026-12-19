@@ -1824,6 +1824,177 @@ describe("bot review quota protection at the live GitHub boundary", () => {
       expect(f.provider).not.toHaveBeenCalled();
     },
   );
+  it("remembers what maintainers declined when a reviewed pull request closes", async () => {
+    const f = await liveFixture({ login: "robotics-maintainer", type: "User" });
+    const github = await import("../../../convex/pullRequests/github");
+    const observe = () =>
+      f.t.action(internal.pullRequests.internalAction.observe, {
+        repositoryId: f.repositoryId,
+        number: 12,
+      });
+    const scheduledLessons = async () =>
+      (
+        await f.t.run((ctx) =>
+          ctx.db.system.query("_scheduled_functions").collect(),
+        )
+      ).filter(
+        (job) => job.name === "pullRequests/internalAction:recordLessons",
+      ).length;
+    await observe();
+    const open = await github.getPullRequest({} as never, 12);
+    vi.mocked(github.getPullRequest).mockResolvedValue({
+      ...open,
+      state: "closed",
+    });
+    // A pull request Gitdog never reviewed teaches nothing.
+    await observe();
+    expect(await scheduledLessons()).toBe(0);
+    vi.mocked(github.getPullRequest).mockResolvedValue(open);
+    await observe();
+    const publish = (findings: unknown[]) =>
+      f.t.run(async (ctx) => {
+        const action = (await ctx.db.query("ticketActions").first())!;
+        await ctx.db.patch(action._id, {
+          status: "completed",
+          executionResult: { published: true },
+          proposedChanges: { findings },
+        });
+      });
+    // A review that posted no findings left nothing to answer.
+    await publish([]);
+    vi.mocked(github.getPullRequest).mockResolvedValue({
+      ...open,
+      state: "closed",
+    });
+    await observe();
+    expect(await scheduledLessons()).toBe(0);
+    vi.mocked(github.getPullRequest).mockResolvedValue(open);
+    await observe();
+    await publish([{ path: "src/resolver.ts" }]);
+    // A draft is not open, but it is not closed either.
+    vi.mocked(github.getPullRequest).mockResolvedValue({
+      ...open,
+      draft: true,
+    });
+    await observe();
+    expect(await scheduledLessons()).toBe(0);
+    vi.mocked(github.getPullRequest).mockResolvedValue({
+      ...open,
+      state: "closed",
+    });
+    await observe();
+    expect(await scheduledLessons()).toBe(1);
+    const declined = {
+      path: "src/resolver.ts",
+      finding: "Adding this method breaks existing resolvers",
+      replies: [{ author: "owner", text: "Won't fix: it mirrors the schema." }],
+    };
+    const at = (minute: number) =>
+      `2026-12-01T00:${String(minute).padStart(2, "0")}:00Z`;
+    const read = vi.spyOn(github, "readAnsweredFindings").mockResolvedValue([
+      { at: at(30), thread: declined },
+      // An older thread on the same file and finding: the newer one stands.
+      {
+        at: at(20),
+        thread: {
+          ...declined,
+          replies: [{ author: "owner", text: "Fixed in abc1234." }],
+        },
+      },
+      {
+        at: at(10),
+        thread: {
+          path: "src/cache.ts",
+          finding: "The cache key ignores the locale",
+          replies: [{ author: "owner", text: "Fixed in abc1234." }],
+        },
+      },
+    ]);
+    const record = (number = 12) =>
+      f.t.action(internal.pullRequests.internalAction.recordLessons, {
+        repositoryId: f.repositoryId,
+        number,
+      });
+    const lessons = () =>
+      f.t.run((ctx) => ctx.db.query("repoLearnings").collect());
+    await record();
+    await record();
+    // Every file's threads are read, and a fixed answer is kept too.
+    expect(read.mock.calls[0][3]).toBeUndefined();
+    const resolver = async () =>
+      (await lessons()).find((l) =>
+        l.idempotencyKey?.startsWith("review-lesson:src/resolver.ts\n"),
+      )!;
+    expect(await lessons()).toHaveLength(2);
+    expect(await resolver()).toMatchObject({
+      source: "github-review:owner/repo#12",
+      sourceType: "correction",
+      isTrusted: true,
+      idempotencyKey:
+        "review-lesson:src/resolver.ts\nAdding this method breaks existing resolvers",
+    });
+    // Kept out of the keyword search other answers use.
+    expect((await resolver()).repositoryTrustKey).toBeUndefined();
+    expect((await resolver()).content).toContain(
+      'File: src/resolver.ts\nGitdog reported: "Adding this method breaks existing resolvers"',
+    );
+    // An older pull request's answer, recorded again, does not undo the
+    // newer decision.
+    read.mockResolvedValue([
+      {
+        at: at(5),
+        thread: {
+          ...declined,
+          replies: [{ author: "owner", text: "Fixed in 0123abc." }],
+        },
+      },
+    ]);
+    await record(9);
+    expect((await resolver()).content).toContain("Won't fix");
+    // The same pull request's lesson always takes what its thread now says,
+    // even when a newer answer there was removed.
+    read.mockResolvedValue([
+      {
+        at: at(25),
+        thread: {
+          ...declined,
+          replies: [{ author: "owner", text: "Leaving this for now." }],
+        },
+      },
+    ]);
+    await record();
+    expect((await resolver()).content).toContain("Leaving this for now.");
+    // A newer answer replaces the lesson.
+    read.mockResolvedValue([
+      {
+        at: at(40),
+        thread: {
+          ...declined,
+          replies: [
+            ...declined.replies,
+            { author: "owner", text: "Fixed in def5678 after all." },
+          ],
+        },
+      },
+    ]);
+    await record();
+    expect((await resolver()).content).toContain("Fixed in def5678 after all.");
+    // A file keeps only its newest lessons.
+    read.mockResolvedValue(
+      Array.from({ length: 12 }, (_, i) => ({
+        at: at(50 - i),
+        thread: { ...declined, finding: `Finding ${i}` },
+      })),
+    );
+    await record();
+    const kept = (await lessons()).filter((l) =>
+      l.idempotencyKey?.startsWith("review-lesson:src/resolver.ts\n"),
+    );
+    expect(kept).toHaveLength(10);
+    expect(kept.map((l) => l.idempotencyKey)).not.toContain(
+      "review-lesson:src/resolver.ts\nFinding 11",
+    );
+  });
   it("still schedules a human PR from the authoritative observation", async () => {
     const f = await liveFixture({ login: "robotics-maintainer", type: "User" });
     await f.t.action(internal.pullRequests.internalAction.observe, {
@@ -3677,6 +3848,45 @@ describe("batched PR reviews", () => {
     f.statusComments.findingReplies.mockResolvedValueOnce(replies);
     await f.generate();
     expect(review.mock.calls[0][0].findingReplies).toEqual(replies);
+  });
+  it("shows a group the lessons of other pull requests about its files", async () => {
+    const f = await batchFixture(undefined, 0, 10_000_000, [], 61);
+    const review = vi.spyOn(reviewWorkflow, "reviewWithContext");
+    const { lessonKey } = await import("../../../convex/pullRequests/lessons");
+    const lesson = (path: string, number: number, answer: string) => ({
+      repositoryId: f.repositoryId,
+      content: `File: ${path}\nGitdog reported: "Finding ${number}"\nMaintainers answered: owner: ${answer}`,
+      source: `github-review:owner/repo#${number}`,
+      idempotencyKey: lessonKey(path, `Finding ${number}`),
+      sourceType: "correction" as const,
+      isTrusted: true,
+      embeddingDataProvenance: "private_user_input" as const,
+      createdAt: number,
+    });
+    const decline = lesson(
+      "src/file-1.ts",
+      1,
+      "By design, the caller checks it.",
+    );
+    const fixes = [2, 3, 4].map((n) =>
+      lesson("src/file-2.ts", n, `Fixed in abc12${n}4.`),
+    );
+    await f.t.run(async (ctx) => {
+      for (const row of [decline, ...fixes])
+        await ctx.db.insert("repoLearnings", row);
+      // This pull request's own replies are read as replies, not lessons.
+      await ctx.db.insert("repoLearnings", lesson("src/file-1.ts", 12, "x"));
+      // A file of the same name elsewhere is another file.
+      await ctx.db.insert("repoLearnings", lesson("lib/file-1.ts", 8, "y"));
+    });
+    await f.generate();
+    // Each file's newest first: newer fixes elsewhere do not hide the
+    // decline.
+    expect(review.mock.calls[0][0].repositoryLessons).toEqual([
+      decline.content,
+      fixes[2].content,
+      fixes[1].content,
+    ]);
   });
   it("reviews without replies when none could be read", async () => {
     const f = await batchFixture(undefined, 0, 10_000_000, [], 61);

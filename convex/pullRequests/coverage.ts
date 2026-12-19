@@ -9,6 +9,7 @@ import {
   validateEach,
 } from "./candidates";
 import { reviewContextMessage } from "./context";
+import { lessonMatches } from "./lessons";
 import { lineAnchors } from "./conversation";
 import {
   isLifecycleChange,
@@ -39,6 +40,7 @@ import {
   accountLimitReached,
   beforeOptionalCutoff,
   chat,
+  decisionContext,
   lateRequest,
   promptFor,
   type ReviewSession,
@@ -115,13 +117,22 @@ function coverageMessages(
   sources: ReadEvidence[],
 ): ChatMessage[] {
   const { args, guideContext } = session;
-  const findingReplies = args.findingReplies?.filter((r) =>
-    files.some((f) => f.filename === r.path),
-  );
+  // Only the decisions about this pass's files.
+  const decisions = {
+    findingReplies: args.findingReplies?.filter((r) =>
+      files.some((f) => f.filename === r.path),
+    ),
+    repositoryLessons: args.repositoryLessons?.filter((lesson) =>
+      lessonMatches(
+        lesson,
+        files.map((f) => f.filename),
+      ),
+    ),
+  };
   return [
     {
       role: "system",
-      content: `${promptFor(session, findingReplies)}\nThis is a coverage pass over changed files the main review did not read. Review only the changed files listed here, using their SOURCE blocks and the diff. Tools are unavailable. Return every finding that meets the rules above for these files; an empty findings array is valid. There is no discussion here: return an empty openRequests array.`,
+      content: `${promptFor(session, decisions)}\nThis is a coverage pass over changed files the main review did not read. Review only the changed files listed here, using their SOURCE blocks and the diff. Tools are unavailable. Return every finding that meets the rules above for these files; an empty findings array is valid. There is no discussion here: return an empty openRequests array.`,
     },
     reviewContextMessage(
       {
@@ -142,7 +153,7 @@ function coverageMessages(
           .slice(0, LISTED_OTHER_PATHS),
         guideContextWarning:
           "Guide excerpts may be incomplete. Never infer omitted content.",
-        ...(findingReplies?.length ? { findingReplies } : {}),
+        ...decisionContext(decisions),
       },
       [...guideContext, ...sources],
     ),

@@ -12,6 +12,7 @@ import {
   validateFindings,
   REVIEW_RESPONSE_FORMAT,
   FINDING_REPLIES_RULE,
+  REPOSITORY_LESSONS_RULE,
   type Finding,
   type ChangedFile,
 } from "../../../convex/pullRequests/review";
@@ -1336,6 +1337,23 @@ describe("bounded review workflow", () => {
     await run(plain);
     const [unanswered] = vi.mocked(plain.chat).mock.calls[0];
     expect(String(unanswered[0].content)).not.toContain(FINDING_REPLIES_RULE);
+    expect(String(unanswered[0].content)).not.toContain(
+      REPOSITORY_LESSONS_RULE,
+    );
+    expect(reviewState(unanswered)).not.toHaveProperty("repositoryLessons");
+    // Lessons from other pull requests bring their own rule.
+    const lessons = [
+      'File: src/service.ts\nGitdog reported: "X"\nMaintainers answered: owner: Won\'t fix',
+    ];
+    const taught = provider([stop([])]);
+    await run(taught, undefined, { repositoryLessons: lessons });
+    const [lessoned] = vi.mocked(taught.chat).mock.calls[0];
+    expect(String(lessoned[0].content)).toContain(REPOSITORY_LESSONS_RULE);
+    expect(String(lessoned[0].content)).not.toContain(FINDING_REPLIES_RULE);
+    expect(
+      (reviewState(lessoned) as { repositoryLessons?: unknown })
+        .repositoryLessons,
+    ).toEqual(lessons);
     expect(reviewState(unanswered)).not.toHaveProperty("findingReplies");
   });
   describe("coverage passes", () => {

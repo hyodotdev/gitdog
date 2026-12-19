@@ -31,6 +31,7 @@ import {
 } from "./limits";
 import {
   FINDING_REPLIES_RULE,
+  REPOSITORY_LESSONS_RULE,
   REVIEW_PROMPT,
   hasReviewablePatch,
   validOpenRequests,
@@ -77,6 +78,9 @@ export type ReviewArgs = {
   discussion?: DiscussionEntry[];
   // Maintainers' replies to Gitdog's earlier findings on the changed files.
   findingReplies?: FindingReplies[];
+  // Their decisions on Gitdog's findings in earlier pull requests that match
+  // this change.
+  repositoryLessons?: string[];
   // Run SECOND_LOOKS after the main review of a single review.
   secondLooks?: boolean;
   // Sources already read for this review, shared by a retry so it reads
@@ -283,15 +287,33 @@ export function accountLimitReached(error: unknown): boolean {
   return cause instanceof ChatBillingError && cause.reason === "limit_reached";
 }
 
-// The findings prompt of a request, with the rule on replies to earlier
-// findings only when the request shows such replies.
+// What maintainers decided earlier, as one request shows it.
+export type EarlierDecisions = Pick<
+  ReviewArgs,
+  "findingReplies" | "repositoryLessons"
+>;
+
+// The earlier decisions a request shows: only those present, so a review
+// without any sends exactly what it did before.
+export function decisionContext(decisions: EarlierDecisions) {
+  const { findingReplies, repositoryLessons } = decisions;
+  return {
+    ...(findingReplies?.length ? { findingReplies } : {}),
+    ...(repositoryLessons?.length ? { repositoryLessons } : {}),
+  };
+}
+
+// The findings prompt of a request, with the rule for each kind of earlier
+// decision only when the request shows it.
 export function promptFor(
   session: ReviewSession,
-  findingReplies: readonly FindingReplies[] | undefined,
+  decisions: EarlierDecisions,
 ): string {
-  return findingReplies?.length
-    ? `${session.findingsPrompt}\n${FINDING_REPLIES_RULE}`
-    : session.findingsPrompt;
+  return (
+    session.findingsPrompt +
+    (decisions.findingReplies?.length ? `\n${FINDING_REPLIES_RULE}` : "") +
+    (decisions.repositoryLessons?.length ? `\n${REPOSITORY_LESSONS_RULE}` : "")
+  );
 }
 
 // Keeps the open requests an answer reports, and passes the answer on.

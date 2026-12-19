@@ -32,6 +32,7 @@ import { isBotPullRequestAuthor, reviewBatchTokenEstimate } from "./github";
 import { REVIEW_TRACE_RETENTION_MS, reviewTraceStepValidator } from "./records";
 import { snapshotValidator, type ReviewProposal } from "./proposal";
 import { CONTINUATION } from "./continuation";
+import { lessonKeyRange, LESSONS_PER_FILE } from "./lessons";
 
 const SUPERSEDED_REVIEW =
   "Pull request changed or closed; this review is superseded";
@@ -334,6 +335,9 @@ type ObserveArgs = {
   observedAt?: number;
   author: string;
   open: boolean;
+  // GitHub closed the pull request; a draft is not open either, but is not
+  // closed.
+  closed?: boolean;
   snapshot: { headSha: string; baseSha: string; title: string; body: string };
 };
 const UNAVAILABLE = { status: "unavailable" as const, actionId: null };
@@ -511,6 +515,23 @@ async function observePullRequest(
         await settleStatus(ctx, action._id);
     }
   }
+  // When a pull request Gitdog posted findings on is closed, what maintainers
+  // answered there is kept for later reviews. A newer event on a closed pull
+  // request, such as an edit, records again; recording is idempotent.
+  if (
+    args.closed === true &&
+    actions.some(
+      (action) =>
+        action.actionType === "review" &&
+        action.executionResult?.published === true &&
+        (action.proposedChanges?.findings?.length ?? 0) > 0,
+    )
+  )
+    await ctx.scheduler.runAfter(
+      0,
+      internal.pullRequests.internalAction.recordLessons,
+      { repositoryId: repo._id, number: args.number },
+    );
   await ctx.db.patch(ticket._id, {
     pullRequestObservedAt: observedAt,
     status: args.open ? "open" : "closed",
@@ -616,6 +637,7 @@ export const observe = internalMutation({
     observedAt: v.optional(v.number()),
     author: v.string(),
     open: v.boolean(),
+    closed: v.optional(v.boolean()),
     snapshot: snapshotValidator,
   },
   handler: async (ctx, args) => (await observePullRequest(ctx, args)).actionId,
@@ -1662,5 +1684,93 @@ export const trimReviewTraces = internalMutation({
         {},
       );
     return expired.length;
+  },
+});
+
+/**
+ * Keeps one lesson per file and finding of a closed pull request. Another
+ * pull request's lesson answered later is left alone, so recording an older
+ * pull request again never undoes a newer decision, and each file keeps only
+ * its newest lessons.
+ * Lessons stay out of the keyword search other answers use, which has no
+ * trust key for them; reviews find them by path.
+ */
+export const saveLessons = internalMutation({
+  args: {
+    repositoryId: v.id("repositories"),
+    source: v.string(),
+    lessons: v.array(
+      v.object({
+        key: v.string(),
+        path: v.string(),
+        content: v.string(),
+        answeredAt: v.number(),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const repo = await ctx.db.get(args.repositoryId);
+    if (
+      !repo?.isActive ||
+      repo.disconnectCleanupPending ||
+      repo.githubAccessRevokedAt !== undefined
+    )
+      return;
+    // New lessons per file, so trimming reads every lesson the file has.
+    const grown = new Map<string, number>();
+    for (const { key, path, content, answeredAt } of args.lessons) {
+      const existing = await ctx.db
+        .query("repoLearnings")
+        .withIndex("by_repository_and_idempotency", (q) =>
+          q.eq("repositoryId", repo._id).eq("idempotencyKey", key),
+        )
+        .first();
+      // Another pull request's newer answer stands; this one's own lesson
+      // always takes what it now says.
+      if (
+        existing &&
+        existing.source !== args.source &&
+        existing.createdAt > answeredAt
+      )
+        continue;
+      if (!existing) {
+        await ctx.db.insert("repoLearnings", {
+          repositoryId: repo._id,
+          content,
+          source: args.source,
+          idempotencyKey: key,
+          sourceType: "correction",
+          isTrusted: true,
+          embeddingDataProvenance: "private_user_input",
+          // When it was answered, which orders decisions.
+          createdAt: answeredAt,
+        });
+        grown.set(path, (grown.get(path) ?? 0) + 1);
+      } else if (
+        existing.content !== content ||
+        existing.source !== args.source
+      )
+        await ctx.db.patch(existing._id, {
+          content,
+          source: args.source,
+          createdAt: answeredAt,
+        });
+    }
+    for (const [path, added] of grown) {
+      const [from, to] = lessonKeyRange(path);
+      const kept = await ctx.db
+        .query("repoLearnings")
+        .withIndex("by_repository_and_idempotency", (q) =>
+          q
+            .eq("repositoryId", repo._id)
+            .gte("idempotencyKey", from)
+            .lt("idempotencyKey", to),
+        )
+        .take(LESSONS_PER_FILE + added);
+      for (const old of kept
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(LESSONS_PER_FILE))
+        await ctx.db.delete(old._id);
+    }
   },
 });

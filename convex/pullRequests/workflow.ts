@@ -241,7 +241,7 @@ async function closingSynthesis(session: ReviewSession): Promise<Finding[]> {
         {
           role: "system",
           content:
-            promptFor(session, session.args.findingReplies) +
+            promptFor(session, session.args) +
             "\nExploration is complete. Tools are unavailable. Return JSON using only the inspected source blocks below. Omit findings that still need context. Do not claim full coverage.",
         },
         session.messages[1],

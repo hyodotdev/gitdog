@@ -1,6 +1,12 @@
 import { internalQuery } from "../_generated/server";
 import { checkAccountTokenAllowance } from "../subscriptions/internalQuery";
 import { v } from "convex/values";
+import {
+  LESSON_LOOKUP_PATHS,
+  LESSONS_PER_FILE,
+  lessonKeyRange,
+  MAX_LESSONS,
+} from "./lessons";
 export const get = internalQuery({
   args: { actionId: v.id("ticketActions") },
   handler: async (ctx, args) => {
@@ -68,4 +74,47 @@ export const hasReviewAllowance = internalQuery({
   args: { userId: v.id("users") },
   handler: async (ctx, args) =>
     (await checkAccountTokenAllowance(ctx, args.userId)).allowed,
+});
+
+/**
+ * Lessons from other pull requests about these exact files, at most a few:
+ * each file's newest first, then each file's next, so one file's routine
+ * answers cannot hide another file's decision. Each file is one index range
+ * that holds only its own lessons, so a review of files without any reads no
+ * documents.
+ */
+export const lessonsFor = internalQuery({
+  args: {
+    repositoryId: v.id("repositories"),
+    paths: v.array(v.string()),
+    ownSource: v.string(),
+  },
+  handler: async (ctx, args): Promise<string[]> => {
+    const perFile: string[][] = [];
+    for (const path of args.paths.slice(0, LESSON_LOOKUP_PATHS)) {
+      const [from, to] = lessonKeyRange(path);
+      // A file keeps at most this many, so all of them are read.
+      const found = await ctx.db
+        .query("repoLearnings")
+        .withIndex("by_repository_and_idempotency", (q) =>
+          q
+            .eq("repositoryId", args.repositoryId)
+            .gte("idempotencyKey", from)
+            .lt("idempotencyKey", to),
+        )
+        .take(LESSONS_PER_FILE);
+      const lessons = found
+        .filter((l) => l.isTrusted && l.source !== args.ownSource)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map((l) => l.content);
+      if (lessons.length) perFile.push(lessons);
+    }
+    const shown: string[] = [];
+    for (let rank = 0; shown.length < MAX_LESSONS; rank++) {
+      const next = perFile.flatMap((lessons) => lessons[rank] ?? []);
+      if (!next.length) break;
+      shown.push(...next.slice(0, MAX_LESSONS - shown.length));
+    }
+    return shown;
+  },
 });
