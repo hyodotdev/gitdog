@@ -12,7 +12,7 @@ import {
   safePath,
   windowChangedSource,
 } from "./review";
-import { REVIEW_BOTS } from "./commands";
+import { isTrustedAssociation, REVIEW_BOTS } from "./commands";
 import { ReviewContextLimitError, runReviewRequest } from "./errors";
 
 export type PullRequest = {
@@ -867,7 +867,9 @@ const replyText = (body: unknown) => {
   if (typeof body !== "string") return "";
   const lines = body.split(/\r?\n/).map((line) => {
     if (/^[ \t]*>/.test(line) || BOT_COMMAND.test(line)) return "";
-    const toGitdog = /^[ \t]*@gitdog\S*[:,]?[ \t]*(.*)$/i.exec(line);
+    const toGitdog = /^[ \t]*@gitdog[\w-]*(?:\[bot\])?[:,]?[ \t]*(.*)$/i.exec(
+      line,
+    );
     if (!toGitdog) return line;
     return onlyCommandWords(toGitdog[1]) ? "" : toGitdog[1];
   });
@@ -941,6 +943,7 @@ export async function readFindingReplies(
       author: string;
       text: string;
       owner: boolean;
+      member: boolean;
     }>;
   }> = [];
   for (const t of page.data?.repository?.pullRequest?.reviewThreads?.nodes ??
@@ -971,6 +974,7 @@ export async function readFindingReplies(
           author,
           text,
           owner: c.authorAssociation === "OWNER",
+          member: isTrustedAssociation(c.authorAssociation),
         });
       }
     }
@@ -985,14 +989,19 @@ export async function readFindingReplies(
         answers,
       });
   }
-  // Each person is asked once, all at the same time, the newest repliers
-  // first and only so many; anyone left over does not settle a finding.
+  // Each person is asked once, all at the same time, and only so many:
+  // members and collaborators first, so newer replies from others cannot
+  // crowd them out, then the newest repliers. Anyone left over does not
+  // settle a finding.
   const askable = [
     ...new Set(
       candidates
         .flatMap((c) => c.answers)
         .filter((a) => !a.owner)
-        .sort((a, b) => b.at.localeCompare(a.at))
+        .sort(
+          (a, b) =>
+            Number(b.member) - Number(a.member) || b.at.localeCompare(a.at),
+        )
         .map((a) => a.author),
     ),
   ].slice(0, ASKED_REPLIERS);

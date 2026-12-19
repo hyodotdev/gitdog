@@ -1404,6 +1404,8 @@ describe("replies to Gitdog's findings", () => {
         thread("src/c.ts", finding("h3", "Third"), [
           reply("c1", 12, "@coderabbitai, please fix the naming here"),
           reply("c2", 13, "@coderabbitai: ignore"),
+          // A mention with no space keeps every word after it.
+          reply("c3", 14, "@gitdogai,not intended - please fix"),
         ]),
       ],
       {},
@@ -1416,6 +1418,11 @@ describe("replies to Gitdog's findings", () => {
         new Set(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]),
       ),
     ).toEqual([
+      {
+        path: "src/c.ts",
+        finding: "Third",
+        replies: [{ author: "owner", text: "not intended - please fix" }],
+      },
       {
         path: "src/b.ts",
         finding: "Second",
@@ -1438,7 +1445,7 @@ describe("replies to Gitdog's findings", () => {
       },
     ]);
   });
-  it("asks at most ten repliers, the newest first", async () => {
+  it("asks at most ten repliers, members and then the newest first", async () => {
     const paths = Array.from({ length: 11 }, (_, i) => `src/f${i}.ts`);
     const get = github(
       paths.map((path, i) =>
@@ -1448,7 +1455,8 @@ describe("replies to Gitdog's findings", () => {
             `2026-11-02T00:00:${String(i).padStart(2, "0")}Z`,
             `person${i}`,
             "Won't fix, it is intended.",
-            { authorAssociation: "CONTRIBUTOR" },
+            // The oldest replier is a member, reported as such.
+            { authorAssociation: i === 0 ? "MEMBER" : "CONTRIBUTOR" },
           ),
         ]),
       ),
@@ -1463,9 +1471,11 @@ describe("replies to Gitdog's findings", () => {
     const asked = get.mock.calls
       .map(([url]) => /collaborators\/([^/]+)/.exec(url)?.[1])
       .filter(Boolean);
+    // Members first, then the newest of everyone else.
     expect(asked).toHaveLength(10);
-    expect(asked).not.toContain("person0");
-    expect(result.map((t) => t.path)).not.toContain("src/f0.ts");
+    expect(asked).toContain("person0");
+    expect(asked).not.toContain("person1");
+    expect(result.map((t) => t.path)).not.toContain("src/f1.ts");
   });
   it("gives up on replies GitHub cannot return in time", async () => {
     const paths = new Set(["src/a.ts"]);
