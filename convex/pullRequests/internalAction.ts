@@ -18,7 +18,9 @@ import {
 import {
   getPullRequest,
   listOpenPullRequests,
+  canPush,
   readDiscussion,
+  readFindingRepliesWithin,
   hasUnresolvedThreads,
   resolveOwnThreads,
   isBotPullRequestAuthor,
@@ -313,6 +315,8 @@ export const reviewOpenPullRequests = internalAction({
 // Reviews of one account share a single provider slot. Wait this long per
 // attempt for other work to release it before failing the review.
 const REVIEW_ACTIVE_PROVIDER_WAIT_MS = 90_000;
+// How long a review waits for replies to Gitdog's earlier findings.
+const FINDING_REPLIES_WAIT_MS = 15_000;
 
 async function sha256Base64(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(
@@ -584,6 +588,30 @@ export const generate = internalAction({
       };
       stage = "Commit context retrieval";
       const hasReviewableFiles = !batched || selected.some(hasReviewablePatch);
+      // A single review also reads what people asked for on the pull request,
+      // and every review what maintainers replied to Gitdog's findings on its
+      // files. Both reads are best effort and run beside the tree reads; the
+      // review runs without them.
+      const conversation =
+        hasReviewableFiles && !verificationOnly
+          ? Promise.all([
+              batched
+                ? undefined
+                : readDiscussion(
+                    access,
+                    pr.number,
+                    isGitdogLogin,
+                    pr.comments,
+                  ).catch(() => undefined),
+              readFindingRepliesWithin(
+                FINDING_REPLIES_WAIT_MS,
+                access,
+                pr.number,
+                isGitdogLogin,
+                new Set(selected.map((f) => f.filename)),
+              ),
+            ])
+          : Promise.resolve([undefined, undefined] as const);
       const paths = hasReviewableFiles
         ? await treePaths(access, data.headSha)
         : [];
@@ -598,19 +626,7 @@ export const generate = internalAction({
         addUnreviewable(tally, selected);
       } else {
         const generationKey = `pr/${args.actionId}/${source.headSha}`;
-        // A single review also reads what people asked for on the pull
-        // request. Reading it is best effort; the review runs without it.
-        const discussion =
-          batched || verificationOnly
-            ? undefined
-            : await readDiscussion(
-                access,
-                pr.number,
-                (login) =>
-                  login.toLowerCase().replace(/\[bot\]$/, "") ===
-                  botLogin().replace(/\[bot\]$/, ""),
-                pr.comments,
-              ).catch(() => undefined);
+        const [discussion, findingReplies] = await conversation;
         // A retry or fallback run gets its own billing key, so it never
         // replays the failed attempt's checkpoint, and reuses the sources
         // already read.
@@ -640,6 +656,7 @@ export const generate = internalAction({
           return reviewWithContext({
             startedAt,
             discussion,
+            findingReplies,
             trace: (event) => record.trace.push(event),
             secondLooks: !verificationOnly,
             provider,
@@ -890,6 +907,12 @@ export const generate = internalAction({
 function botLogin() {
   return `${getConfiguredGitHubAppSlug() ?? ""}[bot]`;
 }
+function isGitdogLogin(login: string) {
+  return (
+    login.toLowerCase().replace(/\[bot\]$/, "") ===
+    botLogin().replace(/\[bot\]$/, "")
+  );
+}
 /** This review if it was already posted, and Gitdog's standing approvals. */
 async function ownReviews(
   access: VerifiedRepositoryAccess,
@@ -977,23 +1000,6 @@ function hasTrustedAuthor(pr: PullRequest): boolean {
   // GitHub sends the association with the pull request itself.
   return isTrustedAssociation(pr.author_association);
 }
-/**
- * Whether a trusted author may also push to this repository: an
- * organization member or collaborator association alone does not say so.
- * Asked before the review is claimed; a failed check means no.
- */
-async function authorCanPush(
-  access: VerifiedRepositoryAccess,
-  pr: PullRequest,
-): Promise<boolean> {
-  if (pr.author_association === "OWNER") return true;
-  const { permission } = await readReviewJson<{ permission?: string }>(
-    access,
-    `/collaborators/${encodeURIComponent(pr.user.login)}/permission`,
-    "Read pull request author permission",
-  ).catch(() => ({ permission: undefined }));
-  return permission === "admin" || permission === "write";
-}
 export const publish = internalAction({
   args: { actionId: v.id("ticketActions"), manual: v.boolean() },
   handler: async (
@@ -1079,7 +1085,9 @@ export const publish = internalAction({
         !threadsOpen &&
         live.head.sha === source.headSha &&
         initial.ticket.pullRequestDroppedAt === undefined &&
-        (await authorCanPush(access, live));
+        // A trusted author may still be unable to push; asked before the
+        // review is claimed.
+        (await canPush(access, live.user.login, live.author_association));
       if (
         isNoChangeFollowUp(proposal, findings.length) &&
         (threadsOpen ||

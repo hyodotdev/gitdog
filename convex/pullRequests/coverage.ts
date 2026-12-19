@@ -40,6 +40,7 @@ import {
   beforeOptionalCutoff,
   chat,
   lateRequest,
+  promptFor,
   type ReviewSession,
 } from "./session";
 import { readOptionalContext } from "./sources";
@@ -113,11 +114,14 @@ function coverageMessages(
   files: ChangedFile[],
   sources: ReadEvidence[],
 ): ChatMessage[] {
-  const { args, findingsPrompt, guideContext } = session;
+  const { args, guideContext } = session;
+  const findingReplies = args.findingReplies?.filter((r) =>
+    files.some((f) => f.filename === r.path),
+  );
   return [
     {
       role: "system",
-      content: `${findingsPrompt}\nThis is a coverage pass over changed files the main review did not read. Review only the changed files listed here, using their SOURCE blocks and the diff. Tools are unavailable. Return every finding that meets the rules above for these files; an empty findings array is valid. There is no discussion here: return an empty openRequests array.`,
+      content: `${promptFor(session, findingReplies)}\nThis is a coverage pass over changed files the main review did not read. Review only the changed files listed here, using their SOURCE blocks and the diff. Tools are unavailable. Return every finding that meets the rules above for these files; an empty findings array is valid. There is no discussion here: return an empty openRequests array.`,
     },
     reviewContextMessage(
       {
@@ -138,6 +142,7 @@ function coverageMessages(
           .slice(0, LISTED_OTHER_PATHS),
         guideContextWarning:
           "Guide excerpts may be incomplete. Never infer omitted content.",
+        ...(findingReplies?.length ? { findingReplies } : {}),
       },
       [...guideContext, ...sources],
     ),

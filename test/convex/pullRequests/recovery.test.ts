@@ -10,6 +10,7 @@ import { reviewWithContext } from "../../../convex/pullRequests/workflow";
 import { getChatReservationLimits } from "../../../convex/_ai/chatBilling";
 import { chatRequestBytes } from "../../../convex/_ai/requestSize";
 import {
+  FINDING_REPLIES_RULE,
   type ChangedFile,
   type Finding,
 } from "../../../convex/pullRequests/review";
@@ -1062,6 +1063,31 @@ describe("second looks after the main review", () => {
     });
   });
 
+  it("shows the looks the replies to earlier findings", async () => {
+    const findingReplies = [
+      {
+        path: file.filename,
+        finding: "Adding this method breaks existing resolvers",
+        replies: [{ author: "owner", text: "Won't fix" }],
+      },
+    ];
+    const { promise, requests, requestOptions } = looks(
+      [stop(), stop(), stop()],
+      { findingReplies },
+    );
+    await promise;
+    expect(labels(requestOptions)).toEqual([
+      "pr-review/0",
+      "pr-review/look/removed-behavior",
+      "pr-review/look/edge-cases",
+    ]);
+    for (const request of requests.slice(1)) {
+      expect(String(request[0].content)).toContain(FINDING_REPLIES_RULE);
+      expect(
+        (reviewState(request) as { findingReplies?: unknown }).findingReplies,
+      ).toEqual(findingReplies);
+    }
+  });
   it("drops a repeated finding and ignores a look that asks for more source", async () => {
     const { promise, requestOptions } = looks([
       stop([finding]),

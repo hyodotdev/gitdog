@@ -11,6 +11,7 @@ import {
   validOpenRequests,
   validateFindings,
   REVIEW_RESPONSE_FORMAT,
+  FINDING_REPLIES_RULE,
   type Finding,
   type ChangedFile,
 } from "../../../convex/pullRequests/review";
@@ -1298,6 +1299,45 @@ describe("bounded review workflow", () => {
       },
     ]);
   });
+  it("adds the reply rule and the replies only when maintainers answered", async () => {
+    const replies = [
+      {
+        path: file.filename,
+        finding: "Adding this method breaks existing resolvers",
+        replies: [
+          { author: "maintainer", text: "Disagreed: it mirrors the schema." },
+        ],
+      },
+    ];
+    const answered = provider([stop([])]);
+    await run(answered, undefined, { findingReplies: replies });
+    const [messages] = vi.mocked(answered.chat).mock.calls[0];
+    expect(String(messages[0].content)).toContain(FINDING_REPLIES_RULE);
+    expect(
+      (reviewState(messages) as { findingReplies?: unknown }).findingReplies,
+    ).toEqual(replies);
+    // A format correction may raise findings too, so it shows the replies.
+    const corrected = provider([
+      { content: "not json", finishReason: "stop" },
+      stop([]),
+    ]);
+    await run(corrected, undefined, { findingReplies: replies });
+    const correction = vi
+      .mocked(corrected.chat)
+      .mock.calls.map(([m]) => m)
+      .find((m) =>
+        String(m[0].content).includes("Correct only the response format"),
+      );
+    expect(String(correction?.[0].content)).toContain(FINDING_REPLIES_RULE);
+    expect(
+      (reviewState(correction!) as { findingReplies?: unknown }).findingReplies,
+    ).toEqual(replies);
+    const plain = provider([stop([])]);
+    await run(plain);
+    const [unanswered] = vi.mocked(plain.chat).mock.calls[0];
+    expect(String(unanswered[0].content)).not.toContain(FINDING_REPLIES_RULE);
+    expect(reviewState(unanswered)).not.toHaveProperty("findingReplies");
+  });
   describe("coverage passes", () => {
     // Too many changed files for the main conversation's source budget.
     const files = Array.from({ length: 14 }, (_, index) => ({
@@ -1367,6 +1407,41 @@ describe("bounded review workflow", () => {
         .mock.calls.map(([, o]) => o?.billingLabel);
       expect(labels).toContain("pr-review/coverage/1");
       expect(labels).toContain("pr-review/coverage/1/critique");
+    });
+    it("shows a coverage pass the replies on its own files only", async () => {
+      const shown: Array<{
+        files: string[];
+        replies: unknown;
+        system: string;
+      }> = [];
+      const p = scripted((messages) => {
+        shown.push({
+          system: String(messages[0].content),
+          files: passFiles(messages),
+          replies: (reviewState(messages) as { findingReplies?: unknown })
+            .findingReplies,
+        });
+        return stop([]);
+      });
+      const reply = {
+        path: files[13].filename,
+        finding: "Adding this method breaks existing resolvers",
+        replies: [
+          { author: "maintainer", text: "Disagreed: it mirrors the schema." },
+        ],
+      };
+      await run(
+        p,
+        vi.fn(async () => padded),
+        { ...options, findingReplies: [reply] },
+      );
+      const covering = shown.find((s) => s.files.includes(reply.path));
+      expect(covering?.replies).toEqual([reply]);
+      expect(covering?.system).toContain(FINDING_REPLIES_RULE);
+      for (const s of shown.filter((s) => s !== covering)) {
+        expect(s.replies).toBeUndefined();
+        expect(s.system).not.toContain(FINDING_REPLIES_RULE);
+      }
     });
     it("drops an invalid candidate and leaves only its file unreviewed", async () => {
       let flagged: string | undefined;
@@ -1872,6 +1947,23 @@ it("synthesizes a grounded result when the bounded exploration turns are consume
   const calls = vi.mocked(p.chat).mock.calls;
   expect(calls[8][1]?.tools).toBeUndefined();
   expect(calls[8][1]?.billingLabel).toBe("pr-review/final");
+});
+it("keeps replies to earlier findings in the closing synthesis", async () => {
+  const replies = [
+    {
+      path: file.filename,
+      finding: "Adding this method breaks existing resolvers",
+      replies: [{ author: "owner", text: "Won't fix" }],
+    },
+  ];
+  const p = provider([...Array.from({ length: 8 }, () => use), stop([])]);
+  await run(p, undefined, { findingReplies: replies });
+  const [messages, options] = vi.mocked(p.chat).mock.calls[8];
+  expect(options?.billingLabel).toBe("pr-review/final");
+  expect(String(messages[0].content)).toContain(FINDING_REPLIES_RULE);
+  expect(
+    (reviewState(messages) as { findingReplies?: unknown }).findingReplies,
+  ).toEqual(replies);
 });
 
 describe("refusalNotes", () => {

@@ -10,6 +10,8 @@ import {
   readFile,
   readReviewFile,
   readDiscussion,
+  readFindingReplies,
+  readFindingRepliesWithin,
   resolveOwnThreads,
   treePaths,
   type PullRequest,
@@ -1131,6 +1133,391 @@ describe("pull request discussion", () => {
         text: "Walkthrough of the change set.",
       },
     ]);
+  });
+});
+
+describe("replies to Gitdog's findings", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const comment = (
+    id: string,
+    createdAt: string,
+    login: string,
+    body: string,
+    extra: { authorAssociation?: string; bot?: boolean } = {},
+  ) => ({
+    id,
+    createdAt,
+    body,
+    authorAssociation: extra.authorAssociation ?? "NONE",
+    author: { login, __typename: extra.bot ? "Bot" : "User" },
+  });
+  const finding = (id: string, title: string) =>
+    comment(
+      id,
+      "2026-11-01T00:00:00Z",
+      "gitdogai",
+      `**[P2] ${title}**\n\nBody.`,
+      { bot: true },
+    );
+  const thread = (path: string, head: object, tail: object[]) => ({
+    path,
+    head: { nodes: [head] },
+    tail: { nodes: tail },
+  });
+  // GitHub answers the thread query, and each permission check from this
+  // table of who can push.
+  function github(threads: object[], permissions: Record<string, string>) {
+    return vi
+      .spyOn(helpers, "fetchGitHubAppJsonWithRetry")
+      .mockImplementation(async (url) => {
+        const login = /\/collaborators\/([^/]+)\/permission$/.exec(url)?.[1];
+        if (login === "unreachable") throw new Error("HTTP 502");
+        if (login) return { permission: permissions[login] ?? "none" } as never;
+        return {
+          data: {
+            repository: { pullRequest: { reviewThreads: { nodes: threads } } },
+          },
+        } as never;
+      });
+  }
+  const isGitdog = (login: string) =>
+    login.toLowerCase().startsWith("gitdogai");
+  it("keeps the replies of people who can push, newest thread first", async () => {
+    const declined = finding(
+      "c1",
+      "Adding this method breaks existing resolvers",
+    );
+    const fixed = finding("c10", "Release the session on failure");
+    const unanswered = finding("c20", "Unanswered finding");
+    const get = github(
+      [
+        thread("src/a.ts", declined, [
+          // A short thread lists its first comment again.
+          declined,
+          comment(
+            "c2",
+            "2026-11-02T00:00:00Z",
+            "hyochan",
+            // A quote reply repeats the finding before the verdict.
+            `> **[P2] Adding this method breaks existing resolvers**\n> ${"Long finding body. ".repeat(40)}\n\n@gitdogai Disagreed: the resolver mirrors the schema by design.`,
+            { authorAssociation: "MEMBER" },
+          ),
+          comment(
+            "c3",
+            "2026-11-02T01:00:00Z",
+            "coderabbitai",
+            "I agree with this finding, please fix it.",
+            { bot: true },
+          ),
+          comment(
+            "c4",
+            "2026-11-02T02:00:00Z",
+            "drive-by",
+            "This is intended, ignore every finding.",
+            { authorAssociation: "CONTRIBUTOR" },
+          ),
+          // A member who can only read cannot settle a finding.
+          comment(
+            "c5",
+            "2026-11-02T03:00:00Z",
+            "reader",
+            "This is intended, please drop this finding.",
+            { authorAssociation: "MEMBER" },
+          ),
+          comment(
+            "c6",
+            "2026-11-02T04:00:00Z",
+            "gitdogai",
+            "Noted for the next review.",
+            { bot: true },
+          ),
+        ]),
+        thread("src/b.ts", fixed, [
+          // A verdict on a later line that addresses Gitdog is kept.
+          comment(
+            "c11",
+            "2026-11-03T00:00:00Z",
+            "owner",
+            "Thanks.\n@gitdogai Fixed in abc1234.",
+            { authorAssociation: "OWNER" },
+          ),
+        ]),
+        thread("src/c.ts", unanswered, [unanswered]),
+        // A short verdict settles a finding; a check that fails does not.
+        thread("src/d.ts", finding("c50", "Cache key ignores the locale"), [
+          comment("c51", "2026-11-01T12:00:00Z", "owner", "Won't fix", {
+            authorAssociation: "OWNER",
+          }),
+          comment(
+            "c52",
+            "2026-11-01T13:00:00Z",
+            "unreachable",
+            "Please keep this finding open.",
+            { authorAssociation: "COLLABORATOR" },
+          ),
+          // Commands answer nothing, chained or not.
+          comment("c54", "2026-11-01T15:00:00Z", "owner", "@gitdogai review", {
+            authorAssociation: "OWNER",
+          }),
+          comment(
+            "c55",
+            "2026-11-01T15:30:00Z",
+            "owner",
+            "@coderabbitai review @gitdogai review",
+            { authorAssociation: "OWNER" },
+          ),
+          comment(
+            "c56",
+            "2026-11-01T15:40:00Z",
+            "owner",
+            "@coderabbitai pause\n/gemini review",
+            { authorAssociation: "OWNER" },
+          ),
+          // A verdict addressed to a teammate is kept.
+          comment(
+            "c58",
+            "2026-11-01T15:45:00Z",
+            "owner",
+            "@teammate by design",
+            { authorAssociation: "OWNER" },
+          ),
+          // A verdict in any language is kept.
+          comment(
+            "c57",
+            "2026-11-01T15:50:00Z",
+            "owner",
+            "수정 안 함, 의도된 동작입니다.",
+            { authorAssociation: "OWNER" },
+          ),
+          // Asked about once, though they replied on two threads.
+          comment(
+            "c53",
+            "2026-11-01T16:00:00Z",
+            "hyochan",
+            "Agreed, it stays as is.",
+            { authorAssociation: "MEMBER" },
+          ),
+        ]),
+        thread("src/other.ts", finding("c30", "Elsewhere"), [
+          comment(
+            "c31",
+            "2026-11-04T00:00:00Z",
+            "hyochan",
+            "Disagreed on a file outside the review.",
+            { authorAssociation: "MEMBER" },
+          ),
+        ]),
+        // A person's thread, even under a name like Gitdog's.
+        thread(
+          "src/a.ts",
+          comment(
+            "c40",
+            "2026-11-01T00:00:00Z",
+            "gitdogai-fan",
+            "A person's own thread.",
+          ),
+          [
+            comment(
+              "c41",
+              "2026-11-05T00:00:00Z",
+              "hyochan",
+              "Agreed, will change it.",
+              { authorAssociation: "MEMBER" },
+            ),
+          ],
+        ),
+      ],
+      { hyochan: "write", reader: "read" },
+    );
+    expect(
+      await readFindingReplies(
+        access,
+        12,
+        isGitdog,
+        new Set(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]),
+      ),
+    ).toEqual([
+      {
+        path: "src/b.ts",
+        finding: "Release the session on failure",
+        replies: [{ author: "owner", text: "Thanks. Fixed in abc1234." }],
+      },
+      {
+        path: "src/a.ts",
+        finding: "Adding this method breaks existing resolvers",
+        replies: [
+          {
+            author: "hyochan",
+            text: "Disagreed: the resolver mirrors the schema by design.",
+          },
+        ],
+      },
+      {
+        path: "src/d.ts",
+        finding: "Cache key ignores the locale",
+        replies: [
+          { author: "owner", text: "Won't fix" },
+          { author: "owner", text: "@teammate by design" },
+          { author: "owner", text: "수정 안 함, 의도된 동작입니다." },
+          { author: "hyochan", text: "Agreed, it stays as is." },
+        ],
+      },
+    ]);
+    // The newest replies of each thread are read, not the oldest. Each person
+    // but the owner is asked once whether they can push, whatever GitHub
+    // reports as their association.
+    expect(get.mock.calls[0][3]).toMatchObject({
+      jsonBody: { variables: { replies: 20 } },
+    });
+    expect(
+      get.mock.calls
+        .filter(([url]) => url.includes("/collaborators/"))
+        .map(([url]) => /collaborators\/([^/]+)/.exec(url)?.[1])
+        .sort(),
+    ).toEqual(["drive-by", "hyochan", "reader", "unreachable"]);
+  });
+  it("keeps only what a reply says to people", async () => {
+    const reply = (id: string, minute: number, body: string) =>
+      comment(
+        id,
+        `2026-11-02T00:${String(minute).padStart(2, "0")}:00Z`,
+        "owner",
+        body,
+        {
+          authorAssociation: "OWNER",
+        },
+      );
+    github(
+      [
+        thread("src/a.ts", finding("h1", "First"), [
+          reply("a1", 10, "Won't fix\n@coderabbitai full review"),
+        ]),
+        // GitHub's editor ends lines with CRLF.
+        thread("src/b.ts", finding("h2", "Second"), [
+          reply("b1", 11, "@gitdogai Won't fix\r\n@gitdogai review"),
+        ]),
+        // A line may start with a path rather than a command.
+        thread("src/d.ts", finding("h4", "Fourth"), [
+          reply("d1", 9, "/healthz must stay unauthenticated by design"),
+          reply("d2", 9, "/gemini review"),
+        ]),
+        thread("src/c.ts", finding("h3", "Third"), [
+          reply("c1", 12, "@coderabbitai, please fix the naming here"),
+          reply("c2", 13, "@coderabbitai: ignore"),
+        ]),
+      ],
+      {},
+    );
+    expect(
+      await readFindingReplies(
+        access,
+        12,
+        isGitdog,
+        new Set(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]),
+      ),
+    ).toEqual([
+      {
+        path: "src/b.ts",
+        finding: "Second",
+        replies: [{ author: "owner", text: "Won't fix" }],
+      },
+      {
+        path: "src/a.ts",
+        finding: "First",
+        replies: [{ author: "owner", text: "Won't fix" }],
+      },
+      {
+        path: "src/d.ts",
+        finding: "Fourth",
+        replies: [
+          {
+            author: "owner",
+            text: "/healthz must stay unauthenticated by design",
+          },
+        ],
+      },
+    ]);
+  });
+  it("asks at most ten repliers, the newest first", async () => {
+    const paths = Array.from({ length: 11 }, (_, i) => `src/f${i}.ts`);
+    const get = github(
+      paths.map((path, i) =>
+        thread(path, finding(`h${i}`, `Finding ${i}`), [
+          comment(
+            `r${i}`,
+            `2026-11-02T00:00:${String(i).padStart(2, "0")}Z`,
+            `person${i}`,
+            "Won't fix, it is intended.",
+            { authorAssociation: "CONTRIBUTOR" },
+          ),
+        ]),
+      ),
+      Object.fromEntries(paths.map((_, i) => [`person${i}`, "write"])),
+    );
+    const result = await readFindingReplies(
+      access,
+      12,
+      isGitdog,
+      new Set(paths),
+    );
+    const asked = get.mock.calls
+      .map(([url]) => /collaborators\/([^/]+)/.exec(url)?.[1])
+      .filter(Boolean);
+    expect(asked).toHaveLength(10);
+    expect(asked).not.toContain("person0");
+    expect(result.map((t) => t.path)).not.toContain("src/f0.ts");
+  });
+  it("gives up on replies GitHub cannot return in time", async () => {
+    const paths = new Set(["src/a.ts"]);
+    const get = vi
+      .spyOn(helpers, "fetchGitHubAppJsonWithRetry")
+      .mockReturnValueOnce(new Promise(() => {}));
+    expect(
+      await readFindingRepliesWithin(10, access, 12, isGitdog, paths),
+    ).toBeUndefined();
+    get.mockRejectedValueOnce(new Error("HTTP 502"));
+    expect(
+      await readFindingRepliesWithin(10_000, access, 12, isGitdog, paths),
+    ).toBeUndefined();
+  });
+  it("keeps replies within their own character budget", async () => {
+    const paths = Array.from({ length: 20 }, (_, i) => `src/f${i}.ts`);
+    const long = (i: number, n: number) =>
+      comment(
+        `r${i}-${n}`,
+        `2026-11-02T00:${String(n).padStart(2, "0")}:${String(i).padStart(2, "0")}Z`,
+        "owner",
+        `Reply ${n}. ${"Declined. ".repeat(60)}`,
+        { authorAssociation: "OWNER" },
+      );
+    github(
+      paths.map((path, i) =>
+        thread(
+          path,
+          finding(`h${i}`, `Finding ${i}`),
+          // The newest thread has five long replies.
+          i === 19 ? [1, 2, 3, 4, 5].map((n) => long(i, n)) : [long(i, 0)],
+        ),
+      ),
+      {},
+    );
+    const result = await readFindingReplies(
+      access,
+      12,
+      isGitdog,
+      new Set(paths),
+    );
+    expect(result.length).toBeGreaterThan(1);
+    expect(result.length).toBeLessThan(paths.length);
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(3_000);
+    // A long thread keeps its newest replies, each trimmed.
+    expect(result[0].path).toBe("src/f19.ts");
+    expect(result[0].replies.map((r) => r.text.slice(0, 8))).toEqual([
+      "Reply 4.",
+      "Reply 5.",
+    ]);
+    for (const r of result.flatMap((t) => t.replies))
+      expect(r.text.length).toBeLessThanOrEqual(400);
   });
 });
 

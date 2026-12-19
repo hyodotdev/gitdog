@@ -12,6 +12,7 @@ import {
   safePath,
   windowChangedSource,
 } from "./review";
+import { REVIEW_BOTS } from "./commands";
 import { ReviewContextLimitError, runReviewRequest } from "./errors";
 
 export type PullRequest = {
@@ -807,6 +808,254 @@ export async function readDiscussion(
     result.push(entry);
   }
   return result;
+}
+
+/**
+ * Whether someone may push to the repository: an organization member or
+ * collaborator association alone does not say so, and a failed check means
+ * no.
+ */
+export async function canPush(
+  access: VerifiedRepositoryAccess,
+  login: string,
+  association: string | undefined,
+): Promise<boolean> {
+  if (association === "OWNER") return true;
+  const { permission } = await readReviewJson<{ permission?: string }>(
+    access,
+    `/collaborators/${encodeURIComponent(login)}/permission`,
+    "Read collaborator permission",
+  ).catch(() => ({ permission: undefined }));
+  return permission === "admin" || permission === "write";
+}
+
+/** A maintainer's replies to one of Gitdog's earlier review findings. */
+export type FindingReplies = {
+  path: string;
+  finding: string;
+  replies: Array<{ author: string; text: string }>;
+};
+
+// Replies are bounded apart from the discussion, so they never crowd out
+// what people asked for: of each thread's newest comments, the answers that
+// fit a share, each trimmed, and all threads within this many characters.
+const THREAD_COMMENTS = 20;
+const REPLY_CHARS = 400;
+const THREAD_REPLY_CHARS = 1_000;
+const FINDING_REPLIES_CHARS = 3_000;
+const FINDING_TITLE_CHARS = 160;
+const ASKED_REPLIERS = 10;
+
+// What a reply says, line by line. Quoted lines repeat the finding and would
+// crowd out the verdict. A line to a review bot or a slash command, such as
+// "@coderabbitai, review" or "/gemini review", answers nothing, nor does a
+// command to Gitdog; a line that only starts by addressing Gitdog keeps the
+// rest.
+const COMMAND_WORDS = new Set(["review", "full", "resolve", "help"]);
+const BOT_COMMAND = new RegExp(
+  `^[ \\t]*(?:@(?:${REVIEW_BOTS})(?=[\\s:,]|$)|/[\\w-]+(?:[ \\t]+[\\w-]+){0,2}[ \\t]*$)`,
+  "i",
+);
+const onlyCommandWords = (text: string) =>
+  (
+    text
+      .replace(/@\S+/g, " ")
+      .toLowerCase()
+      .match(/[\p{L}\p{N}']+/gu) ?? []
+  ).every((w) => COMMAND_WORDS.has(w));
+const replyText = (body: unknown) => {
+  if (typeof body !== "string") return "";
+  const lines = body.split(/\r?\n/).map((line) => {
+    if (/^[ \t]*>/.test(line) || BOT_COMMAND.test(line)) return "";
+    const toGitdog = /^[ \t]*@gitdog\S*[:,]?[ \t]*(.*)$/i.exec(line);
+    if (!toGitdog) return line;
+    return onlyCommandWords(toGitdog[1]) ? "" : toGitdog[1];
+  });
+  const text = discussionText(lines.join("\n"));
+  return onlyCommandWords(text) ? "" : text.slice(0, REPLY_CHARS);
+};
+
+/**
+ * What maintainers replied to Gitdog's findings on the given paths, resolved
+ * or not, newest first, so a later review does not raise an answered finding
+ * again. Only people who can push settle a finding.
+ */
+export async function readFindingReplies(
+  access: VerifiedRepositoryAccess,
+  number: number,
+  isGitdog: (login: string) => boolean,
+  paths: ReadonlySet<string>,
+): Promise<FindingReplies[]> {
+  type Comment = {
+    id?: string;
+    createdAt?: string;
+    body?: string;
+    authorAssociation?: string;
+    author?: { login?: string; __typename?: string } | null;
+  };
+  const page = await runReviewRequest(
+    { operation: "Read review threads" },
+    () =>
+      fetchGitHubAppJsonWithRetry<{
+        data?: {
+          repository?: {
+            pullRequest?: {
+              reviewThreads?: {
+                nodes?: Array<{
+                  path?: string;
+                  head?: { nodes?: Comment[] };
+                  tail?: { nodes?: Comment[] };
+                }>;
+              };
+            };
+          };
+        };
+      }>(
+        "https://api.github.com/graphql",
+        access.token,
+        "Read review threads",
+        {
+          method: "POST",
+          maxAttempts: REVIEW_READ_ATTEMPTS,
+          jsonBody: {
+            query:
+              "query($owner:String!,$repo:String!,$number:Int!,$replies:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(last:100){nodes{path head:comments(first:1){nodes{id body author{__typename login}}} tail:comments(last:$replies){nodes{id createdAt body authorAssociation author{__typename login}}}}}}}}",
+            variables: {
+              owner: access.owner,
+              repo: access.repo,
+              number,
+              replies: THREAD_COMMENTS,
+            },
+          },
+        },
+      ),
+  );
+  // Every reply a person wrote on one of Gitdog's threads, before anyone is
+  // asked whether they can push. GitHub reports a member whose membership is
+  // private as a contributor, so the association alone settles only owners.
+  const candidates: Array<{
+    path: string;
+    finding: string;
+    answers: Array<{
+      at: string;
+      author: string;
+      text: string;
+      owner: boolean;
+    }>;
+  }> = [];
+  for (const t of page.data?.repository?.pullRequest?.reviewThreads?.nodes ??
+    []) {
+    const first = t?.head?.nodes?.[0];
+    const login = first?.author?.login;
+    if (
+      typeof t?.path !== "string" ||
+      !paths.has(t.path) ||
+      first?.author?.__typename !== "Bot" ||
+      typeof login !== "string" ||
+      !isGitdog(login)
+    )
+      continue;
+    const answers = [];
+    for (const c of t.tail?.nodes ?? []) {
+      const author = c?.author?.login;
+      const text = replyText(c?.body);
+      if (
+        c?.id !== first.id &&
+        typeof author === "string" &&
+        c.author?.__typename !== "Bot" &&
+        !isGitdog(author) &&
+        text
+      ) {
+        answers.push({
+          at: c.createdAt ?? "",
+          author,
+          text,
+          owner: c.authorAssociation === "OWNER",
+        });
+      }
+    }
+    if (answers.length)
+      candidates.push({
+        path: t.path,
+        // The title line, without its markup and priority.
+        finding: discussionText(first.body?.split("\n")[0])
+          .replace(/\*\*/g, "")
+          .replace(/^\[P\d\]\s*/, "")
+          .slice(0, FINDING_TITLE_CHARS),
+        answers,
+      });
+  }
+  // Each person is asked once, all at the same time, the newest repliers
+  // first and only so many; anyone left over does not settle a finding.
+  const askable = [
+    ...new Set(
+      candidates
+        .flatMap((c) => c.answers)
+        .filter((a) => !a.owner)
+        .sort((a, b) => b.at.localeCompare(a.at))
+        .map((a) => a.author),
+    ),
+  ].slice(0, ASKED_REPLIERS);
+  const pushers = new Set(
+    (
+      await Promise.all(
+        askable.map(async (login) =>
+          (await canPush(access, login, undefined)) ? login : undefined,
+        ),
+      )
+    ).filter((login) => login !== undefined),
+  );
+  const threads: Array<{ at: string; thread: FindingReplies }> = [];
+  for (const { path, finding, answers } of candidates) {
+    const settled = answers.filter((a) => a.owner || pushers.has(a.author));
+    // The newest replies decide, so they are the ones kept.
+    const replies: FindingReplies["replies"] = [];
+    let size = 0;
+    for (const { author, text } of [...settled].reverse()) {
+      size += text.length;
+      if (size > THREAD_REPLY_CHARS) break;
+      replies.unshift({ author, text });
+    }
+    if (replies.length)
+      threads.push({
+        at: settled[settled.length - 1].at,
+        thread: { path, finding, replies },
+      });
+  }
+  const result: FindingReplies[] = [];
+  // As the list is sent: brackets, and a comma between threads.
+  let size = 2;
+  for (const { thread } of threads.sort((a, b) => b.at.localeCompare(a.at))) {
+    const length = JSON.stringify(thread).length + (result.length ? 1 : 0);
+    if (size + length > FINDING_REPLIES_CHARS) continue;
+    size += length;
+    result.push(thread);
+  }
+  return result;
+}
+
+/**
+ * The replies `readFindingReplies` reads, or nothing when they cannot be read
+ * within `waitMs`: they are optional context, and a slow GitHub must not spend
+ * the review's own time.
+ */
+export async function readFindingRepliesWithin(
+  waitMs: number,
+  ...args: Parameters<typeof readFindingReplies>
+): Promise<FindingReplies[] | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      readFindingReplies(...args),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), waitMs);
+      }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
