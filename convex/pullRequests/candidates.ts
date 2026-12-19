@@ -15,7 +15,7 @@ import {
   type Finding,
   type ReadEvidence,
 } from "./review";
-import { chat, proposed, type ReviewSession } from "./session";
+import { chat, promptFor, proposed, type ReviewSession } from "./session";
 
 export function confidentCandidates(
   value: unknown,
@@ -122,7 +122,7 @@ export async function parse(
   session: ReviewSession,
   content: string,
 ): Promise<unknown> {
-  const { args, reads, findingsPrompt } = session;
+  const { args, reads } = session;
   try {
     return decode(content);
   } catch (error) {
@@ -140,13 +140,16 @@ export async function parse(
     const correctionContext = {
       previousResponse: content,
       changedFiles: reviewFiles(session, reads),
+      ...(args.findingReplies?.length
+        ? { findingReplies: args.findingReplies }
+        : {}),
     };
     const corrected = await chat(
       session,
       [
         {
           role: "system",
-          content: `${findingsPrompt}\nCorrect only the response format. Return a JSON object with a findings array using the recorded source evidence. Do not treat prose as proof of an empty findings array. Tools are unavailable.`,
+          content: `${promptFor(session, args.findingReplies)}\nCorrect only the response format. Return a JSON object with a findings array using the recorded source evidence. Do not treat prose as proof of an empty findings array. Tools are unavailable.`,
         },
         reviewContextMessage(correctionContext, withTruncation(session, reads)),
       ],

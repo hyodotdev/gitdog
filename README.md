@@ -98,7 +98,11 @@ summaries and open review threads. A change a reviewer asked for that the code
 does not make yet is listed in the review as not yet addressed, and with
 approval on such a review waits for approval like one with findings. A large pull request reviewed
 in batches does not read the conversation; open threads and requested changes
-still keep it from approving.
+still keep it from approving. Every review, batched or not, reads what people
+who can push replied to Gitdog's findings on the files it reviews, in the
+newest 100 review threads: a finding
+they declined is not raised again, and one they call fixed only if the code
+still shows it.
 
 A pull request review with no findings and nothing left open needs no approval.
 It posts at once and
@@ -127,7 +131,7 @@ After that, ask for more in a pull request comment or from the CLI:
 - **Where**: a comment line in the pull request conversation that starts with
   the mention, or follows another review bot's command on the same line
   (`@coderabbitai review @gitdogai review`). Replies inside a review thread
-  are not read.
+  are not read as commands.
 - **Who**: collaborators can run every command. The pull request author, who
   may work from a fork, can run `review` and `help`, but not `full review` or
   `resolve`.

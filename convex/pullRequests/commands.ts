@@ -10,7 +10,7 @@ export type ReviewCommand = "review" | "full_review" | "resolve" | "help";
 
 // Review bots whose commands another may follow on the same line. Any
 // GitHub App account, named "...[bot]", counts too.
-const REVIEW_BOTS = [
+export const REVIEW_BOTS = [
   "coderabbitai",
   "copilot",
   "gemini-code-assist",

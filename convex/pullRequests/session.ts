@@ -11,7 +11,7 @@ import {
   runReviewRequest,
   type ModelFailure,
 } from "./errors";
-import type { DiscussionEntry } from "./github";
+import type { DiscussionEntry, FindingReplies } from "./github";
 import {
   COMPACT_CHANGE_DIFF_CHARS,
   COMPACT_CHANGE_FILES,
@@ -30,6 +30,7 @@ import {
   SMALL_CHANGE_LINES,
 } from "./limits";
 import {
+  FINDING_REPLIES_RULE,
   REVIEW_PROMPT,
   hasReviewablePatch,
   validOpenRequests,
@@ -74,6 +75,8 @@ export type ReviewArgs = {
   startedAt?: number;
   // What people and other reviewers said on the pull request.
   discussion?: DiscussionEntry[];
+  // Maintainers' replies to Gitdog's earlier findings on the changed files.
+  findingReplies?: FindingReplies[];
   // Run SECOND_LOOKS after the main review of a single review.
   secondLooks?: boolean;
   // Sources already read for this review, shared by a retry so it reads
@@ -278,6 +281,17 @@ export function lateRequest(session: ReviewSession) {
 export function accountLimitReached(error: unknown): boolean {
   const cause = reviewFailureCause(error);
   return cause instanceof ChatBillingError && cause.reason === "limit_reached";
+}
+
+// The findings prompt of a request, with the rule on replies to earlier
+// findings only when the request shows such replies.
+export function promptFor(
+  session: ReviewSession,
+  findingReplies: readonly FindingReplies[] | undefined,
+): string {
+  return findingReplies?.length
+    ? `${session.findingsPrompt}\n${FINDING_REPLIES_RULE}`
+    : session.findingsPrompt;
 }
 
 // Keeps the open requests an answer reports, and passes the answer on.

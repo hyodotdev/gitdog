@@ -8,6 +8,7 @@ import { internal, api } from "../../../convex/_generated/api";
 import * as helpers from "../../../convex/github/helpers";
 import * as repositoryIdentity from "../../../convex/github/repositoryIdentity";
 import * as pullRequestGitHub from "../../../convex/pullRequests/github";
+import * as reviewWorkflow from "../../../convex/pullRequests/workflow";
 import * as subscriptionQueries from "../../../convex/subscriptions/internalQuery";
 import {
   CURRENT_TERMS_VERSION,
@@ -61,6 +62,10 @@ async function fixture() {
     // The pull request conversation, read before a single review.
     discussion: vi
       .spyOn(pullRequestGitHub, "readDiscussion")
+      .mockResolvedValue([]),
+    // Maintainers' replies to earlier findings, read before every review.
+    findingReplies: vi
+      .spyOn(pullRequestGitHub, "readFindingRepliesWithin")
       .mockResolvedValue([]),
   };
   const ids = await t.run(async (ctx) => {
@@ -3648,6 +3653,38 @@ describe("batched PR reviews", () => {
       expect(f.statusComments.add).toHaveBeenCalledTimes(posts);
     },
   );
+  it("reads replies to Gitdog's findings for a batch group's files only", async () => {
+    const f = await batchFixture(undefined, 0, 10_000_000, [], 61);
+    await f.generate();
+    const calls = f.statusComments.findingReplies.mock.calls;
+    expect(calls).toHaveLength(1);
+    const paths = calls[0][4];
+    expect(paths.size).toBeGreaterThan(0);
+    expect(paths.size).toBeLessThan(61);
+    // A batch group reads no discussion.
+    expect(f.statusComments.discussion).not.toHaveBeenCalled();
+  });
+  it("hands the replies it read to the review", async () => {
+    const f = await batchFixture(undefined, 0, 10_000_000, [], 61);
+    const review = vi.spyOn(reviewWorkflow, "reviewWithContext");
+    const replies = [
+      {
+        path: "src/file-1.ts",
+        finding: "Adding this method breaks existing resolvers",
+        replies: [{ author: "owner", text: "Won't fix" }],
+      },
+    ];
+    f.statusComments.findingReplies.mockResolvedValueOnce(replies);
+    await f.generate();
+    expect(review.mock.calls[0][0].findingReplies).toEqual(replies);
+  });
+  it("reviews without replies when none could be read", async () => {
+    const f = await batchFixture(undefined, 0, 10_000_000, [], 61);
+    f.statusComments.findingReplies.mockResolvedValueOnce(undefined);
+    await f.generate();
+    expect(f.batches).toHaveLength(1);
+    expect((await f.getAction())?.status).not.toBe("failed");
+  });
   it("shows a reviewing comment once, when the review starts", async () => {
     const f = await batchFixture();
     await f.generate();
