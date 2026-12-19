@@ -34,6 +34,14 @@ describe("lessons from answered findings", () => {
     expect(content.length).toBeLessThanOrEqual(900);
     expect(content.endsWith("so this is intended.")).toBe(true);
   });
+  it("never stores half of an emoji", () => {
+    const content = lessonContent({
+      ...thread(`${"a".repeat(700)}👍 by design`),
+      path: `src/${"👍".repeat(300)}.ts`,
+    });
+    expect(content.isWellFormed()).toBe(true);
+    expect(content.endsWith("by design")).toBe(true);
+  });
   it("stores the file on its own line within the lesson's size", () => {
     const content = lessonContent(thread("Won't fix", "x".repeat(2_000)));
     expect(

@@ -232,10 +232,14 @@ export const recordLessons = internalAction({
       ctx,
       args.repositoryId,
     );
+    // Every file's threads, failing rather than leaving out an answer whose
+    // author's push access could not be checked.
     const answered = await readAnsweredFindings(
       access,
       args.number,
       isGitdogLogin,
+      undefined,
+      true,
     );
     // Threads come newest first, so the newest decision on a file and
     // finding is the one kept.

@@ -10,6 +10,7 @@ import {
   readFile,
   readReviewFile,
   readDiscussion,
+  readAnsweredFindings,
   readFindingReplies,
   readFindingRepliesWithin,
   resolveOwnThreads,
@@ -1486,6 +1487,48 @@ describe("replies to Gitdog's findings", () => {
     expect(asked).toContain("person0");
     expect(asked).not.toContain("person1");
     expect(result.map((t) => t.path)).not.toContain("src/f1.ts");
+  });
+  it("fails a strict read when a push check cannot be made", async () => {
+    github(
+      [
+        thread("src/a.ts", finding("h1", "First"), [
+          comment("a1", "2026-11-02T00:00:00Z", "unreachable", "By design.", {
+            authorAssociation: "MEMBER",
+          }),
+        ]),
+      ],
+      {},
+    );
+    await expect(
+      readAnsweredFindings(access, 12, isGitdog, undefined, true),
+    ).rejects.toThrow();
+    // A review's own read leaves the answer out instead.
+    expect(await readAnsweredFindings(access, 12, isGitdog)).toEqual([]);
+  });
+  it("cuts a reply and a finding title by code point", async () => {
+    github(
+      [
+        thread("src/a.ts", finding("h1", `${"x".repeat(159)}👍 title`), [
+          comment(
+            "a1",
+            "2026-11-02T00:00:00Z",
+            "owner",
+            `${"a".repeat(399)}👍 by design`,
+            {
+              authorAssociation: "OWNER",
+            },
+          ),
+        ]),
+      ],
+      {},
+    );
+    const [{ thread: answered }] = await readAnsweredFindings(
+      access,
+      12,
+      isGitdog,
+    );
+    expect(answered.finding.isWellFormed()).toBe(true);
+    expect(answered.replies[0].text.isWellFormed()).toBe(true);
   });
   it("gives up on replies GitHub cannot return in time", async () => {
     const paths = new Set(["src/a.ts"]);

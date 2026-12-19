@@ -819,15 +819,24 @@ export async function canPush(
   access: VerifiedRepositoryAccess,
   login: string,
   association: string | undefined,
+  // Fail instead of answering no when GitHub cannot be asked.
+  strict = false,
 ): Promise<boolean> {
   if (association === "OWNER") return true;
   const { permission } = await readReviewJson<{ permission?: string }>(
     access,
     `/collaborators/${encodeURIComponent(login)}/permission`,
     "Read collaborator permission",
-  ).catch(() => ({ permission: undefined }));
+  ).catch((error) => {
+    if (strict) throw error;
+    return { permission: undefined };
+  });
   return permission === "admin" || permission === "write";
 }
+
+// Cut by code point, so a stored string never ends in half a surrogate pair.
+export const codePoints = (text: string, limit: number) =>
+  Array.from(text).slice(0, limit).join("");
 
 /** A maintainer's replies to one of Gitdog's earlier review findings. */
 export type FindingReplies = {
@@ -875,7 +884,7 @@ const replyText = (body: unknown) => {
     return BOT_COMMAND.test(line) ? "" : line;
   });
   const text = discussionText(lines.join("\n"));
-  return onlyCommandWords(text) ? "" : text.slice(0, REPLY_CHARS);
+  return onlyCommandWords(text) ? "" : codePoints(text, REPLY_CHARS);
 };
 
 /** An answered finding, and when its newest counted answer was written. */
@@ -918,6 +927,9 @@ export async function readAnsweredFindings(
   number: number,
   isGitdog: (login: string) => boolean,
   paths?: ReadonlySet<string>,
+  // Fail when a person's push access cannot be checked, rather than leave
+  // their answer out, as stored lessons need.
+  strict = false,
 ): Promise<AnsweredFinding[]> {
   type Comment = {
     id?: string;
@@ -1013,10 +1025,12 @@ export async function readAnsweredFindings(
       candidates.push({
         path: t.path,
         // The title line, without its markup and priority.
-        finding: discussionText(first.body?.split("\n")[0])
-          .replace(/\*\*/g, "")
-          .replace(/^\[P\d\]\s*/, "")
-          .slice(0, FINDING_TITLE_CHARS),
+        finding: codePoints(
+          discussionText(first.body?.split("\n")[0])
+            .replace(/\*\*/g, "")
+            .replace(/^\[P\d\]\s*/, ""),
+          FINDING_TITLE_CHARS,
+        ),
         answers,
       });
   }
@@ -1040,7 +1054,7 @@ export async function readAnsweredFindings(
     (
       await Promise.all(
         askable.map(async (login) =>
-          (await canPush(access, login, undefined)) ? login : undefined,
+          (await canPush(access, login, undefined, strict)) ? login : undefined,
         ),
       )
     ).filter((login) => login !== undefined),

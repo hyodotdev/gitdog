@@ -1,4 +1,4 @@
-import type { FindingReplies } from "./github";
+import { codePoints, type FindingReplies } from "./github";
 
 // Lessons are what maintainers answered to Gitdog's findings on earlier pull
 // requests of a repository. One is kept per file and finding, found by its
@@ -26,12 +26,10 @@ const LESSON_HEADER_CHARS = 400;
  * long to fit keeps its end, where the verdict usually is.
  */
 export function lessonContent(thread: FindingReplies): string {
-  const header = [
-    `File: ${thread.path}`,
-    `Gitdog reported: "${thread.finding}"`,
-  ]
-    .join("\n")
-    .slice(0, LESSON_HEADER_CHARS);
+  const header = codePoints(
+    [`File: ${thread.path}`, `Gitdog reported: "${thread.finding}"`].join("\n"),
+    LESSON_HEADER_CHARS,
+  );
   const label = "\nMaintainers answered: ";
   const room = LESSON_CHARS - header.length - label.length;
   const answers: string[] = [];
@@ -43,7 +41,13 @@ export function lessonContent(thread: FindingReplies): string {
     answers.unshift(answer);
   }
   const text = answers.join(" / ");
-  return `${header}${label}${text.length > room ? `…${text.slice(1 - room)}` : text}`;
+  return `${header}${label}${
+    text.length > room
+      ? `…${Array.from(text)
+          .slice(1 - room)
+          .join("")}`
+      : text
+  }`;
 }
 
 export function lessonSource(repository: string, number: number): string {

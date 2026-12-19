@@ -1921,6 +1921,8 @@ describe("bot review quota protection at the live GitHub boundary", () => {
     await record();
     // Every file's threads are read, and a fixed answer is kept too.
     expect(read.mock.calls[0][3]).toBeUndefined();
+    // Strictly: an unanswerable push check fails the recording.
+    expect(read.mock.calls[0][4]).toBe(true);
     const resolver = async () =>
       (await lessons()).find((l) =>
         l.idempotencyKey?.startsWith("review-lesson:src/resolver.ts\n"),
