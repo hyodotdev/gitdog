@@ -1407,6 +1407,11 @@ describe("replies to Gitdog's findings", () => {
           // A mention with no space keeps every word after it.
           reply("c3", 14, "@gitdogai,not intended - please fix"),
         ]),
+        thread("src/e.ts", finding("h5", "Fifth"), [
+          // Gitdog's full name is Gitdog's, not another bot's.
+          reply("e1", 8, "@gitdogai[bot] Won't fix, this is by design"),
+          reply("e2", 8, "@gitdogai[bot] review"),
+        ]),
       ],
       {},
     );
@@ -1415,7 +1420,7 @@ describe("replies to Gitdog's findings", () => {
         access,
         12,
         isGitdog,
-        new Set(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]),
+        new Set(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts"]),
       ),
     ).toEqual([
       {
@@ -1442,6 +1447,11 @@ describe("replies to Gitdog's findings", () => {
             text: "/healthz must stay unauthenticated by design",
           },
         ],
+      },
+      {
+        path: "src/e.ts",
+        finding: "Fifth",
+        replies: [{ author: "owner", text: "Won't fix, this is by design" }],
       },
     ]);
   });

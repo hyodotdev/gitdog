@@ -866,12 +866,13 @@ const onlyCommandWords = (text: string) =>
 const replyText = (body: unknown) => {
   if (typeof body !== "string") return "";
   const lines = body.split(/\r?\n/).map((line) => {
-    if (/^[ \t]*>/.test(line) || BOT_COMMAND.test(line)) return "";
+    if (/^[ \t]*>/.test(line)) return "";
+    // Gitdog's own name, "[bot]" included, before other bots' commands.
     const toGitdog = /^[ \t]*@gitdog[\w-]*(?:\[bot\])?[:,]?[ \t]*(.*)$/i.exec(
       line,
     );
-    if (!toGitdog) return line;
-    return onlyCommandWords(toGitdog[1]) ? "" : toGitdog[1];
+    if (toGitdog) return onlyCommandWords(toGitdog[1]) ? "" : toGitdog[1];
+    return BOT_COMMAND.test(line) ? "" : line;
   });
   const text = discussionText(lines.join("\n"));
   return onlyCommandWords(text) ? "" : text.slice(0, REPLY_CHARS);
