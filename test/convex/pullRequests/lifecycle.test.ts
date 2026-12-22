@@ -379,6 +379,38 @@ describe("review commands", () => {
     );
     expect(await f.observe(next)).toBeTruthy();
   });
+  it("does not retry an oversized PR on every push until it shrinks", async () => {
+    const f = await fixture();
+    const push = (digit: string, oversized: boolean) =>
+      f.t.mutation(internal.pullRequests.internalMutation.observe, {
+        repositoryId: f.repositoryId,
+        number: 12,
+        author: "author",
+        open: true,
+        oversized,
+        snapshot: { ...source, headSha: digit.repeat(40) },
+      });
+    // The first attempt runs, so the author learns why nothing is reviewed.
+    const first = (await push("1", true))!;
+    await claim(f, first);
+    await f.t.run((ctx) =>
+      ctx.db.patch(first, { status: "failed", reviewFailureKind: "too_large" }),
+    );
+    expect(await push("2", true)).toBeNull();
+    const requested = await requestStatus(f, {
+      ...source,
+      headSha: "2".repeat(40),
+    });
+    expect(requested.status).toBe("started");
+    await claim(f, requested.actionId!);
+    await f.t.run((ctx) =>
+      ctx.db.patch(requested.actionId!, {
+        status: "failed",
+        reviewFailureKind: "too_large",
+      }),
+    );
+    expect(await push("3", false)).toBeTruthy();
+  });
   it("counts the post window from when publication was scheduled", async () => {
     const f = await fixture();
     const first = (await f.observe())!;
@@ -589,6 +621,27 @@ describe("review commands", () => {
       expect(f.statusComments.add).toHaveBeenCalledTimes(1);
       vi.advanceTimersByTime(24 * 60 * 60_000 + 1);
       await fail("e".repeat(40));
+      expect(f.statusComments.add).toHaveBeenCalledTimes(2);
+    });
+    it("tells once that a PR is too large, even on a day with a notice", async () => {
+      const f = await fixture();
+      await withAccess(f);
+      const fail = async (
+        headSha: string,
+        reviewFailureKind: "github_rate_limit" | "too_large",
+      ) => {
+        const id = (await f.observe({ ...source, headSha }))!;
+        await f.t.run((ctx) =>
+          ctx.db.patch(id, { status: "failed", reviewFailureKind }),
+        );
+        await settle(f, id);
+      };
+      await fail("c".repeat(40), "github_rate_limit");
+      await fail("d".repeat(40), "too_large");
+      expect(f.statusComments.add).toHaveBeenCalledTimes(2);
+      expect(f.statusComments.add.mock.calls[1][3]).toContain("too large");
+      // A diff too large for its content still retries, without a comment.
+      await fail("e".repeat(40), "too_large");
       expect(f.statusComments.add).toHaveBeenCalledTimes(2);
     });
     it.each([
@@ -2007,6 +2060,40 @@ describe("bot review quota protection at the live GitHub boundary", () => {
       await f.t.run((ctx) => ctx.db.query("ticketActions").take(1)),
     ).toHaveLength(1);
   });
+  it.each([
+    { changedFiles: 300, reviews: 1 },
+    { changedFiles: 299, reviews: 2 },
+  ])(
+    "asks GitHub whether a PR that was too large still is: $changedFiles files",
+    async ({ changedFiles, reviews }) => {
+      const f = await liveFixture({ login: "author", type: "User" });
+      const first = (await f.observe())!;
+      await f.t.run((ctx) =>
+        ctx.db.patch(first, {
+          status: "failed",
+          reviewFailureKind: "too_large",
+        }),
+      );
+      const github = await import("../../../convex/pullRequests/github");
+      const live = await github.getPullRequest({} as never, 12);
+      vi.mocked(github.getPullRequest).mockResolvedValue({
+        ...live,
+        head: { sha: "e".repeat(40) },
+        changed_files: changedFiles,
+      });
+      // The clock stands still, and an older observation is ignored.
+      vi.setSystemTime(Date.now() + 1_000);
+      await f.t.action(internal.pullRequests.internalAction.observe, {
+        repositoryId: f.repositoryId,
+        number: 12,
+      });
+      const ticket = await f.t.run((ctx) => ctx.db.query("tickets").first());
+      expect(ticket?.pullRequestHeadSha).toBe("e".repeat(40));
+      expect(
+        await f.t.run((ctx) => ctx.db.query("ticketActions").take(5)),
+      ).toHaveLength(reviews);
+    },
+  );
 });
 
 it("does not allow a late older observation to supersede the new head", async () => {

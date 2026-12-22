@@ -115,6 +115,12 @@ export async function listOpenPullRequests(
 }
 // Every group is a full model review, so bound the total before any spend.
 const MAX_REVIEW_FILES = 300;
+/** Whether the pull request changes more files than any review covers. */
+export function exceedsReviewFiles(
+  pr: Pick<PullRequest, "changed_files">,
+): boolean {
+  return pr.changed_files >= MAX_REVIEW_FILES;
+}
 export const BATCH_REVIEW_THRESHOLD = 60;
 const REVIEW_BATCH_FILES = 16;
 export const REVIEW_DIFF_BUDGET = 100_000;
