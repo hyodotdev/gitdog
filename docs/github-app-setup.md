@@ -127,7 +127,9 @@ repository with them on is reactivated, reconnected or regains GitHub access,
 up to five open pull requests updated in the last 30 days that were never
 reviewed get their first review, 12 minutes apart. Drafts and bot pull requests
 are skipped, it runs at most once an hour per repository, and nothing is
-scheduled when the account has no tokens and no usable key of its own. Later
+scheduled when the account has no tokens and no usable key of its own. A pull
+request with 300 or more changed files fails as too large; later pushes do not
+try again until GitHub counts fewer, though a command still does. Later
 reviews run when the author or a collaborator comments
 `@<app-slug> review` (changes since the last review) or `@<app-slug> full
 review`; `@<app-slug> resolve` resolves Gitdog's threads and `@<app-slug> help`

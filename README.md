@@ -122,6 +122,8 @@ branch, withdraws that approval until the new commits are reviewed.
 Gitdog reviews a pull request once, when it is opened or marked ready for
 review. When pull request reviews turn on, it also gives up to five open pull
 requests from the last 30 days their first review, skipping drafts and bots.
+A pull request with 300 or more changed files is too large to review: Gitdog
+says so once, and reviews it on a push that brings it below that.
 After that, ask for more in a pull request comment or from the CLI:
 
 | Pull request comment    | CLI                                         | What it does                                     |

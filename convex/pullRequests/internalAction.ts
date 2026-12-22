@@ -16,6 +16,7 @@ import {
   usesUserKey,
 } from "../_ai/providerResolution";
 import {
+  exceedsReviewFiles,
   getPullRequest,
   listOpenPullRequests,
   canPush,
@@ -192,6 +193,7 @@ export const observe = internalAction({
         author: pr.user.login,
         open: pr.state === "open" && !pr.draft,
         closed: pr.state === "closed",
+        oversized: exceedsReviewFiles(pr),
         snapshot: {
           headSha: pr.head.sha,
           baseSha: pr.base.sha,
@@ -1710,7 +1712,7 @@ export const settleStatusComment = internalAction({
         automaticFailure &&
         !(await ctx.runMutation(
           internal.pullRequests.internalMutation.claimAutomaticNotice,
-          { ticketId: state.ticket._id },
+          { ticketId: state.ticket._id, actionId: args.actionId },
         ))
       )
         return;

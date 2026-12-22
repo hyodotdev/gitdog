@@ -338,6 +338,8 @@ type ObserveArgs = {
   // GitHub closed the pull request; a draft is not open either, but is not
   // closed.
   closed?: boolean;
+  // GitHub counts more changed files than a review covers.
+  oversized?: boolean;
   snapshot: { headSha: string; baseSha: string; title: string; body: string };
 };
 const UNAVAILABLE = { status: "unavailable" as const, actionId: null };
@@ -478,7 +480,8 @@ async function observePullRequest(
       ? sameHeadReviews.find((action) => action.status === "pending")
       : undefined;
   // Without a command, only a pull request's first review runs. A first
-  // review that failed does not count, so the next push tries again.
+  // review that failed does not count, so the next push tries again, unless
+  // it failed on the pull request's size and the file count is still too high.
   const reviewedBefore = actions.some(
     (action) =>
       action.actionType === "review" &&
@@ -487,6 +490,9 @@ async function observePullRequest(
       (action.executionResult?.published === true ||
         action.executionResult?.reason === "no_new_changes"),
   );
+  const stillOversized =
+    args.oversized === true &&
+    actions.some((action) => action.reviewFailureKind === "too_large");
   for (const action of actions) {
     if (action._id === queued?._id) {
       const queuedSource = action.proposedChanges?.source;
@@ -590,7 +596,7 @@ async function observePullRequest(
       return UP_TO_DATE;
   } else {
     if (queued) return RUNNING;
-    if (attempted || reviewedBefore) return UP_TO_DATE;
+    if (attempted || reviewedBefore || stillOversized) return UP_TO_DATE;
   }
   const user = await ctx.db.get(repo.userId);
   const profiles = await ctx.db
@@ -638,6 +644,7 @@ export const observe = internalMutation({
     author: v.string(),
     open: v.boolean(),
     closed: v.optional(v.boolean()),
+    oversized: v.optional(v.boolean()),
     snapshot: snapshotValidator,
   },
   handler: async (ctx, args) => (await observePullRequest(ctx, args)).actionId,
@@ -1541,19 +1548,30 @@ export const recordCommand = internalMutation({
 
 /**
  * Allow one new status comment a day for a pull request's automatic
- * reviews, so a pull request that keeps failing is not flooded.
+ * reviews, so a pull request that keeps failing is not flooded. The first
+ * failure on its size is always told: later pushes may never try again.
  */
 export const claimAutomaticNotice = internalMutation({
-  args: { ticketId: v.id("tickets") },
+  args: { ticketId: v.id("tickets"), actionId: v.id("ticketActions") },
   handler: async (ctx, args) => {
     const ticket = await ctx.db.get(args.ticketId);
+    if (!ticket) return false;
     const now = Date.now();
-    if (
-      !ticket ||
-      (ticket.pullRequestLimitNoticeAt !== undefined &&
-        ticket.pullRequestLimitNoticeAt > now - COMMAND_PAUSE_MS)
-    )
-      return false;
+    const quiet =
+      ticket.pullRequestLimitNoticeAt !== undefined &&
+      ticket.pullRequestLimitNoticeAt > now - COMMAND_PAUSE_MS;
+    if (quiet) {
+      const action = await ctx.db.get(args.actionId);
+      if (action?.reviewFailureKind !== "too_large") return false;
+      const actions = await listTicketActions(ctx, ticket._id);
+      if (
+        actions.some(
+          (other) =>
+            other._id !== action._id && other.reviewFailureKind === "too_large",
+        )
+      )
+        return false;
+    }
     await ctx.db.patch(ticket._id, { pullRequestLimitNoticeAt: now });
     return true;
   },
