@@ -9,6 +9,21 @@ export const UNVERIFIED_INSTALLATION_RECONNECT_ERROR =
 export const INSTALLATION_RECONCILIATION_FAILED_ERROR =
   "GitHub App repository access reconciliation failed and must be retried";
 
+/**
+ * A paused repository of an organization comes back only after the owner check
+ * heard from GitHub that its owner can still write to it (see
+ * github/ownerAccess.ts). Reaching it through the installation is not enough.
+ */
+export function awaitsOwnerCheck(
+  installation: Doc<"githubInstallations">,
+  repository: Doc<"repositories">,
+): boolean {
+  return (
+    installation.targetType !== "User" &&
+    repository.githubAccessRevokedAt !== undefined
+  );
+}
+
 async function cancelIndexWatchdog(
   ctx: MutationCtx,
   repository: Doc<"repositories">,

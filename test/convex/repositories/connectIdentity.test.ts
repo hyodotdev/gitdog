@@ -397,6 +397,7 @@ describe("repository connection identity", () => {
       name: "payroll",
       html_url: "https://github.com/owner/payroll",
       stargazers_count: 0,
+      private: false,
     };
 
     it("asks GitHub about the installer's current login on the exact repository", async () => {
@@ -478,6 +479,43 @@ describe("repository connection identity", () => {
         expect(
           await t.run(async (ctx) => ctx.db.query("repositories").collect()),
         ).toMatchObject([{ _id: reconnectRepositoryId, isActive: false }]);
+      },
+    );
+
+    it.each([
+      ["denied", () => Response.json({ permission: "none" })],
+      ["readable", () => Response.json({ permission: "read" })],
+      ["unanswered", () => new Response(null, { status: 403 })],
+    ])(
+      "answers for a %s private repository as for an unknown one",
+      async (_name, permission) => {
+        const t = convexTest(schema, modules);
+        const userId = await insertVerifiedInstallation(t);
+        const identity = await asUser(t, userId);
+        const connect = async () =>
+          (await identity
+            .action(api.repositories.action.createAndIndex, {
+              installationId: 123,
+              githubRepositoryId: 457,
+            })
+            .catch((reason: unknown) => reason)) as { data: unknown };
+        mockedToken.mockRejectedValueOnce(new Error("HTTP 422"));
+        const unknown = await connect();
+
+        mockOwnerPermission(permission);
+        for (const visibility of [
+          { private: true },
+          { private: false, visibility: "internal" },
+        ]) {
+          mockedFetch.mockResolvedValue({
+            ...repositoryMetadata,
+            ...visibility,
+          });
+          expect((await connect()).data).toEqual(unknown.data);
+        }
+        expect(unknown.data).toMatchObject({
+          code: "REPOSITORY_VERIFICATION_FAILED",
+        });
       },
     );
 

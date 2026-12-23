@@ -47,8 +47,8 @@ async function insertInstallationAndRepository(
       ownerGithubAccountId: "verified-owner",
       ownershipVerifiedAt: now,
       accountLogin: "owner",
-      accountType: "Organization",
-      targetType: "Organization",
+      accountType: "User",
+      targetType: "User",
       createdAt: now,
       updatedAt: now,
     });

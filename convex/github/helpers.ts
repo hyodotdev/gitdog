@@ -552,14 +552,11 @@ export async function getGitHubInstallationAccessState(
   }
 }
 
-/** What GitHub says an account may do in one repository. */
-export type RepositoryWriteAccess =
-  | "granted"
-  | "denied"
-  // The installation token cannot see the repository.
-  | "missing"
-  // GitHub did not answer: never a reason to pause, nor to let anyone in.
-  | "unknown";
+/**
+ * What GitHub says an account may do in one repository. "unknown" is no
+ * answer: never a reason to pause a repository, nor to let anyone in.
+ */
+export type RepositoryWriteAccess = "granted" | "denied" | "unknown";
 
 const REPOSITORY_ACCESS_CONCURRENCY = 10;
 
@@ -582,10 +579,14 @@ export async function readGitHubLogin(
   return account.login;
 }
 
-async function readCollaboratorAccess(
+/**
+ * Ask GitHub whether an account can write to a repository, using the Metadata
+ * permission every installation has.
+ */
+export async function readRepositoryWriteAccess(
   token: string,
-  githubRepo: string,
   login: string,
+  githubRepo: string,
 ): Promise<RepositoryWriteAccess> {
   const [owner, repo] = githubRepo.split("/");
   try {
@@ -606,44 +607,14 @@ async function readCollaboratorAccess(
       default:
         return "unknown";
     }
-  } catch (error) {
-    return error instanceof Error && error.message.includes("HTTP 404")
-      ? "missing"
-      : "unknown";
+  } catch {
+    return "unknown";
   }
 }
 
 /**
- * Ask GitHub whether an account can write to each repository, using the
- * Metadata permission every installation has. One request per repository, a
- * few at a time; the answers keep the order of `githubRepos`.
- */
-export async function readRepositoryWriteAccess(
-  token: string,
-  login: string,
-  githubRepos: string[],
-): Promise<RepositoryWriteAccess[]> {
-  const access: RepositoryWriteAccess[] = [];
-  for (
-    let index = 0;
-    index < githubRepos.length;
-    index += REPOSITORY_ACCESS_CONCURRENCY
-  ) {
-    access.push(
-      ...(await Promise.all(
-        githubRepos
-          .slice(index, index + REPOSITORY_ACCESS_CONCURRENCY)
-          .map((githubRepo) =>
-            readCollaboratorAccess(token, githubRepo, login),
-          ),
-      )),
-    );
-  }
-  return access;
-}
-
-/**
- * Whether the account that installed the app can write to each repository. An
+ * Whether the account that installed the app can write to each repository, in
+ * the order of `githubRepos`, or null when GitHub answers nothing at all. An
  * organization installation also reaches repositories that account cannot; a
  * personal one holds only the account's own.
  */
@@ -651,37 +622,27 @@ export async function readInstallerWriteAccess(
   token: string,
   installation: { targetType: string; ownerGithubAccountId: string },
   githubRepos: string[],
-): Promise<RepositoryWriteAccess[]> {
-  if (githubRepos.length === 0 || installation.targetType === "User") {
+): Promise<RepositoryWriteAccess[] | null> {
+  if (installation.targetType === "User") {
     return githubRepos.map(() => "granted");
   }
   let login: string;
   try {
     login = await readGitHubLogin(token, installation.ownerGithubAccountId);
   } catch {
-    return githubRepos.map(() => "unknown");
+    return null;
   }
-  return await readRepositoryWriteAccess(token, login, githubRepos);
-}
-
-export async function readFirstInstallationRepository(
-  token: string,
-): Promise<string | null> {
-  const data = await fetchGitHubAppJsonWithRetry<{ repositories?: unknown }>(
-    "https://api.github.com/installation/repositories?per_page=1",
-    token,
-    "GitHub installation repository lookup",
-  );
-  const first: unknown = Array.isArray(data.repositories)
-    ? data.repositories[0]
-    : undefined;
-  const fullName =
-    typeof first === "object" && first !== null
-      ? (first as { full_name?: unknown }).full_name
-      : undefined;
-  return typeof fullName === "string" && fullName.split("/").length === 2
-    ? fullName
-    : null;
+  const access: RepositoryWriteAccess[] = [];
+  while (access.length < githubRepos.length) {
+    access.push(
+      ...(await Promise.all(
+        githubRepos
+          .slice(access.length, access.length + REPOSITORY_ACCESS_CONCURRENCY)
+          .map((repo) => readRepositoryWriteAccess(token, login, repo)),
+      )),
+    );
+  }
+  return access;
 }
 
 export type GitHubTreeItem = {

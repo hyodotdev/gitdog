@@ -218,6 +218,7 @@
       "loadingRepos": "Loading repositories...",
       "searchPlaceholder": "Search repositories...",
       "noReposFound": "No repositories found",
+      "listIncomplete": "Some private repositories may be missing because GitHub didn't confirm your access to them. Refresh the page to try again.",
       "connect": "Connect →",
       "install": {
         "title": "Install Gitdog GitHub App",
@@ -910,7 +911,7 @@
       "REPOSITORY_CLEANUP_PENDING": "This repository is still being disconnected. Try again in a minute.",
       "REPOSITORY_ACCESS_REMOVED": "The GitHub App no longer has access to this repository. Reconnect it first.",
       "REPOSITORY_UNAVAILABLE": "This repository is no longer available.",
-      "REPOSITORY_VERIFICATION_FAILED": "Gitdog couldn't verify repository access through the GitHub App installation. Check the installation and try again.",
+      "REPOSITORY_VERIFICATION_FAILED": "Gitdog couldn't verify your access to this repository. Check the GitHub App installation and your write access on GitHub, then try again.",
       "REPOSITORY_WRITE_REQUIRED": "You need write access to this repository on GitHub to connect it.",
       "REPOSITORY_ACCESS_UNCONFIRMED": "GitHub didn't confirm your repository access. Try again shortly.",
       "INSTALLATION_NOT_READY": "The GitHub App installation is not ready. Check the installation and try again.",

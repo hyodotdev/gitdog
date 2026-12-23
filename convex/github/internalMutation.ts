@@ -134,8 +134,6 @@ export async function startRepositoryAccessReconciliationTransaction(
   if (
     !installation ||
     installation.repositoryAccessRemovalDeleteInstallation === true ||
-    // Only the owner check lifts its own pause (see ownerAccess.ts).
-    installation.ownerAccessRevokedAt !== undefined ||
     (installation.accessSuspendedAt ?? null) !== expectedAccessSuspendedAt
   ) {
     return null;
@@ -154,6 +152,10 @@ export async function startRepositoryAccessReconciliationTransaction(
     // already fail closed while it is set.
     repositoryRemovalPendingAt:
       installation.repositoryRemovalPendingAt ?? epoch,
+    // A pause of the former owner check ends here; each repository now waits
+    // for its own check (see ownerAccess.ts).
+    ownerAccessDeniedAt: undefined,
+    ownerAccessRevokedAt: undefined,
     webhookAccessStateAttestationGeneration: undefined,
     webhookAccessStateAttestationFailure: undefined,
     webhookAccessStateAttestationFailedAt: undefined,
@@ -467,12 +469,7 @@ export const applyInstallationWebhookAccessStateAttestation = internalMutation({
       return "stale" as const;
     }
 
-    // GitHub calls an installation active even while the owner check has it
-    // paused; ending the attestation as a removal keeps it paused.
-    if (
-      args.accessState === "active" &&
-      installation.ownerAccessRevokedAt === undefined
-    ) {
+    if (args.accessState === "active") {
       const epoch = await startRepositoryAccessReconciliationTransaction(
         ctx,
         args.installationId,

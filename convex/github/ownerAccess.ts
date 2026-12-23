@@ -9,39 +9,31 @@ import {
 import { pauseRepositoryForAccessRemoval } from "../repositories/accessLifecycle";
 import {
   getInstallationToken,
-  readFirstInstallationRepository,
   readGitHubLogin,
   readRepositoryWriteAccess,
-  type RepositoryWriteAccess,
 } from "./helpers";
-import { getExactGitHubInstallation } from "./installationAccess";
 import {
-  beginInstallationAccessRemovalTransaction,
-  startRepositoryAccessReconciliationTransaction,
-} from "./internalMutation";
+  getExactGitHubInstallation,
+  isGitHubInstallationReady,
+} from "./installationAccess";
+import { startRepositoryAccessReconciliationTransaction } from "./internalMutation";
+import { readGitHubRepositoryFullName } from "./repositoryIdentity";
 
 // An organization installation is bound to the account that installed it, and
 // that person can later lose access to a repository, or leave the
 // organization, while the installation stays. These checks ask GitHub whether
-// the owner can still write to each connected repository. Once GitHub says no
-// twice they pause that repository, and the whole installation when the owner
-// can write to none of them.
+// the owner can still write to each connected repository. Two denials pause
+// that repository; only a grant brings a paused one back. The installation
+// itself is never paused here.
 
-// Just under the daily cron's period, so every run re-checks every
-// installation the run before it checked.
-export const OWNER_ACCESS_CHECK_INTERVAL_MS = 23 * 60 * 60 * 1_000;
+// Well under the daily cron's period, so a confirming check an hour after one
+// run does not make the next run skip the installation.
+export const OWNER_ACCESS_CHECK_INTERVAL_MS = 20 * 60 * 60 * 1_000;
 // A first "no" is confirmed by a second check this much later.
 export const OWNER_ACCESS_CONFIRMATION_DELAY_MS = 60 * 60 * 1_000;
 export const OWNER_ACCESS_CHECK_BATCH_SIZE = 20;
 // Connected repositories asked about per installation and step.
 export const OWNER_ACCESS_REPOSITORY_PAGE_SIZE = 5;
-
-const writeAccess = v.union(
-  v.literal("granted"),
-  v.literal("denied"),
-  v.literal("missing"),
-  v.literal("unknown"),
-);
 
 /** Where the check of one installation is, carried from page to page. */
 const ownerAccessCheck = v.object({
@@ -49,32 +41,53 @@ const ownerAccessCheck = v.object({
   ownerGithubAccountId: v.string(),
   // _creationTime of the last repository read; null after the last page.
   nextCursor: v.union(v.number(), v.null()),
-  // The best answer so far; "missing" until GitHub answered for a repository.
-  access: writeAccess,
   needsConfirmation: v.boolean(),
+  // GitHub gave no answer for a repository: the next run asks again.
+  hasUnanswered: v.boolean(),
+});
+const connectedRepository = v.object({
+  repositoryId: v.id("repositories"),
+  githubRepositoryId: v.number(),
+  githubRepo: v.string(),
+  isActive: v.boolean(),
 });
 const ownerAccessTarget = ownerAccessCheck.extend({
-  repositories: v.array(
-    v.object({ repositoryId: v.id("repositories"), githubRepo: v.string() }),
-  ),
+  repositories: v.array(connectedRepository),
 });
 const ownerAccessResult = ownerAccessCheck.extend({
+  // False when GitHub did not even name the owner.
+  isAnswered: v.boolean(),
   repositories: v.array(
-    v.object({
-      repositoryId: v.id("repositories"),
-      githubRepo: v.string(),
-      access: writeAccess,
+    connectedRepository.extend({
+      access: v.union(
+        v.literal("granted"),
+        v.literal("denied"),
+        v.literal("unknown"),
+      ),
     }),
   ),
 });
 
+type OwnerAccessCheck = Infer<typeof ownerAccessCheck>;
 type OwnerAccessTarget = Infer<typeof ownerAccessTarget>;
 type OwnerAccessResult = Infer<typeof ownerAccessResult>;
 
-/** One writable repository settles the question; no answer keeps it open. */
-function getBestAccess(answers: RepositoryWriteAccess[]) {
-  const order = ["granted", "unknown", "denied"] as const;
-  return order.find((access) => answers.includes(access)) ?? "missing";
+/**
+ * Whether the installation still reaches a repository. A paused one counts
+ * only when the last reconciliation saw it, or it was paused here since.
+ */
+function isReachable(
+  installation: Doc<"githubInstallations">,
+  repository: Doc<"repositories">,
+): boolean {
+  return (
+    repository.installationId === installation.installationId &&
+    repository.userId === installation.userId &&
+    repository.disconnectCleanupPending !== true &&
+    (repository.githubAccessRevokedAt === undefined ||
+      repository.githubAccessReconciliationEpoch ===
+        installation.repositoryAccessReconciliationEpoch)
+  );
 }
 
 /** Schedule the next page of repositories for each installation. */
@@ -82,41 +95,41 @@ async function scheduleOwnerAccessChecks(
   ctx: MutationCtx,
   checks: Array<{
     installation: Doc<"githubInstallations">;
-    previous?: OwnerAccessResult;
+    previous?: OwnerAccessCheck;
   }>,
 ): Promise<void> {
   const targets = await Promise.all(
-    checks.map(async ({ installation, previous }) => {
-      const page = await ctx.db
-        .query("repositories")
-        .withIndex("by_installation", (q) =>
-          q
-            .eq("installationId", installation.installationId)
-            .gt("_creationTime", previous?.nextCursor ?? 0),
-        )
-        .take(OWNER_ACCESS_REPOSITORY_PAGE_SIZE + 1);
-      const repositories = page.slice(0, OWNER_ACCESS_REPOSITORY_PAGE_SIZE);
-      return {
-        installationId: installation.installationId,
-        ownerGithubAccountId: installation.ownerGithubAccountId,
-        nextCursor:
-          page.length > repositories.length
-            ? repositories[repositories.length - 1]._creationTime
-            : null,
-        access: previous?.access ?? ("missing" as const),
-        needsConfirmation: previous?.needsConfirmation ?? false,
-        repositories: repositories
-          .filter(
-            (repository) =>
-              repository.userId === installation.userId &&
-              // One that left the installation has no answer to give.
-              (repository.githubAccessRevokedAt === undefined ||
-                repository.ownerAccessRevokedAt !== undefined ||
-                installation.ownerAccessRevokedAt !== undefined),
+    checks.map(
+      async ({ installation, previous }): Promise<OwnerAccessTarget> => {
+        const page = await ctx.db
+          .query("repositories")
+          .withIndex("by_installation", (q) =>
+            q
+              .eq("installationId", installation.installationId)
+              .gt("_creationTime", previous?.nextCursor ?? 0),
           )
-          .map(({ _id, githubRepo }) => ({ repositoryId: _id, githubRepo })),
-      };
-    }),
+          .take(OWNER_ACCESS_REPOSITORY_PAGE_SIZE + 1);
+        const repositories = page.slice(0, OWNER_ACCESS_REPOSITORY_PAGE_SIZE);
+        return {
+          installationId: installation.installationId,
+          ownerGithubAccountId: installation.ownerGithubAccountId,
+          nextCursor:
+            page.length > repositories.length
+              ? repositories[repositories.length - 1]._creationTime
+              : null,
+          needsConfirmation: previous?.needsConfirmation ?? false,
+          hasUnanswered: previous?.hasUnanswered ?? false,
+          repositories: repositories
+            .filter((repository) => isReachable(installation, repository))
+            .map((repository) => ({
+              repositoryId: repository._id,
+              githubRepositoryId: repository.githubRepositoryId,
+              githubRepo: repository.githubRepo,
+              isActive: repository.isActive === true,
+            })),
+        };
+      },
+    ),
   );
   await ctx.scheduler.runAfter(
     0,
@@ -166,8 +179,9 @@ export const checkDueInstallationOwners = internalMutation({
 });
 
 /**
- * Check one installation now: GitHub reported a change for this account, or a
- * first "no" is due for its confirmation.
+ * Check one installation now: GitHub reported a change for this account, a
+ * first "no" is due for its confirmation, or a reconciliation left paused
+ * repositories to this check.
  */
 export const checkInstallationOwner = internalMutation({
   args: {
@@ -182,7 +196,7 @@ export const checkInstallationOwner = internalMutation({
     );
     if (
       !installation ||
-      installation.targetType !== "Organization" ||
+      installation.targetType === "User" ||
       installation.ownerGithubAccountId !== args.githubAccountId
     ) {
       return false;
@@ -192,14 +206,12 @@ export const checkInstallationOwner = internalMutation({
   },
 });
 
-/** Ask GitHub about one page of repositories. Any failure is "unknown". */
+/** Ask GitHub about one page of repositories. */
 async function askOwnerAccess(
   { repositories, ...check }: OwnerAccessTarget,
   appId: string,
   privateKey: string,
 ): Promise<OwnerAccessResult> {
-  let answers: RepositoryWriteAccess[] = [];
-  let access: RepositoryWriteAccess;
   try {
     const token = await getInstallationToken(
       check.installationId,
@@ -207,31 +219,35 @@ async function askOwnerAccess(
       privateKey,
     );
     const login = await readGitHubLogin(token, check.ownerGithubAccountId);
-    answers = await readRepositoryWriteAccess(
-      token,
-      login,
-      repositories.map((repository) => repository.githubRepo),
-    );
-    access = getBestAccess([check.access, ...answers]);
-    if (access === "missing" && check.nextCursor === null) {
-      // Nothing is connected, or it all left the installation: any repository
-      // the installation still reaches answers the question.
-      const githubRepo = await readFirstInstallationRepository(token);
-      if (githubRepo !== null) {
-        [access] = await readRepositoryWriteAccess(token, login, [githubRepo]);
-      }
-    }
+    return {
+      ...check,
+      isAnswered: true,
+      repositories: await Promise.all(
+        repositories.map(async (repository) => {
+          try {
+            // Webhooks keep only the name of an active repository current.
+            // Another repository may have taken the name of a paused one.
+            const githubRepo = repository.isActive
+              ? repository.githubRepo
+              : await readGitHubRepositoryFullName(
+                  token,
+                  repository.githubRepositoryId,
+                );
+            const access = await readRepositoryWriteAccess(
+              token,
+              login,
+              githubRepo,
+            );
+            return { ...repository, githubRepo, access };
+          } catch {
+            return { ...repository, access: "unknown" as const };
+          }
+        }),
+      ),
+    };
   } catch {
-    access = getBestAccess([check.access, "unknown"]);
+    return { ...check, isAnswered: false, repositories: [] };
   }
-  return {
-    ...check,
-    access,
-    repositories: repositories.map((repository, index) => ({
-      ...repository,
-      access: answers[index] ?? "unknown",
-    })),
-  };
 }
 
 export const verifyInstallationOwners = internalAction({
@@ -253,103 +269,52 @@ export const verifyInstallationOwners = internalAction({
   },
 });
 
-/**
- * Apply GitHub's answer to one repository. "first_denial" needs a confirming
- * check; "restorable" was paused by this check and may come back.
- */
+/** Apply one answer; returns whether it is a first "no" to be confirmed. */
 async function recordRepositoryOwnerAccess(
   ctx: MutationCtx,
-  repository: Doc<"repositories">,
-  access: RepositoryWriteAccess,
-  now: number,
-): Promise<"first_denial" | "restorable" | null> {
-  const { ownerAccessDeniedAt, ownerAccessRevokedAt } = repository;
-  if (access === "granted") {
-    if (ownerAccessDeniedAt !== undefined) {
-      await ctx.db.patch(repository._id, {
-        ownerAccessDeniedAt: undefined,
-        ownerAccessRevokedAt: undefined,
-      });
-    }
-    return ownerAccessRevokedAt === undefined ? null : "restorable";
-  }
-  if (access !== "denied" || ownerAccessRevokedAt !== undefined) {
-    return null;
-  }
-
-  // One no is enough to keep a repository paused that already is.
-  const isPaused = repository.githubAccessRevokedAt !== undefined;
-  if (!isPaused && ownerAccessDeniedAt === undefined) {
-    await ctx.db.patch(repository._id, { ownerAccessDeniedAt: now });
-    return "first_denial";
-  }
-  if (
-    isPaused ||
-    now - (ownerAccessDeniedAt ?? now) >= OWNER_ACCESS_CONFIRMATION_DELAY_MS
-  ) {
-    await pauseRepositoryForAccessRemoval(ctx, repository);
-    await ctx.db.patch(repository._id, {
-      ownerAccessDeniedAt: ownerAccessDeniedAt ?? now,
-      ownerAccessRevokedAt: now,
-    });
-  }
-  return null;
-}
-
-/**
- * Apply the answer for a whole installation after its last page. Returns
- * whether a first "no" needs a confirming check.
- */
-async function settleInstallationOwnerAccess(
-  ctx: MutationCtx,
   installation: Doc<"githubInstallations">,
-  access: RepositoryWriteAccess,
-  now: number,
+  repository: Doc<"repositories">,
+  { githubRepo, access }: OwnerAccessResult["repositories"][number],
 ): Promise<boolean> {
+  if (repository.githubAccessRevokedAt !== undefined) {
+    if (access === "granted") {
+      await ctx.runMutation(
+        internal.repositories.internalMutation
+          .restoreRepositoryAfterAccessAdded,
+        {
+          installationId: installation.installationId,
+          githubRepositoryId: repository.githubRepositoryId,
+          githubRepo,
+        },
+      );
+    }
+    return false;
+  }
+
+  const { ownerAccessDeniedAt } = repository;
   switch (access) {
     case "granted":
-      await ctx.db.patch(installation._id, {
-        ownershipVerifiedAt: now,
-        ownerAccessCheckedAt: now,
-        ownerAccessDeniedAt: undefined,
-        ownerAccessRevokedAt: undefined,
-      });
-      if (installation.ownerAccessRevokedAt !== undefined) {
-        // Access returned: the reconciliation restores what was paused.
-        await startRepositoryAccessReconciliationTransaction(
-          ctx,
-          installation.installationId,
-          installation.accessSuspendedAt ?? null,
-        );
+      if (ownerAccessDeniedAt !== undefined) {
+        await ctx.db.patch(repository._id, { ownerAccessDeniedAt: undefined });
       }
       return false;
     case "denied":
-      if (installation.ownerAccessRevokedAt !== undefined) {
-        await ctx.db.patch(installation._id, { ownerAccessCheckedAt: now });
-      } else if (installation.ownerAccessDeniedAt === undefined) {
-        await ctx.db.patch(installation._id, {
-          ownerAccessCheckedAt: now,
-          ownerAccessDeniedAt: now,
-        });
+      if (ownerAccessDeniedAt === undefined) {
+        await ctx.db.patch(repository._id, { ownerAccessDeniedAt: Date.now() });
         return true;
-      } else if (
-        now - installation.ownerAccessDeniedAt >=
+      }
+      if (
+        Date.now() - ownerAccessDeniedAt >=
         OWNER_ACCESS_CONFIRMATION_DELAY_MS
       ) {
-        await ctx.db.patch(installation._id, {
-          ownerAccessCheckedAt: now,
-          ownerAccessRevokedAt: now,
+        await pauseRepositoryForAccessRemoval(ctx, repository);
+        await ctx.db.patch(repository._id, {
+          githubAccessReconciliationEpoch:
+            installation.repositoryAccessReconciliationEpoch,
         });
-        await beginInstallationAccessRemovalTransaction(
-          ctx,
-          installation.installationId,
-          false,
-        );
       }
       return false;
-    case "missing":
     case "unknown":
-      // No answer: the installation stays due for the next run.
       return false;
   }
 }
@@ -357,65 +322,58 @@ async function settleInstallationOwnerAccess(
 export const recordInstallationOwnerAccess = internalMutation({
   args: { results: v.array(ownerAccessResult) },
   handler: async (ctx, args): Promise<void> => {
-    const now = Date.now();
     const unfinished: Parameters<typeof scheduleOwnerAccessChecks>[1] = [];
-    for (const result of args.results) {
+    for (const { isAnswered, repositories, ...check } of args.results) {
       const installation = await getExactGitHubInstallation(
         ctx,
-        result.installationId,
+        check.installationId,
       );
       if (
-        !installation ||
-        installation.ownerGithubAccountId !== result.ownerGithubAccountId ||
-        installation.repositoryAccessRemovalDeleteInstallation === true
+        // Without an answer the installation stays due for the next run.
+        !isAnswered ||
+        installation?.ownerGithubAccountId !== check.ownerGithubAccountId
       ) {
         continue;
       }
-
-      let { needsConfirmation } = result;
-      let canRestore = false;
-      for (const { repositoryId, githubRepo, access } of result.repositories) {
-        const repository = await ctx.db.get(repositoryId);
-        if (
-          !repository ||
-          repository.installationId !== installation.installationId ||
-          repository.userId !== installation.userId ||
-          repository.githubRepo !== githubRepo ||
-          repository.disconnectCleanupPending === true
-        ) {
-          continue;
-        }
-        const outcome = await recordRepositoryOwnerAccess(
-          ctx,
-          repository,
-          access,
-          now,
-        );
-        needsConfirmation ||= outcome === "first_denial";
-        canRestore ||= outcome === "restorable";
-      }
-      if (canRestore && installation.ownerAccessRevokedAt === undefined) {
+      if (installation.ownerAccessRevokedAt !== undefined) {
+        // Release what the former check paused as a whole. This check runs
+        // again once the reconciliation ends, and restores what is writable.
         await startRepositoryAccessReconciliationTransaction(
           ctx,
           installation.installationId,
           installation.accessSuspendedAt ?? null,
         );
-      }
-
-      if (result.nextCursor !== null) {
-        unfinished.push({
-          installation,
-          previous: { ...result, needsConfirmation },
-        });
         continue;
       }
-      const isFirstDenial = await settleInstallationOwnerAccess(
-        ctx,
-        installation,
-        result.access,
-        now,
-      );
-      if (needsConfirmation || isFirstDenial) {
+      if (!isGitHubInstallationReady(installation)) {
+        continue;
+      }
+
+      for (const answer of repositories) {
+        const repository = await ctx.db.get(answer.repositoryId);
+        if (!repository || !isReachable(installation, repository)) {
+          continue;
+        }
+        const isFirstDenial = await recordRepositoryOwnerAccess(
+          ctx,
+          installation,
+          repository,
+          answer,
+        );
+        check.needsConfirmation ||= isFirstDenial;
+        check.hasUnanswered ||= answer.access === "unknown";
+      }
+      if (check.nextCursor !== null) {
+        unfinished.push({ installation, previous: check });
+        continue;
+      }
+
+      if (!check.hasUnanswered) {
+        await ctx.db.patch(installation._id, {
+          ownerAccessCheckedAt: Date.now(),
+        });
+      }
+      if (check.needsConfirmation) {
         await ctx.scheduler.runAfter(
           OWNER_ACCESS_CONFIRMATION_DELAY_MS,
           internal.github.ownerAccess.checkInstallationOwner,

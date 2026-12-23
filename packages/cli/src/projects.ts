@@ -230,17 +230,26 @@ export class ProjectContext {
   ): Promise<Record<string, unknown>[]> {
     const repositories: Record<string, unknown>[] = [];
     const seen = new Set<string>();
+    let incomplete = false;
     let cursor: string | undefined;
     for (let page = 0; page < 500; page++) {
       const result = await this.api.call<{
         repositories: Record<string, unknown>[];
         continueCursor: string | null;
+        incomplete?: true;
       }>("action", "github/action:listUserRepositories", {
         ...(cursor ? { cursor } : {}),
         ...(reconnectRepositoryId ? { reconnectRepositoryId } : {}),
       });
       repositories.push(...result.repositories);
-      if (result.continueCursor === null) return repositories;
+      incomplete ||= result.incomplete === true;
+      if (result.continueCursor === null) {
+        if (incomplete)
+          this.ui.warn(
+            "GitHub didn't confirm your access to some private repositories, so the list may be incomplete. Try again shortly.",
+          );
+        return repositories;
+      }
       if (seen.has(result.continueCursor))
         throw new Error(
           "GitHub returned a repeated repository page. Try again later.",

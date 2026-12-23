@@ -104,6 +104,7 @@ export function RepositoryConnect() {
     api.repositories.action.createAndIndex,
   );
   const [repos, setRepos] = useState<Repository[]>([]);
+  const [listIncomplete, setListIncomplete] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -273,6 +274,7 @@ export function RepositoryConnect() {
 
         const repositories: Repository[] = [];
         const seenRepositoryIds = new Set<number>();
+        let incomplete = false;
         let cursor: string | undefined;
         for (let page = 0; page < 10_000; page++) {
           const result = await listRepos({
@@ -282,6 +284,7 @@ export function RepositoryConnect() {
               : {}),
           });
           if (cancelled) return;
+          incomplete ||= result.incomplete === true;
           for (const repository of result.repositories) {
             if (!seenRepositoryIds.has(repository.id)) {
               seenRepositoryIds.add(repository.id);
@@ -299,6 +302,7 @@ export function RepositoryConnect() {
             new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
         );
         setRepos(sortedRepos);
+        setListIncomplete(incomplete);
       } catch (err) {
         const errorMessage = getErrorMessage(
           err,
@@ -822,6 +826,19 @@ export function RepositoryConnect() {
                 <Plus size={20} />
                 <span>{t("repositories.connect.addAccount")}</span>
               </button>
+
+              {listIncomplete && (
+                <p
+                  role="status"
+                  className={cn(
+                    "mb-6 p-4 text-sm",
+                    "bg-amber-50 text-amber-900 border border-amber-300",
+                    "dark:bg-amber-950/20 dark:text-amber-200 dark:border-amber-800",
+                  )}
+                >
+                  {t("repositories.connect.listIncomplete")}
+                </p>
+              )}
 
               {/* Grouped repositories by account */}
               <div className={cn("space-y-8")}>

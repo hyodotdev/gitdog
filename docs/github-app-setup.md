@@ -264,22 +264,28 @@ GitHub for the account's own collaborator permission, read with the Metadata
 permission:
 
 - **Connecting or reconnecting** a repository needs write or admin access to
-  that exact repository. When GitHub does not answer, Gitdog refuses and asks
-  the user to try again.
+  that exact repository. For a private repository the refusal is the same as
+  for one the installation does not reach. When GitHub does not answer, Gitdog
+  refuses and asks the user to try again.
 - **The repository list** leaves out private repositories the account cannot
-  write to. This costs one account lookup and one request per private
-  repository that is not connected yet, for each page of 100.
+  write to, and those GitHub gives no answer for; the web page and the CLI then
+  say that the list may be incomplete. This costs one account lookup and one
+  request per private repository that is not connected yet, for each page of 100.
 - **Once a day** Gitdog checks every connected repository. When two checks at
   least an hour apart say that the account cannot write to one, that repository
-  is paused. When the account can write to none of the connected repositories,
-  the whole installation is paused like a suspended one. Nothing is deleted,
-  and both resume by themselves once the account can write again. A failed or
-  rate-limited request never pauses anything.
+  is paused; nothing is deleted. The installation and its other repositories
+  are never paused, and neither is anything after a failed or rate-limited
+  request.
+- **Bringing a paused repository back** needs the same permission, asked for
+  the repository's ID rather than its former name. This also covers a
+  repository that returned to the installation, and an app that was suspended
+  or installed again: the check runs as soon as Gitdog has confirmed which
+  repositories the installation reaches. Without an answer the repository
+  stays paused until the next daily check.
 
 An app with the optional Members permission and the Organization and Member
-events also runs the daily check as soon as that account's organization
-membership changes. A personal installation belongs to its account and is not
-checked.
+events also runs the check as soon as that account's organization membership
+changes. A personal installation belongs to its account and is not checked.
 
 Do not connect the same repository to both `gitdogai` and `gitdogbot-dev`.
 The placeholder `gitdogbot` app only holds the production app's former name;

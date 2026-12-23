@@ -618,10 +618,9 @@ const applicationTables = {
     githubAccessRevokedAt: v.optional(v.number()),
     isActiveBeforeAccessRevocation: v.optional(v.boolean()),
     // When GitHub first said that the owner of an organization installation
-    // cannot write to this repository, and when a second no paused it. Only
-    // the owner check lifts that pause (see github/ownerAccess.ts).
+    // cannot write to this repository; a second no pauses it (see
+    // github/ownerAccess.ts).
     ownerAccessDeniedAt: v.optional(v.number()),
-    ownerAccessRevokedAt: v.optional(v.number()),
     // A missing installation row can only be repaired by an owner selecting
     // this exact immutable GitHub repository through a newly verified app
     // installation.
@@ -1110,11 +1109,11 @@ const applicationTables = {
     // user-installation association attestation.
     ownerGithubAccountId: v.string(),
     ownershipVerifiedAt: v.number(),
-    // Organization installations re-check daily that the owner can still write
-    // to any connected repository: when GitHub last answered, when it first
-    // said no, and when a second no paused the installation (see
-    // github/ownerAccess.ts).
+    // When GitHub last answered the daily owner check of an organization
+    // installation (see github/ownerAccess.ts).
     ownerAccessCheckedAt: v.optional(v.number()),
+    // Written only by the former check, which paused whole installations.
+    // Stored rows may hold them until a reconciliation releases them.
     ownerAccessDeniedAt: v.optional(v.number()),
     ownerAccessRevokedAt: v.optional(v.number()),
     accessSuspendedAt: v.optional(v.number()),

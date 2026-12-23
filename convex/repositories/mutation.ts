@@ -100,7 +100,6 @@ async function reactivateInstallationReconnect(
     githubAccessRevokedAt: undefined,
     isActiveBeforeAccessRevocation: undefined,
     ownerAccessDeniedAt: undefined,
-    ownerAccessRevokedAt: undefined,
     githubInstallationReconnectRequired: undefined,
     githubAccessRestoreIndexPending: undefined,
     githubAccessRestoreIndexNextAttemptAt: undefined,

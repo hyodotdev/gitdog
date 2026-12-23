@@ -212,6 +212,23 @@ test("project creation follows all available pages and uses immutable GitHub IDs
   );
 });
 
+test("an incomplete repository list warns once and keeps what was answered", async () => {
+  const ui = new CaptureUi();
+  const warnings = [];
+  ui.warn = (text) => warnings.push(text);
+  const api = {
+    async call(_kind, _path, args) {
+      return args.cursor
+        ? { repositories: [{ id: 2 }], continueCursor: null }
+        : { repositories: [{ id: 1 }], continueCursor: "2", incomplete: true };
+    },
+  };
+  const repositories = await new ProjectContext(api, ui).available();
+  assert.deepEqual(repositories, [{ id: 1 }, { id: 2 }]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /list may be incomplete/);
+});
+
 test("pagination detects repeated cursors instead of looping forever", async () => {
   const api = {
     async call() {

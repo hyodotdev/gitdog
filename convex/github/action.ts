@@ -16,6 +16,7 @@ import { normalizeGitHubRepositoryEmbeddingMetadata } from "../repositories/embe
 import type { Doc, Id } from "../_generated/dataModel";
 import {
   getCanonicalGitHubRepositoryFullNameKey,
+  isPublicGitHubRepository,
   resolveVerifiedRepositoryAccess,
 } from "./repositoryIdentity";
 import { INSTALLATION_WEBHOOK_STATE_MAX_RETRY_COUNT } from "./webhookAccessStateAttestation";
@@ -59,7 +60,8 @@ interface GitHubRepo {
 }
 
 /**
- * Leave out the private repositories the installer cannot write to. Costs one
+ * Leave out the private repositories the installer cannot write to, and those
+ * GitHub gives no answer for, which make the list incomplete. Costs one
  * account lookup and one permission request per private repository; public
  * ones have nothing to hide, and connecting checks them.
  */
@@ -68,31 +70,33 @@ async function withoutInaccessibleRepositories(
   installationId: number,
   token: string,
   repositories: GitHubRepo[],
-): Promise<GitHubRepo[]> {
+): Promise<{ repositories: GitHubRepo[]; incomplete?: true }> {
   const privateRepositories = repositories.filter(
-    (repo) => repo.private !== false || repo.visibility === "internal",
+    (repo) => !isPublicGitHubRepository(repo),
   );
-  if (privateRepositories.length === 0) return repositories;
+  if (privateRepositories.length === 0) return { repositories };
   const installation = await ctx.runQuery(
     internal.github.internalQuery.getInstallationByInstallationId,
     { installationId },
   );
-  if (!installation) return [];
+  const access =
+    installation &&
+    (await readInstallerWriteAccess(
+      token,
+      installation,
+      privateRepositories.map((repo) => repo.full_name),
+    ));
+  if (!access) repositoryAccessUnconfirmed();
 
-  const access = await readInstallerWriteAccess(
-    token,
-    installation,
-    privateRepositories.map((repo) => repo.full_name),
-  );
-  if (access.includes("unknown")) {
-    repositoryAccessUnconfirmed();
-  }
   const hidden = new Set(
     privateRepositories
       .filter((_, index) => access[index] !== "granted")
       .map((repo) => repo.id),
   );
-  return repositories.filter((repo) => !hidden.has(repo.id));
+  return {
+    repositories: repositories.filter((repo) => !hidden.has(repo.id)),
+    ...(access.includes("unknown") ? { incomplete: true } : {}),
+  };
 }
 
 async function revokeUnavailableInstallationAccess(
@@ -825,6 +829,8 @@ async function listUserRepositoriesPage(
 ): Promise<{
   repositories: UserRepositoryListItem[];
   continueCursor: string | null;
+  // GitHub gave no answer for some repositories, which are left out.
+  incomplete?: true;
 }> {
   const userId = await getAuthUserId(ctx);
   if (!userId) {
@@ -988,7 +994,7 @@ async function listUserRepositoriesPage(
         })
       : getNextInstallationCursor();
 
-  const repositories = await withoutInaccessibleRepositories(
+  const { repositories, incomplete } = await withoutInaccessibleRepositories(
     ctx,
     installation.installationId,
     accessToken,
@@ -1019,6 +1025,7 @@ async function listUserRepositoriesPage(
       reconciliationPending: false,
     })),
     continueCursor,
+    ...(incomplete ? { incomplete } : {}),
   };
 }
 

@@ -94,6 +94,7 @@ async function insertInstallation(
   t: ReturnType<typeof convexTest>,
   userId: Id<"users">,
   installationId: number,
+  targetType: "Organization" | "User" = "Organization",
 ): Promise<void> {
   await t.run(async (ctx) => {
     const now = Date.now();
@@ -103,8 +104,8 @@ async function insertInstallation(
       ownerGithubAccountId: "verified-github-account",
       ownershipVerifiedAt: now,
       accountLogin: "original-owner",
-      accountType: "Organization",
-      targetType: "Organization",
+      accountType: targetType,
+      targetType,
       permissions: { contents: "read" },
       createdAt: now,
       updatedAt: now,
@@ -2392,20 +2393,46 @@ describe("bounded authenticated repository listing", () => {
       expect(requestedPaths.join()).not.toMatch(/owner\/(public|fork)/);
     });
 
-    it("asks to try again instead of listing when GitHub does not answer", async () => {
+    it.each([403, 500])(
+      "leaves out a repository GitHub answers %s for and says so",
+      async (status) => {
+        const t = convexTest(schema, modules);
+        const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+        await insertInstallation(t, ownerId, 30);
+        mockGitHub(
+          [
+            makePrivateRepository(2, "owner/mine"),
+            makePrivateRepository(3, "owner/payroll"),
+          ],
+          (githubRepo) =>
+            githubRepo === "owner/mine"
+              ? Response.json({ permission: "write" })
+              : new Response(null, { status }),
+        );
+
+        const result = await (
+          await asUser(t, ownerId)
+        ).action(api.github.action.listUserRepositories, {});
+
+        expect(result.incomplete).toBe(true);
+        expect(result.repositories.map((repo) => repo.id)).toEqual([2]);
+        expect(JSON.stringify(result)).not.toContain("payroll");
+      },
+    );
+
+    it("asks to try again when GitHub answers nothing", async () => {
       const t = convexTest(schema, modules);
       const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
       await insertInstallation(t, ownerId, 30);
-      mockGitHub(
-        [
-          makePrivateRepository(2, "owner/mine"),
-          makePrivateRepository(3, "owner/payroll"),
-        ],
-        (githubRepo) =>
-          githubRepo === "owner/mine"
-            ? Response.json({ permission: "write" })
-            : new Response(null, { status: 500 }),
+      mockGitHub([makePrivateRepository(3, "owner/payroll")], () =>
+        Response.json({ permission: "write" }),
       );
+      const answer = globalThis.fetch;
+      globalThis.fetch = vi.fn(async (input, init) =>
+        input.toString().includes("/user/")
+          ? new Response(null, { status: 500 })
+          : await answer(input, init),
+      ) as typeof fetch;
 
       const error = await (
         await asUser(t, ownerId)
@@ -2744,7 +2771,7 @@ describe("durable installation repository reconciliation", () => {
     ).toBeUndefined();
   });
 
-  it("stops retrying a failed reconciliation while the owner check holds it", async () => {
+  it("stops retrying a failed reconciliation while the installation is being deleted", async () => {
     vi.useFakeTimers();
     const t = convexTest(schema, modules);
     const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
@@ -2760,7 +2787,7 @@ describe("durable installation repository reconciliation", () => {
     if (!installation) throw new Error("installation not found");
     await t.run((ctx) =>
       ctx.db.patch(installation._id, {
-        ownerAccessRevokedAt: Date.now(),
+        repositoryAccessRemovalDeleteInstallation: true,
         repositoryAccessReconciliationFailure: "network",
         repositoryAccessReconciliationFailedAt: Date.now(),
         repositoryAccessReconciliationNextAttemptAt: Date.now(),
@@ -3047,7 +3074,7 @@ describe("durable installation repository reconciliation", () => {
     vi.useFakeTimers();
     const t = convexTest(schema, modules);
     const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
-    await insertInstallation(t, ownerId, 600);
+    await insertInstallation(t, ownerId, 600, "User");
     const repositoryId = await insertLinkedRepository(t, ownerId, 600);
     await t.run(async (ctx) => {
       await ctx.db.patch(repositoryId, {
@@ -3706,7 +3733,7 @@ describe("signed installation webhook ownership binding", () => {
     const t = convexTest(schema, modules);
     const installationId = 329;
     const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
-    await insertInstallation(t, ownerId, installationId);
+    await insertInstallation(t, ownerId, installationId, "User");
     const repositoryId = await insertLinkedRepository(
       t,
       ownerId,
