@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { internal } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { RAG_OLD_CHUNK_CLEANUP_BATCH_SIZE } from "../../../convex/ragV2/chunkBudget";
 import schema from "../../../convex/schema";
 import { RAG_CHUNKER_VERSION } from "../../../convex/ragV2/chunkPaths";
 import {
@@ -598,6 +599,37 @@ describe("unchanged file reuse", () => {
         if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
       }
     });
+  });
+
+  it("logs cleanup progress only when another 2,000 entries are gone", async () => {
+    const t = convexTest(schema, modules);
+    const { repositoryId } = await insertIndexingRepository(t);
+    // One path whose chunks need more than one pass deletes no entry yet.
+    await insertFileMap(t, repositoryId, "a-large.ts", "sha-large", 3);
+    for (let index = 0; index <= RAG_OLD_CHUNK_CLEANUP_BATCH_SIZE; index++) {
+      await insertChunk(t, repositoryId, "a-large.ts");
+    }
+    for (let index = 0; index < 110; index++) {
+      await insertFileMap(t, repositoryId, `b-${index}.ts`, "sha", 3);
+    }
+    const cleanUp = async (deletedTotal: number) => {
+      const result = await t.mutation(
+        internal.repoIndexing.mutation.continueFileMapCleanup,
+        { repositoryId, expectedIndexVersion: 4, totalFiles: 0, deletedTotal },
+      );
+      expect(result).toMatchObject({ accepted: true, hasMore: true });
+      await cancelScheduledFunctions(t);
+      return await t.run(async (ctx) =>
+        (await ctx.db.query("repoIndexingLogs").collect()).map(
+          (log) => log.message,
+        ),
+      );
+    };
+
+    expect(await cleanUp(0)).toEqual([]);
+    expect(await cleanUp(1950)).toEqual([
+      "Cleaning up previous index data... 2050 stale entries removed",
+    ]);
   });
 
   it("deletes the logs of earlier generations when a generation completes", async () => {

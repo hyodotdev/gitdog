@@ -27,7 +27,6 @@ export const LEARNING_EXTRACTION_PROMPT = `You are analyzing GitHub interactions
 ## Input
 User's message: {userMessage}
 Previous AI response (if any): {previousResponse}
-Linked content summary (if any): {linkedContent}
 
 ## Output Format
 {
@@ -46,12 +45,3 @@ Linked content summary (if any): {linkedContent}
 If confidence < 0.7 or there's no clear teaching, return hasLearning: false.
 
 Return ONLY the JSON, no explanation.`;
-
-export const LINK_SUMMARY_PROMPT = `Summarize the following content from a GitHub issue/discussion comment.
-Focus on any guidelines, rules, conventions, or preferences that could be useful for an AI assistant.
-
-Content:
-{content}
-
-Return a concise summary (2-3 sentences max) that captures the key points.
-If the content contains specific rules or guidelines, list them as bullet points.`;

@@ -6,10 +6,14 @@ import { getAuthUserId } from "../_utils/auth";
 import {
   fetchGitHubAppJsonWithRetry,
   getRepositoryInstallationToken,
+  readInstallerWriteAccess,
 } from "../github/helpers";
-import { parseCanonicalGitHubRepositoryFullName } from "../github/repositoryIdentity";
+import {
+  isPublicGitHubRepository,
+  parseCanonicalGitHubRepositoryFullName,
+} from "../github/repositoryIdentity";
 import { isGitHubInstallationReady } from "../github/installationAccess";
-import { userError } from "../_utils/userError";
+import { repositoryAccessUnconfirmed, userError } from "../_utils/userError";
 
 type VerifiedGitHubRepository = {
   githubRepositoryId: number;
@@ -22,27 +26,14 @@ type VerifiedGitHubRepository = {
 };
 
 async function fetchVerifiedGitHubRepositoryById(
-  installationId: number,
+  token: string,
   expectedGithubRepositoryId: number,
-  appId: string,
-  privateKey: string,
-): Promise<VerifiedGitHubRepository> {
-  if (
-    !Number.isSafeInteger(expectedGithubRepositoryId) ||
-    expectedGithubRepositoryId <= 0
-  ) {
-    throw new Error("Invalid GitHub repository ID");
-  }
-
-  const token = await getRepositoryInstallationToken(
-    installationId,
-    expectedGithubRepositoryId,
-    appId,
-    privateKey,
-  );
+): Promise<{ repository: VerifiedGitHubRepository; isPublic: boolean }> {
   const metadata = await fetchGitHubAppJsonWithRetry<{
     id?: unknown;
     full_name?: unknown;
+    private?: unknown;
+    visibility?: unknown;
     description?: unknown;
     language?: unknown;
     stargazers_count?: unknown;
@@ -69,18 +60,30 @@ async function fetchVerifiedGitHubRepositoryById(
   }
 
   return {
-    githubRepositoryId: expectedGithubRepositoryId,
-    githubRepo: metadata.full_name,
-    name: canonicalIdentity.repo,
-    description:
-      typeof metadata.description === "string"
-        ? metadata.description
-        : undefined,
-    githubUrl: `https://github.com/${canonicalIdentity.owner}/${canonicalIdentity.repo}`,
-    language:
-      typeof metadata.language === "string" ? metadata.language : undefined,
-    stars: metadata.stargazers_count,
+    repository: {
+      githubRepositoryId: expectedGithubRepositoryId,
+      githubRepo: metadata.full_name,
+      name: canonicalIdentity.repo,
+      description:
+        typeof metadata.description === "string"
+          ? metadata.description
+          : undefined,
+      githubUrl: `https://github.com/${canonicalIdentity.owner}/${canonicalIdentity.repo}`,
+      language:
+        typeof metadata.language === "string" ? metadata.language : undefined,
+      stars: metadata.stargazers_count,
+    },
+    isPublic: isPublicGitHubRepository(metadata),
   };
+}
+
+// The same for a repository the installation does not reach and for one it
+// reaches but the installer may not know about.
+function repositoryVerificationFailed(): never {
+  userError(
+    "REPOSITORY_VERIFICATION_FAILED",
+    "Unable to verify repository access through the GitHub App installation. Check the installation and your write access to the repository, then try again.",
+  );
 }
 
 async function createVerifiedRepositoryAndIndex(
@@ -124,18 +127,33 @@ async function createVerifiedRepositoryAndIndex(
     throw new Error("GitHub App credentials are not configured");
   }
 
-  let repository: VerifiedGitHubRepository;
+  let token: string;
+  let verified: Awaited<ReturnType<typeof fetchVerifiedGitHubRepositoryById>>;
   try {
-    repository = await fetchVerifiedGitHubRepositoryById(
+    token = await getRepositoryInstallationToken(
       args.installationId,
       args.githubRepositoryId,
       appId,
       privateKey,
     );
+    verified = await fetchVerifiedGitHubRepositoryById(
+      token,
+      args.githubRepositoryId,
+    );
   } catch {
+    repositoryVerificationFailed();
+  }
+  const { repository, isPublic } = verified;
+
+  const access = await readInstallerWriteAccess(token, installation, [
+    repository.githubRepo,
+  ]);
+  if (access?.[0] !== "granted") {
+    if (!isPublic) repositoryVerificationFailed();
+    if (access?.[0] !== "denied") repositoryAccessUnconfirmed();
     userError(
-      "REPOSITORY_VERIFICATION_FAILED",
-      "Unable to verify repository access through the GitHub App installation",
+      "REPOSITORY_WRITE_REQUIRED",
+      "You need write access to this repository on GitHub to connect it.",
     );
   }
 
@@ -222,12 +240,16 @@ export const syncRepository = action({
       if (!installation || installation.userId !== userId) {
         throw new Error("Installation is not active");
       }
-      verifiedRepository = await fetchVerifiedGitHubRepositoryById(
-        repositoryInstallationId,
-        repo.githubRepositoryId,
-        appId,
-        privateKey,
-      );
+      ({ repository: verifiedRepository } =
+        await fetchVerifiedGitHubRepositoryById(
+          await getRepositoryInstallationToken(
+            repositoryInstallationId,
+            repo.githubRepositoryId,
+            appId,
+            privateKey,
+          ),
+          repo.githubRepositoryId,
+        ));
     } catch {
       console.warn(
         "[syncRepository] GitHub App installation verification failed",

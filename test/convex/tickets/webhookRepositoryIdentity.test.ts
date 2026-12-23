@@ -829,6 +829,104 @@ describe("ticket webhook repository identity", () => {
     expect(ticket?.githubTitle).toBe("Issue");
   });
 
+  it("keeps an issue and a discussion with the same number apart", async () => {
+    const t = convexTest(schema, modules);
+    const { ticketId: issueId } = await insertFixture(t, 456);
+    const signed = {
+      installationId: 123,
+      githubRepositoryId: 456,
+      repositoryFullName: "owner/repo",
+    };
+    const lookup = (ticketType: "issue" | "discussion") =>
+      t.mutation(
+        internal.tickets.internalMutation.getByGithubNumberFromWebhook,
+        { ...signed, githubNumber: 42, ticketType },
+      );
+    const readBoth = (discussionId: Id<"tickets">) =>
+      t.run(async (ctx) => ({
+        issue: await ctx.db.get(issueId),
+        discussion: await ctx.db.get(discussionId),
+      }));
+
+    await expect(lookup("discussion")).resolves.toBeNull();
+    const discussionId = await t.mutation(
+      internal.tickets.internalMutation.createFromGithubDiscussion,
+      {
+        ...signed,
+        discussionNumber: 42,
+        discussionTitle: "Discussion",
+        discussionUrl: "https://github.com/owner/repo/discussions/42",
+        action: "created",
+        githubState: "open",
+        githubStateUpdatedAt: 100,
+      },
+    );
+    if (!discussionId) throw new Error("Expected a discussion ticket");
+    expect(discussionId).not.toBe(issueId);
+    await expect(lookup("issue")).resolves.toMatchObject({ _id: issueId });
+    await expect(lookup("discussion")).resolves.toMatchObject({
+      _id: discussionId,
+    });
+
+    await t.mutation(internal.tickets.internalMutation.createFromGithubIssue, {
+      ...signed,
+      issueNumber: 42,
+      issueTitle: "Edited issue",
+      issueUrl: "https://github.com/owner/repo/issues/42",
+      action: "edited",
+      githubState: "open",
+      githubStateUpdatedAt: 200,
+    });
+    expect(await readBoth(discussionId)).toMatchObject({
+      issue: { githubTitle: "Edited issue" },
+      discussion: { githubTitle: "Discussion" },
+    });
+
+    await t.mutation(internal.tickets.internalMutation.closeByGithubNumber, {
+      ...signed,
+      githubNumber: 42,
+      ticketType: "issue",
+      githubStateUpdatedAt: 300,
+    });
+    expect(await readBoth(discussionId)).toMatchObject({
+      issue: { status: "closed" },
+      discussion: { status: "open" },
+    });
+    await cancelScheduledFunctions(t);
+  });
+
+  it("does not route through another user's installation", async () => {
+    const t = convexTest(schema, modules);
+    await insertFixture(t, 456);
+    await t.run(async (ctx) => {
+      const now = Date.now();
+      await ctx.db.insert("githubInstallations", {
+        userId: await ctx.db.insert("users", {}),
+        installationId: 999,
+        ownerGithubAccountId: "another-owner",
+        ownershipVerifiedAt: now,
+        accountLogin: "another-owner",
+        accountType: "User",
+        targetType: "User",
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    await expect(
+      t.mutation(
+        internal.tickets.internalMutation.getByGithubNumberFromWebhook,
+        {
+          installationId: 999,
+          githubRepositoryId: 456,
+          repositoryFullName: "owner/repo",
+          githubNumber: 42,
+          ticketType: "issue",
+        },
+      ),
+    ).resolves.toBeNull();
+  });
+
   it("rejects an older installation delivery after a same-user transfer", async () => {
     const t = convexTest(schema, modules);
     const { repositoryId, ticketId } = await insertFixture(t, 456);
@@ -1081,7 +1179,7 @@ describe("durable ticket state attestations", () => {
     });
   });
 
-  it("invalidates an in-progress initial generation for same-input edited delivery", async () => {
+  it("holds back a waiting first run for a check but lets work in progress go on", async () => {
     const t = convexTest(schema, modules);
     const { ticketId } = await insertFixture(t, 456);
     const actionId = await t.run(async (ctx) => {
@@ -1118,10 +1216,7 @@ describe("durable ticket state attestations", () => {
       githubInitialProcessingPending: true,
       githubInitialProcessingGeneration: 8,
     });
-    expect(state.action).toMatchObject({
-      status: "failed",
-      errorMessage: "Paused for authoritative GitHub state attestation",
-    });
+    expect(state.action).toMatchObject({ status: "pending" });
     expect(state.jobs).toHaveLength(1);
   });
 

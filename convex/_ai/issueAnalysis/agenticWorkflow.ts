@@ -10,7 +10,7 @@ import type { AiProvider, ChatMessage } from "../model";
 import { codebaseTools } from "../tools/definitions";
 import { executeTool, findAiGuideFiles } from "../tools/executors";
 import type { ToolInput } from "../tools/executors";
-import { parseJsonResponse } from "../utils";
+import { parseJsonResponse, readJsonObject } from "../utils";
 import type { IssueAnalysisResult } from "./types";
 import { validateAiResponse } from "../responseValidation";
 import type { EmbeddingDataProvenance } from "../embeddings";
@@ -20,47 +20,13 @@ import { getConfiguredGitdogMention } from "../../github/botIdentity";
 import { normalizeGitdogMentionBody } from "../../github/helpers";
 import { githubTextBlock, UNTRUSTED_TEXT_RULE } from "../untrustedText";
 
-/**
- * Check if a response seems incomplete or truncated
- */
-function isResponseIncomplete(response: string): boolean {
-  if (!response || response.length < 50) return true;
-
-  const trimmed = response.trim();
-
-  // Check for common truncation patterns
-  const incompleteSuffixes = [
-    ":", // Ends with colon (incomplete section)
-    "## ", // Incomplete markdown header
-    "### ", // Incomplete markdown header
-    "- ", // Incomplete list item
-    "* ", // Incomplete list item
-    /\d+\.\s*$/, // Incomplete numbered list (e.g., "1. ")
-    ",", // Ends with comma
-    "(", // Unclosed parenthesis
-    "[", // Unclosed bracket
-    "```", // Unclosed code block
-  ];
-
-  for (const suffix of incompleteSuffixes) {
-    if (typeof suffix === "string") {
-      if (trimmed.endsWith(suffix)) return true;
-    } else {
-      // RegExp
-      if (suffix.test(trimmed)) return true;
-    }
+// The analysis in an answer, or undefined when it holds no JSON object.
+function parseAnalysis(content: string): unknown {
+  try {
+    return parseJsonResponse<unknown>(content);
+  } catch {
+    return undefined;
   }
-
-  // Check for incomplete sentences (no ending punctuation in last 100 chars)
-  const last100 = trimmed.slice(-100);
-  const hasEndingPunctuation = /[.!?]$/.test(trimmed);
-  if (!hasEndingPunctuation && last100.length > 20) {
-    // Allow if it's code or markdown that might not end with punctuation
-    const endsWithCode = /```$|`$/.test(trimmed);
-    if (!endsWithCode) return true;
-  }
-
-  return false;
 }
 
 // Built per call so a GITHUB_APP_SLUG change applies without a redeploy.
@@ -94,7 +60,7 @@ ${UNTRUSTED_TEXT_RULE}
 - ⛔ NEVER write \`@<owner>\` to refer to "the maintainer" — the repository owner field can be a GitHub **organization** (e.g., \`hyodotdev\`, \`facebook\`), not a person. Mentioning an org as if it were a user is broken and will not notify anyone.
 - ⛔ NEVER guess a maintainer's GitHub handle from the repo path, README, commit history, or any other context. You do not have authoritative info on who the maintainers are.
 - ✅ Refer to maintainers generically without an @ mention: "the maintainers can review this", "a maintainer would need to weigh in", "the project owner can decide".
-- ✅ Only @ mention a user when (a) they are the issue or discussion author and you are replying to them, or (b) they appear in a "[Maintainer]" tagged message earlier in this conversation. Otherwise, no @ mentions.
+- ✅ Only @ mention a user when (a) they are the issue or discussion author and you are replying to them, or (b) they wrote a comment block with maintainer="true" earlier in this conversation. Otherwise, no @ mentions.
 - Example: ❌ "The maintainer (@hyodotdev) would need to decide" → ✅ "The maintainer would need to decide"
 
 ### PRIORITIZE PRACTICAL SOLUTIONS
@@ -707,7 +673,7 @@ When there is **Previous Conversation** context, you are in a DIALOGUE with the 
 
 **Key principle:** Read the conversation flow. If your previous response answered a question and the follow-up is just adding/correcting details, respond briefly. Only use tools when genuinely new information is being requested.
 
-**Note:** Users marked with \`[Maintainer]\` are repository owners/collaborators - they are authoritative about their own codebase.`;
+**Note:** Comment blocks with \`maintainer="true"\` were written by repository owners/collaborators - they are authoritative about their own codebase.`;
 }
 
 const ISSUE_ANALYSIS_TYPES = new Set([
@@ -1012,7 +978,7 @@ If the remaining evidence is insufficient, say exactly what could not be verifie
         totalOutputTokens += repairResponse.usage.completionTokens;
       }
 
-      const repaired = parseJsonResponse<unknown>(repairResponse.content);
+      const repaired = parseAnalysis(repairResponse.content);
       analysis = {
         ...(isRecord(analysis) ? analysis : {}),
         ...(isRecord(repaired) ? repaired : {}),
@@ -1084,27 +1050,22 @@ ${options?.bodyIsDelimited ? issue.body : githubTextBlock("issue_body", issue.bo
         `[Agentic Workflow] Iteration ${iterations + 1}/${maxIterations}`,
       );
 
-      // On final iteration, don't provide tools to force final answer
+      // The final iteration may not call tools, which forces an answer.
       const isLastIteration = iterations === maxIterations - 1;
+      if (isLastIteration)
+        messages.push({
+          role: "user",
+          content:
+            "You've explored enough. Now provide your final analysis in JSON format based on what you learned.",
+        });
 
-      const response = await chatWithRepositoryAccess(
-        isLastIteration
-          ? [
-              ...messages,
-              {
-                role: "user",
-                content:
-                  "You've explored enough. Now provide your final analysis in JSON format based on what you learned.",
-              },
-            ]
-          : messages,
-        {
-          tools: isLastIteration ? undefined : codebaseTools, // No tools on last iteration
-          maxTokens: 8192,
-          temperature: 0.2,
-          billingLabel: `agent-turn/${iterations}`,
-        },
-      );
+      const response = await chatWithRepositoryAccess(messages, {
+        tools: codebaseTools,
+        ...(isLastIteration ? { toolChoice: "none" as const } : {}),
+        maxTokens: 8192,
+        temperature: 0.2,
+        billingLabel: `agent-turn/${iterations}`,
+      });
 
       console.log(
         `[Agentic Workflow] Response - finishReason: ${response.finishReason}, toolUse: ${response.toolUse?.length || 0}, contentLength: ${response.content.length}`,
@@ -1220,79 +1181,17 @@ ${options?.bodyIsDelimited ? issue.body : githubTextBlock("issue_body", issue.bo
         }
         console.log("[Agentic Workflow] Analysis complete, parsing JSON");
 
-        let analysis: unknown;
-        try {
-          analysis = parseJsonResponse<unknown>(response.content);
-        } catch (error) {
-          if (response.finishReason !== "length") throw error;
-        }
+        // A cut-off answer is asked for again below, unless its JSON was
+        // already complete.
+        const analysis =
+          response.finishReason === "length"
+            ? readJsonObject(response.content)
+            : parseAnalysis(response.content);
 
         if (analysis) {
-          const suggestedResponse =
-            isRecord(analysis) && typeof analysis.suggestedResponse === "string"
-              ? analysis.suggestedResponse
-              : undefined;
           console.log(
             "[Agentic Workflow] Successfully parsed JSON from response",
           );
-
-          // Check if suggestedResponse seems incomplete
-          if (suggestedResponse && isResponseIncomplete(suggestedResponse)) {
-            console.log(
-              "[Agentic Workflow] WARNING: suggestedResponse seems incomplete, requesting continuation",
-            );
-
-            // Request continuation from where the model stopped.
-            const continuationPrompt = `Your previous suggestedResponse was cut off. Here's what you wrote so far:
-
----
-${suggestedResponse}
----
-
-Please continue writing from EXACTLY where you left off. Do NOT start over. Just continue the text naturally and complete all remaining sections. Return ONLY the continuation text (the part that should be appended), without repeating what you already wrote.`;
-
-            const continuationResponse = await chatWithRepositoryAccess(
-              [
-                {
-                  role: "system",
-                  content:
-                    "You are a helpful assistant that continues incomplete text.",
-                },
-                {
-                  role: "user",
-                  content: continuationPrompt,
-                },
-              ],
-              {
-                maxTokens: 8192,
-                temperature: 0.2,
-                billingLabel: "continuation",
-              },
-            );
-
-            // Accumulate continuation tokens
-            if (continuationResponse.usage) {
-              totalInputTokens += continuationResponse.usage.promptTokens;
-              totalOutputTokens += continuationResponse.usage.completionTokens;
-            }
-
-            if (
-              continuationResponse.content &&
-              continuationResponse.content.trim().length > 0
-            ) {
-              console.log("[Agentic Workflow] Got continuation response");
-              // Append the continuation to the original response
-              (analysis as Record<string, unknown>).suggestedResponse =
-                suggestedResponse + "\n" + continuationResponse.content.trim();
-              console.log(
-                "[Agentic Workflow] Combined response length:",
-                (
-                  (analysis as Record<string, unknown>)
-                    .suggestedResponse as string
-                ).length,
-              );
-            }
-          }
 
           const validatedAnalysis =
             await validateAndRepairFinalAnalysis(analysis);
@@ -1378,15 +1277,34 @@ Please continue writing from EXACTLY where you left off. Do NOT start over. Just
               messages.push({ role: "assistant", content: continuation });
             }
 
-            // Request a summary/completion
+            // Request a summary/completion. Every tool call in the cut-off
+            // turn needs a result, or the provider refuses the conversation.
             messages.push({
               role: "user",
-              content:
-                "Your response was cut off. Please provide ONLY the final JSON analysis without any additional explanation. Make the suggestedResponse concise but complete.",
+              content: [
+                ...(response.historyContent ?? []).flatMap((part) =>
+                  part.type === "tool_use"
+                    ? [
+                        {
+                          type: "tool_result" as const,
+                          tool_use_id: part.id,
+                          content:
+                            "Error: this tool call was cut off and did not run",
+                        },
+                      ]
+                    : [],
+                ),
+                {
+                  type: "text",
+                  text: "Your response was cut off. Please provide ONLY the final JSON analysis without any additional explanation. Make the suggestedResponse concise but complete.",
+                },
+              ],
             });
 
             // Try one more time
             const finalResponse = await chatWithRepositoryAccess(messages, {
+              tools: codebaseTools,
+              toolChoice: "none",
               maxTokens: 8192,
               temperature: 0.2,
               billingLabel: "truncation-final",
@@ -1398,9 +1316,7 @@ Please continue writing from EXACTLY where you left off. Do NOT start over. Just
               totalOutputTokens += finalResponse.usage.completionTokens;
             }
 
-            const finalAnalysis = parseJsonResponse<unknown>(
-              finalResponse.content,
-            );
+            const finalAnalysis = parseAnalysis(finalResponse.content);
 
             if (finalAnalysis) {
               console.log(

@@ -8,6 +8,10 @@ import {
   decryptProviderKey,
   encryptProviderKey,
 } from "../../../convex/providerApiKeys/crypto";
+import {
+  isUsableProviderKey,
+  OUT_OF_CREDIT_RETRY_MS,
+} from "../../../convex/providerApiKeys/usability";
 import schema from "../../../convex/schema";
 import { asUser } from "../../helpers/auth";
 
@@ -485,6 +489,119 @@ describe("provider key model choice", () => {
     expect(
       (await claude.query(api.providerApiKeys.query.list, {}))[0],
     ).toMatchObject({ modelId: "claude-opus-5-5" });
+  });
+});
+
+describe("provider key recovery", () => {
+  it("does not call a key rejected when it only lacks access to its model", async () => {
+    const t = convexTest(schema, modules);
+    const { as } = await signedIn(t);
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("{}", { status: 200 }));
+    await as.action(api.providerApiKeys.action.save, {
+      provider: "openai",
+      apiKey: OPENAI_KEY,
+    });
+    fetch.mockResolvedValueOnce(new Response("{}", { status: 404 }));
+    await expect(
+      as.action(api.providerApiKeys.action.revalidate, { provider: "openai" }),
+    ).rejects.toMatchObject({ data: { reason: "no_model_access" } });
+
+    await expect(as.query(api.providerApiKeys.query.list, {})).resolves.toEqual(
+      [expect.objectContaining({ status: "active", lastErrorCode: null })],
+    );
+    await expect(
+      t.run(async (ctx) => ctx.db.query("notifications").collect()),
+    ).resolves.toEqual([]);
+
+    fetch.mockResolvedValueOnce(new Response("{}", { status: 401 }));
+    await expect(
+      as.action(api.providerApiKeys.action.revalidate, { provider: "openai" }),
+    ).rejects.toMatchObject({ data: { reason: "invalid_key" } });
+    await expect(as.query(api.providerApiKeys.query.list, {})).resolves.toEqual(
+      [expect.objectContaining({ status: "invalid" })],
+    );
+  });
+
+  it("uses a rejected key again once it passes the check for a new model", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, as } = await signedIn(t);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("{}", { status: 200 }),
+    );
+    await as.action(api.providerApiKeys.action.save, {
+      provider: "anthropic",
+      apiKey: ANTHROPIC_KEY,
+    });
+    await t.mutation(
+      internal.providerApiKeys.internalMutation.recordKeyFailure,
+      {
+        userId,
+        provider: "anthropic",
+        code: "invalid",
+        keyIv: await currentIv(t, userId, "anthropic"),
+      },
+    );
+    // Changing only the effort checks nothing, so it proves nothing.
+    await as.action(api.providerApiKeys.action.setModel, {
+      provider: "anthropic",
+      modelId: "claude-opus-5-5",
+      effort: "high",
+    });
+    await expect(as.query(api.providerApiKeys.query.list, {})).resolves.toEqual(
+      [expect.objectContaining({ status: "invalid", effort: "high" })],
+    );
+    await as.action(api.providerApiKeys.action.setModel, {
+      provider: "anthropic",
+      modelId: "claude-sonnet-5-5",
+    });
+    await expect(as.query(api.providerApiKeys.query.list, {})).resolves.toEqual(
+      [
+        expect.objectContaining({
+          modelId: "claude-sonnet-5-5",
+          status: "active",
+          lastErrorCode: null,
+        }),
+      ],
+    );
+  });
+
+  it("does not restart the out-of-credit wait on a rate limit", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, as } = await signedIn(t);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("{}", { status: 200 }),
+    );
+    await as.action(api.providerApiKeys.action.save, {
+      provider: "anthropic",
+      apiKey: ANTHROPIC_KEY,
+    });
+    const readKey = () =>
+      t.run(async (ctx) => (await ctx.db.query("providerApiKeys").first())!);
+    const { _id: keyId, iv: keyIv } = await readKey();
+    await t.run(async (ctx) =>
+      ctx.db.patch(keyId, {
+        status: "out_of_credit",
+        lastError: {
+          code: "out_of_credit",
+          at: Date.now() - OUT_OF_CREDIT_RETRY_MS - 60_000,
+        },
+      }),
+    );
+    const fail = (code: "rate_limited" | "out_of_credit") =>
+      t.mutation(internal.providerApiKeys.internalMutation.recordKeyFailure, {
+        userId,
+        provider: "anthropic",
+        code,
+        httpStatus: 429,
+        keyIv,
+      });
+
+    await fail("rate_limited");
+    expect(isUsableProviderKey(await readKey(), Date.now())).toBe(true);
+    await fail("out_of_credit");
+    expect(isUsableProviderKey(await readKey(), Date.now())).toBe(false);
   });
 });
 

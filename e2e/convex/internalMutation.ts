@@ -5,6 +5,7 @@ import {
   CURRENT_TERMS_VERSION,
 } from "../../convex/users/legal";
 import { hasOpenUsageReservation } from "../../convex/_ai/chatBilling";
+import { deleteFixtureUsage } from "./fixtureUsage";
 function guard() {
   if (
     process.env.CONVEX_SITE_URL !==
@@ -85,33 +86,7 @@ export const cleanup = internalMutation({
       throw new Error(
         "Unresolved provider usage must remain available for reconciliation",
       );
-    let removed = 0;
-    const usage = await ctx.db
-      .query("tokenUsage")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
-      .take(501);
-    if (usage.length > 500) throw new Error("Fixture cleanup limit exceeded");
-    for (const row of usage) {
-      await ctx.db.delete(row._id);
-      removed++;
-    }
-    const reservations = await ctx.db
-      .query("chatUsageReservations")
-      .withIndex("by_user_and_status", (q) => q.eq("userId", args.userId))
-      .take(501);
-    if (reservations.length > 500)
-      throw new Error("Fixture cleanup limit exceeded");
-    for (const row of reservations) {
-      await ctx.db.delete(row._id);
-      removed++;
-    }
-    for (const row of await ctx.db
-      .query("subscriptions")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
-      .take(10)) {
-      await ctx.db.delete(row._id);
-      removed++;
-    }
+    let removed = await deleteFixtureUsage(ctx, args.userId);
     for (const row of await ctx.db
       .query("githubInstallations")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))

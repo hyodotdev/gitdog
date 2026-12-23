@@ -112,6 +112,36 @@ describe("credit fallback and exclusive Claude deadline", () => {
       },
     });
   });
+  it("keeps the tools of a request that may not call them", async () => {
+    const options = {
+      tools: [
+        {
+          name: "read_file",
+          description: "Read a file",
+          input_schema: {
+            type: "object" as const,
+            properties: {},
+            required: [],
+          },
+        },
+      ],
+      toolChoice: "none" as const,
+    };
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(claude())
+      .mockResolvedValueOnce(openai());
+    await new ClaudeProvider("fixture-key").chat(messages, options);
+    await new OpenAIProvider("fixture-key").chat(messages, options);
+    expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).toMatchObject({
+      tools: options.tools,
+      tool_choice: { type: "none" },
+    });
+    expect(JSON.parse(fetch.mock.calls[1][1]!.body as string)).toMatchObject({
+      tools: [{ name: "read_file" }],
+      tool_choice: "none",
+    });
+  });
   it("uses Claude first and returns exact provider usage", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(claude());
     const provider = router();
@@ -125,7 +155,7 @@ describe("credit fallback and exclusive Claude deadline", () => {
     );
     expect(provider.providerId).toBe("anthropic");
     expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).toMatchObject({
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       thinking: { type: "adaptive" },
       output_config: { effort: "medium" },
     });
@@ -681,7 +711,7 @@ describe("Claude safety refusals", () => {
         content: [
           {
             type: "fallback",
-            from: { model: "claude-opus-5-5" },
+            from: { model: "claude-opus-5-6" },
             to: { model: "claude-opus-4-8" },
           },
           { type: "text", text: "Fallback answer" },
@@ -699,10 +729,15 @@ describe("Claude safety refusals", () => {
     const result = await new ClaudeProvider("fixture-key").chat(messages);
     expect(result.content).toBe("Fallback answer");
     expect(result).toMatchObject({
-      modelId: "claude-opus-5-5",
+      modelId: "claude-opus-5-6",
       servedModelId: "claude-opus-4-8",
     });
     expect(result.historyContent).toEqual([
+      {
+        type: "fallback",
+        from: { model: "claude-opus-5-6" },
+        to: { model: "claude-opus-4-8" },
+      },
       { type: "text", text: "Fallback answer" },
     ]);
     expect(result.usage).toEqual({
@@ -744,7 +779,7 @@ describe("Claude safety refusals", () => {
     ).toMatchObject({ servedModelId: "claude-opus-4-8" });
     fetch.mockResolvedValueOnce(
       claude({
-        model: "claude-opus-5-5",
+        model: "claude-opus-5-6",
         content: [{ type: "text", text: "Primary answer" }],
       }),
     );
@@ -755,7 +790,7 @@ describe("Claude safety refusals", () => {
   it("caches the prompt and bills cached tokens as the input they cost", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       claude({
-        model: "claude-opus-5-5",
+        model: "claude-opus-5-6",
         usage: {
           input_tokens: 10,
           output_tokens: 4,
@@ -764,7 +799,7 @@ describe("Claude safety refusals", () => {
         },
       }),
     );
-    // Writes count 1.25x and Opus 5.5 reads 0.05x: 10 + 1,250 + 1,000.
+    // Writes count 1.25x and Opus 5.6 reads 0.05x: 10 + 1,250 + 1,000.
     expect(
       await new ClaudeProvider("fixture-key").chat(messages),
     ).toMatchObject({
@@ -894,7 +929,7 @@ describe("Claude safety refusals", () => {
           { type: "text", text: "partial" },
           {
             type: "fallback",
-            from: { model: "claude-opus-5-5" },
+            from: { model: "claude-opus-5-6" },
             to: { model: "claude-opus-4-8" },
           },
           { type: "text", text: "Served" },
@@ -902,7 +937,64 @@ describe("Claude safety refusals", () => {
       }),
     );
     const result = await new ClaudeProvider("fixture-key").chat(messages);
-    expect(result.historyContent).toEqual([{ type: "text", text: "Served" }]);
+    expect(result.content).toBe("Served");
+    expect(result.historyContent).toEqual([
+      {
+        type: "fallback",
+        from: { model: "claude-opus-5-6" },
+        to: { model: "claude-opus-4-8" },
+      },
+      { type: "text", text: "Served" },
+    ]);
+  });
+  it("sends a fallback turn back to Claude in place and leaves the marker out for OpenAI", async () => {
+    // Claude checks the thinking blocks around the marker by its position.
+    const turn = [
+      {
+        type: "fallback" as const,
+        from: { model: "claude-opus-5-6" },
+        to: { model: "claude-opus-5-5" },
+      },
+      { type: "thinking" as const, thinking: "", signature: "served" },
+      { type: "text" as const, text: "Served" },
+    ];
+    const conversation: ChatMessage[] = [
+      ...messages,
+      { role: "assistant", content: turn },
+      { role: "user", content: "Go on" },
+    ];
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(claude())
+      .mockResolvedValueOnce(openai());
+    await new ClaudeProvider("fixture-key").chat(conversation);
+    await new OpenAIProvider("fixture-key").chat(conversation);
+    const [claudeBody, openaiBody] = fetch.mock.calls.map(([, init]) =>
+      JSON.parse(init!.body as string),
+    );
+    expect(claudeBody.messages[1]).toEqual({
+      role: "assistant",
+      content: turn,
+    });
+    expect(openaiBody.input).toEqual([
+      { role: "user", content: "Question" },
+      { role: "assistant", content: "Served" },
+      { role: "user", content: "Go on" },
+    ]);
+  });
+  it("bills an answer that never matched its schema and discards it", async () => {
+    for (const content of [[], [{ type: "text", text: '{"findings":[' }]]) {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        claude({ content, stop_reason: "schema_enforcement_failed" }),
+      );
+      const result = await new ClaudeProvider("fixture-key").chat(messages);
+      expect(result).toMatchObject({
+        content: "",
+        finishReason: "schema_failed",
+        usage: { promptTokens: 10, completionTokens: 4, totalTokens: 14 },
+      });
+      expect(result.historyContent).toBeUndefined();
+    }
   });
   it("offers OpenAI for a declined request only after Claude", () => {
     const claudeFirst = new ClaudeProvider("fixture-key");

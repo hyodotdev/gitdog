@@ -1,6 +1,4 @@
-import path from "node:path";
-import { writeFileSync, readFileSync, mkdirSync } from "node:fs";
-import en from "../../src/i18n/locales/en.json";
+import { getFunctionName, type FunctionReference } from "convex/server";
 import { createElement, Fragment, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -14,7 +12,6 @@ import {
 } from "vitest";
 
 const mocks = {
-  localize: false,
   useQuery: vi.fn(),
   mutate: vi.fn(async () => undefined),
   act: vi.fn(async () => ({ success: true, message: "Sync started" })),
@@ -39,19 +36,7 @@ vi.mock("react-helmet-async", () => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string) => {
-      if (!mocks.localize) return key;
-      const value = key
-        .split(".")
-        .reduce<unknown>(
-          (v, k) =>
-            v && typeof v === "object"
-              ? (v as Record<string, unknown>)[k]
-              : undefined,
-          en,
-        );
-      return typeof value === "string" ? value : key;
-    },
+    t: (key: string) => key,
   }),
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
 }));
@@ -300,6 +285,23 @@ describe("shared repository settings", () => {
   });
 });
 
+it("counts learnings only for an open disconnect dialog", () => {
+  const repository = { ...sharedRepository, userRole: "owner" };
+  mocks.useQuery.mockImplementation(
+    (_reference: unknown, args: Record<string, unknown> | "skip") =>
+      args !== "skip" && "owner" in args ? repository : undefined,
+  );
+  renderToStaticMarkup(createElement(RepositorySettingsPage));
+  const countArgs = mocks.useQuery.mock.calls
+    .filter(
+      ([reference]) =>
+        getFunctionName(reference as FunctionReference<"query">) ===
+        "repoLearnings/query:countByRepository",
+    )
+    .map(([, args]) => args as unknown);
+  expect(countArgs).toEqual(["skip"]);
+});
+
 it("offers owner PR controls with safe defaults", () => {
   const repository = { ...sharedRepository, userRole: "owner" };
   mocks.useQuery.mockImplementation(
@@ -311,24 +313,4 @@ it("offers owner PR controls with safe defaults", () => {
   expect(html).toContain("repositories.settings.pullRequests.suggestions");
   expect(html).toContain("repositories.settings.pullRequests.approval");
   expect(html.match(/type="checkbox"/g)).toHaveLength(13);
-  const output = process.env.GITDOG_PR_QA_DIR;
-  if (output) {
-    if (!path.isAbsolute(output))
-      throw new Error("GITDOG_PR_QA_DIR must be an absolute path");
-    const css = readFileSync(process.env.GITDOG_PR_QA_CSS!, "utf8");
-    mocks.localize = true;
-    try {
-      const markup = renderToStaticMarkup(
-        createElement(RepositorySettingsPage),
-      );
-      mkdirSync(output, { recursive: true });
-      for (const theme of ["light", "dark"])
-        writeFileSync(
-          `${output}/${theme}.html`,
-          `<!doctype html><html class="${theme === "dark" ? "dark" : ""}"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style><style>body{font-family:Inter,Arial,sans-serif;background:${theme === "dark" ? "#161616" : "#ffffff"};color:${theme === "dark" ? "#fff" : "#111"}}</style></head><body>${markup}</body></html>`,
-        );
-    } finally {
-      mocks.localize = false;
-    }
-  }
 });

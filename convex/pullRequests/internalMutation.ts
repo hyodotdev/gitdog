@@ -29,6 +29,7 @@ import {
   reviewSummary,
 } from "./review";
 import { isBotPullRequestAuthor, reviewBatchTokenEstimate } from "./github";
+import { githubRetryDelayMs } from "./limits";
 import { REVIEW_TRACE_RETENTION_MS, reviewTraceStepValidator } from "./records";
 import { snapshotValidator, type ReviewProposal } from "./proposal";
 import { CONTINUATION } from "./continuation";
@@ -144,11 +145,19 @@ function isRunningReview(action: Doc<"ticketActions">) {
   );
 }
 
-// How long an approved review may wait for its scheduled post to claim it. A
-// run's expiry comes 15 minutes after it was scheduled and an action ends
-// within 10, so the expiry finds this window closed and observes a push the
+// How long an approved review may wait for its scheduled post to claim it
+// before a push may supersede it. The post's own expiry observes a push the
 // review held back even when the post never ran.
 const POST_CLAIM_WINDOW_MS = 5 * 60_000;
+
+/** An approved review no post has claimed, so nothing of it reached GitHub. */
+function isUnclaimedPost(action: Doc<"ticketActions">) {
+  return (
+    action.actionType === "review" &&
+    action.status === "approved" &&
+    action.executionClaimedAt === undefined
+  );
+}
 
 /**
  * A finished review whose post is scheduled but has not claimed it yet. One
@@ -156,9 +165,7 @@ const POST_CLAIM_WINDOW_MS = 5 * 60_000;
  */
 function isAwaitingPost(action: Doc<"ticketActions">, now: number) {
   return (
-    action.actionType === "review" &&
-    action.status === "approved" &&
-    action.executionClaimedAt === undefined &&
+    isUnclaimedPost(action) &&
     action.approvedAt !== undefined &&
     action.approvedAt > now - POST_CLAIM_WINDOW_MS
   );
@@ -166,14 +173,24 @@ function isAwaitingPost(action: Doc<"ticketActions">, now: number) {
 
 /**
  * Once a review stops running, observe the PR again if a push was dropped
- * meanwhile, so the newest head is reviewed from the commit just reviewed.
+ * meanwhile, so the newest head is reviewed from the commit just reviewed. A
+ * review waiting for approval keeps the push until the owner acts on it:
+ * observing it would supersede the review.
  */
 async function observeDroppedPush(ctx: MutationCtx, ticketId: Id<"tickets">) {
   const ticket = await ctx.db.get(ticketId);
   if (ticket?.pullRequestDroppedAt === undefined || !ticket.repositoryId)
     return;
   const actions = await listTicketActions(ctx, ticket._id);
-  if (actions.some(isRunningReview)) return;
+  if (
+    actions.some(
+      (action) =>
+        isRunningReview(action) ||
+        (action.actionType === "review" &&
+          action.status === "pending_approval"),
+    )
+  )
+    return;
   await ctx.db.patch(ticket._id, { pullRequestDroppedAt: undefined });
   await ctx.scheduler.runAfter(
     0,
@@ -373,6 +390,44 @@ const AWAITING_APPROVAL = {
 const STALE = { status: "stale" as const, actionId: null };
 
 /**
+ * Gitdog's approval covers only the commit it approved. The scheduled work
+ * reads the live head first, so an unknown head is safe to pass.
+ */
+async function withdrawStaleApproval(
+  ctx: MutationCtx,
+  ticket: Doc<"tickets">,
+  repositoryId: Id<"repositories">,
+  headSha?: string,
+): Promise<void> {
+  const staleSha = ticket.pullRequestApprovedSha;
+  if (staleSha === undefined || staleSha === headSha) return;
+  await ctx.scheduler.runAfter(
+    0,
+    internal.pullRequests.internalAction.dismissStaleApproval,
+    {
+      repositoryId,
+      number: ticket.githubNumber,
+      ticketId: ticket._id,
+      staleSha,
+    },
+  );
+}
+
+/** Withdraw a stale approval on a repository Gitdog does not review now. */
+export const withdrawApproval = internalMutation({
+  args: { repositoryId: v.id("repositories"), number: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    const ticket = await ctx.db
+      .query("tickets")
+      .withIndex("by_github_number", (q) =>
+        q.eq("repositoryId", args.repositoryId).eq("githubNumber", args.number),
+      )
+      .first();
+    if (ticket) await withdrawStaleApproval(ctx, ticket, args.repositoryId);
+  },
+});
+
+/**
  * Record the PR's current state and queue a review when one is due: the
  * first review of the PR, or one a command requested ("review" covers what
  * changed since the last review, "full" the whole PR).
@@ -427,13 +482,12 @@ async function observePullRequest(
     });
     ticket = (await ctx.db.get(ticketId))!;
   }
-  if (
-    ticket.deletedAt !== undefined ||
-    (ticket.pullRequestObservedAt ?? 0) > observedAt
-  )
-    return ticket.deletedAt === undefined && request ? STALE : UNAVAILABLE;
-  const actions = await listTicketActions(ctx, ticket._id);
   const source = args.snapshot;
+  if ((ticket.pullRequestObservedAt ?? 0) > observedAt)
+    return ticket.deletedAt === undefined && request ? STALE : UNAVAILABLE;
+  await withdrawStaleApproval(ctx, ticket, repo._id, source.headSha);
+  if (ticket.deletedAt !== undefined) return UNAVAILABLE;
+  const actions = await listTicketActions(ctx, ticket._id);
   const commitChanged = !sameCommit(
     {
       headSha: ticket.pullRequestHeadSha,
@@ -441,21 +495,6 @@ async function observePullRequest(
     },
     source,
   );
-  // Gitdog's approval covered only the commit it approved.
-  if (
-    ticket.pullRequestApprovedSha !== undefined &&
-    ticket.pullRequestApprovedSha !== source.headSha
-  )
-    await ctx.scheduler.runAfter(
-      0,
-      internal.pullRequests.internalAction.dismissStaleApproval,
-      {
-        repositoryId: repo._id,
-        number: args.number,
-        ticketId: ticket._id,
-        staleSha: ticket.pullRequestApprovedSha,
-      },
-    );
   // A push while a review is running or about to be posted is dropped: the
   // review finishes on the commit it started on, and the ticket keeps that
   // commit so a later push is reviewed from there.
@@ -1147,10 +1186,6 @@ async function proposeReview(
       : approval && !noFindings
         ? "pending_approval"
         : "approved",
-    // When publication was scheduled, for the post's expiry window.
-    ...(!unpublished && !(approval && !noFindings)
-      ? { approvedAt: Date.now() }
-      : {}),
     completedAt: unpublished ? Date.now() : undefined,
     executionResult: unpublished
       ? {
@@ -1160,19 +1195,47 @@ async function proposeReview(
       : undefined,
   });
   if (!unpublished && (!approval || noFindings))
-    await ctx.scheduler.runAfter(
-      0,
-      internal.pullRequests.internalAction.publish,
-      { actionId: action._id, manual: false },
-    );
+    await schedulePublication(ctx, action._id);
   // A review that ended unpublished is done, so a dropped push can be
-  // reviewed now. One waiting for approval keeps it: reviewing the newer
-  // head would supersede the review before the owner sees it.
+  // reviewed now.
   else if (unpublished) await observeDroppedPush(ctx, action.ticketId);
   // The status comment says the review is ready, waiting or found nothing.
   await settleStatus(ctx, action._id);
   return true;
 }
+
+/** Schedules the automatic post of an approved review, and its expiry. */
+async function schedulePublication(
+  ctx: MutationCtx,
+  actionId: Id<"ticketActions">,
+  attempt = 0,
+) {
+  const delay = attempt ? githubRetryDelayMs(attempt - 1) : 0;
+  // When the post is due, for its claim window and its expiry.
+  const approvedAt = Date.now() + delay;
+  await ctx.db.patch(actionId, { approvedAt });
+  await ctx.scheduler.runAfter(
+    delay,
+    internal.pullRequests.internalAction.publish,
+    { actionId, manual: false, attempt },
+  );
+  // An action ends within 10 minutes, so by then this post cannot claim.
+  await ctx.scheduler.runAfter(
+    delay + 15 * 60_000,
+    internal.pullRequests.internalMutation.expire,
+    { actionId, approvedAt },
+  );
+}
+
+/** Tries an automatic post again that failed before claiming its review. */
+export const retryPublication = internalMutation({
+  args: { actionId: v.id("ticketActions"), attempt: v.number() },
+  handler: async (ctx, args) => {
+    const action = await ctx.db.get(args.actionId);
+    if (action && isUnclaimedPost(action))
+      await schedulePublication(ctx, action._id, args.attempt + 1);
+  },
+});
 
 /**
  * Proposes a review whose continuation failed or expired as the runs before
@@ -1238,22 +1301,29 @@ export const endContinuation = internalMutation({
   },
 });
 
-/** Observe a dropped push again when publication stopped before claiming. */
+/**
+ * End an approved review whose automatic post could not claim it, and observe
+ * a dropped push again. A manual approval ends nothing: the automatic post may
+ * still be due.
+ */
 export const observeAfterUnclaimedPublication = internalMutation({
-  args: { actionId: v.id("ticketActions") },
+  args: {
+    actionId: v.id("ticketActions"),
+    manual: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const action = await ctx.db.get(args.actionId);
-    // A review waiting for approval keeps a dropped push until it is acted on.
-    if (
-      action &&
-      !isRunningReview(action) &&
-      action.status !== "pending_approval"
-    ) {
-      // Its post gave up, so it no longer holds back a push.
-      if (action.approvedAt !== undefined && action.status === "approved")
-        await ctx.db.patch(action._id, { approvedAt: undefined });
-      await observeDroppedPush(ctx, action.ticketId);
+    if (!action) return;
+    if (args.manual !== true && isUnclaimedPost(action)) {
+      await ctx.db.patch(action._id, {
+        status: "failed",
+        errorMessage:
+          "The account, GitHub access or repository settings changed before the review could be posted; no review was published",
+        completedAt: Date.now(),
+      });
+      await settleStatus(ctx, action._id);
     }
+    await observeDroppedPush(ctx, action.ticketId);
   },
 });
 
@@ -1396,26 +1466,51 @@ export const finish = internalMutation({
     await observeDroppedPush(ctx, action.ticketId);
   },
 });
+
+/** Whether the review still is in the step an expiry was scheduled for. */
+function isPastDeadline(
+  action: Doc<"ticketActions">,
+  step: {
+    claimedAt?: number;
+    approvedAt?: number;
+    page?: number;
+    group?: number;
+  },
+) {
+  switch (true) {
+    case action.actionType !== "review":
+      return false;
+    case step.claimedAt !== undefined:
+      return (
+        action.status === "approved" &&
+        action.executionClaimedAt === step.claimedAt
+      );
+    case step.approvedAt !== undefined:
+      return isUnclaimedPost(action) && action.approvedAt === step.approvedAt;
+    default:
+      return (
+        action.status === "pending" && isBatchCursor(action.reviewBatch, step)
+      );
+  }
+}
+
 export const expire = internalMutation({
   args: {
     actionId: v.id("ticketActions"),
+    // The post that claimed the review, or was due to.
     claimedAt: v.optional(v.number()),
+    approvedAt: v.optional(v.number()),
     page: v.optional(v.number()),
     group: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const action = await ctx.db.get(args.actionId);
-    const expired =
-      action?.actionType === "review" &&
-      (args.claimedAt === undefined
-        ? action.status === "pending" && isBatchCursor(action.reviewBatch, args)
-        : action.status === "approved" &&
-          action.executionClaimedAt === args.claimedAt);
+    const expired = action !== null && isPastDeadline(action, args);
     // A continuation that never finished still leaves a finished review.
     if (
       action &&
       expired &&
-      args.claimedAt === undefined &&
+      action.status === "pending" &&
       (await proposeWithoutContinuation(ctx, action))
     )
       return;

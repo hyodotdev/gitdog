@@ -3,12 +3,11 @@ import { v } from "convex/values";
 import { getAuthUserId } from "../_utils/auth";
 import { getTrustedLearningRepositoryKey } from "./trust";
 
+const MAX_COUNTED_LEARNINGS = 1000;
+
 /**
- * Count trusted learnings that are visible to repository vector search
- *
- * Note: This collects all documents to count them, which is acceptable for
- * typical usage (< 1000 trusted learnings per repo). For high-volume scenarios,
- * consider maintaining a counter field on the repositories table.
+ * Count trusted learnings that are visible to repository search, up to
+ * MAX_COUNTED_LEARNINGS.
  */
 export const countByRepository = query({
   args: {
@@ -38,7 +37,7 @@ export const countByRepository = query({
           getTrustedLearningRepositoryKey(args.repositoryId),
         ),
       )
-      .collect();
+      .take(MAX_COUNTED_LEARNINGS);
 
     return learnings.length;
   },

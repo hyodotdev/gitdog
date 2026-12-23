@@ -150,6 +150,13 @@ export const recordKeyFailure = internalMutation({
       )
       .unique();
     if (!row || row.iv !== args.keyIv) return;
+    // The out-of-credit wait counts from lastError, so an unrelated failure
+    // must not restart it.
+    if (
+      row.status === "out_of_credit" &&
+      (args.code === "rate_limited" || args.code === "provider_error")
+    )
+      return;
     const now = Date.now();
     const nextStatus =
       args.code === "invalid" || args.code === "out_of_credit"

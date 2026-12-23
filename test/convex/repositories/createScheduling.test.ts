@@ -244,6 +244,11 @@ describe("repository creation", () => {
         (scheduled) => scheduled.name === "repoIndexing/action:indexRepository",
       ),
     ).toHaveLength(1);
+    expect(
+      state.scheduled
+        .filter(({ name }) => name.endsWith("renameRepositoryTickets"))
+        .map(({ args }) => args),
+    ).toEqual([[{ repositoryId }]]);
   });
 
   it("rejects an explicit reconnect when another numeric ID owns a case alias", async () => {
@@ -468,7 +473,10 @@ describe("repository creation", () => {
     expect(state.logs.map((log) => log.message)).toEqual([
       "Repository reconnected: owner/paused-after-reinstall",
     ]);
-    expect(state.scheduled).toHaveLength(0);
+    // Only its tickets take the new name; nothing is indexed.
+    expect(state.scheduled.map(({ name }) => name)).toEqual([
+      "tickets/internalMutation:renameRepositoryTickets",
+    ]);
   });
 
   it("quarantines a stale case alias when a verified new ID owns the name", async () => {

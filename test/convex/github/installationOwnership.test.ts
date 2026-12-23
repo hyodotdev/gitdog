@@ -94,6 +94,7 @@ async function insertInstallation(
   t: ReturnType<typeof convexTest>,
   userId: Id<"users">,
   installationId: number,
+  targetType: "Organization" | "User" = "Organization",
 ): Promise<void> {
   await t.run(async (ctx) => {
     const now = Date.now();
@@ -103,8 +104,8 @@ async function insertInstallation(
       ownerGithubAccountId: "verified-github-account",
       ownershipVerifiedAt: now,
       accountLogin: "original-owner",
-      accountType: "Organization",
-      targetType: "Organization",
+      accountType: targetType,
+      targetType,
       permissions: { contents: "read" },
       createdAt: now,
       updatedAt: now,
@@ -2319,6 +2320,187 @@ describe("bounded authenticated repository listing", () => {
     ]);
   });
 
+  describe("private repositories of an organization", () => {
+    const makePrivateRepository = (id: number, fullName: string) => ({
+      ...makeGitHubRepository(id, fullName),
+      description: `About ${fullName}`,
+      private: true,
+    });
+
+    /** Answer the list, the owner lookup and each repository's permission. */
+    function mockGitHub(
+      repositories: Array<ReturnType<typeof makeGitHubRepository>>,
+      readPermission: (githubRepo: string) => Response | Promise<Response>,
+    ) {
+      const requestedPaths: string[] = [];
+      globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+        const { pathname } = new URL(input.toString());
+        requestedPaths.push(pathname);
+        switch (pathname) {
+          case "/installation/repositories":
+            return Response.json({ repositories });
+          case "/user/verified-github-account":
+            return Response.json({ login: "renamed-owner" });
+          default:
+            return await readPermission(
+              pathname.match(
+                /^\/repos\/([^/]+\/[^/]+)\/collaborators\/renamed-owner\/permission$/,
+              )![1],
+            );
+        }
+      }) as typeof fetch;
+      return requestedPaths;
+    }
+
+    it("returns only the private repositories the installer can write to", async () => {
+      const t = convexTest(schema, modules);
+      const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+      await insertInstallation(t, ownerId, 30);
+      const permissions: Record<string, string> = {
+        "owner/mine": "write",
+        "owner/admin": "admin",
+        "owner/payroll": "none",
+        "owner/readable": "read",
+      };
+      const requestedPaths = mockGitHub(
+        [
+          makeGitHubRepository(1, "owner/public"),
+          makePrivateRepository(2, "owner/mine"),
+          makePrivateRepository(3, "owner/payroll"),
+          makePrivateRepository(4, "owner/readable"),
+          makePrivateRepository(5, "owner/admin"),
+          makePrivateRepository(6, "owner/gone"),
+          { ...makePrivateRepository(7, "owner/fork"), fork: true },
+        ],
+        (githubRepo) =>
+          githubRepo in permissions
+            ? Response.json({ permission: permissions[githubRepo] })
+            : new Response(null, { status: 404 }),
+      );
+
+      const result = await (
+        await asUser(t, ownerId)
+      ).action(api.github.action.listUserRepositories, {});
+
+      expect(result.repositories.map((repo) => repo.fullName)).toEqual([
+        "owner/public",
+        "owner/mine",
+        "owner/admin",
+      ]);
+      expect(JSON.stringify(result)).not.toMatch(/payroll|readable|gone/);
+      // One list, one login, one request per listable private repository.
+      expect(requestedPaths).toHaveLength(7);
+      expect(requestedPaths.join()).not.toMatch(/owner\/(public|fork)/);
+    });
+
+    it.each([403, 500])(
+      "leaves out a repository GitHub answers %s for and says so",
+      async (status) => {
+        const t = convexTest(schema, modules);
+        const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+        await insertInstallation(t, ownerId, 30);
+        mockGitHub(
+          [
+            makePrivateRepository(2, "owner/mine"),
+            makePrivateRepository(3, "owner/payroll"),
+          ],
+          (githubRepo) =>
+            githubRepo === "owner/mine"
+              ? Response.json({ permission: "write" })
+              : new Response(null, { status }),
+        );
+
+        const result = await (
+          await asUser(t, ownerId)
+        ).action(api.github.action.listUserRepositories, {});
+
+        expect(result.incomplete).toBe(true);
+        expect(result.repositories.map((repo) => repo.id)).toEqual([2]);
+        expect(JSON.stringify(result)).not.toContain("payroll");
+      },
+    );
+
+    it("asks to try again when GitHub answers nothing", async () => {
+      const t = convexTest(schema, modules);
+      const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+      await insertInstallation(t, ownerId, 30);
+      mockGitHub([makePrivateRepository(3, "owner/payroll")], () =>
+        Response.json({ permission: "write" }),
+      );
+      const answer = globalThis.fetch;
+      globalThis.fetch = vi.fn(async (input, init) =>
+        input.toString().includes("/user/")
+          ? new Response(null, { status: 500 })
+          : await answer(input, init),
+      ) as typeof fetch;
+
+      const error = await (
+        await asUser(t, ownerId)
+      )
+        .action(api.github.action.listUserRepositories, {})
+        .catch((reason: unknown) => reason);
+
+      expect(error).toMatchObject({
+        data: { code: "REPOSITORY_ACCESS_UNCONFIRMED" },
+      });
+      expect(JSON.stringify(error)).not.toContain("payroll");
+    });
+
+    it("checks a full page with bounded concurrency", async () => {
+      const t = convexTest(schema, modules);
+      const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+      await insertInstallation(t, ownerId, 30);
+      let active = 0;
+      let mostActive = 0;
+      const requestedPaths = mockGitHub(
+        Array.from({ length: 100 }, (_, index) =>
+          makePrivateRepository(index + 1, `owner/repo-${index + 1}`),
+        ),
+        async () => {
+          mostActive = Math.max(mostActive, ++active);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          active--;
+          return Response.json({ permission: "write" });
+        },
+      );
+
+      const result = await (
+        await asUser(t, ownerId)
+      ).action(api.github.action.listUserRepositories, {});
+
+      expect(result.repositories).toHaveLength(100);
+      expect(requestedPaths).toHaveLength(102);
+      expect(mostActive).toBeLessThanOrEqual(10);
+    });
+
+    it("trusts a personal installation, which is the account's own", async () => {
+      const t = convexTest(schema, modules);
+      const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+      await insertInstallation(t, ownerId, 30);
+      await t.run(async (ctx) => {
+        const installation = await ctx.db
+          .query("githubInstallations")
+          .withIndex("by_installation_id", (q) => q.eq("installationId", 30))
+          .unique();
+        await ctx.db.patch(installation!._id, {
+          accountType: "User",
+          targetType: "User",
+        });
+      });
+      const requestedPaths = mockGitHub(
+        [makePrivateRepository(2, "owner/mine")],
+        () => new Response(null, { status: 500 }),
+      );
+
+      const result = await (
+        await asUser(t, ownerId)
+      ).action(api.github.action.listUserRepositories, {});
+
+      expect(result.repositories.map((repo) => repo.id)).toEqual([2]);
+      expect(requestedPaths).toEqual(["/installation/repositories"]);
+    });
+  });
+
   it("never follows a cursor into another user's installation", async () => {
     const t = convexTest(schema, modules);
     const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
@@ -2455,7 +2637,7 @@ describe("durable installation repository reconciliation", () => {
     ).toBeUndefined();
     expect(
       terminalState.installation?.repositoryAccessReconciliationNextAttemptAt,
-    ).toBeUndefined();
+    ).toBeGreaterThanOrEqual(Date.now() + 60 * 60 * 1_000);
     expect(terminalState.scheduled).toBe(scheduledBefore + 1);
 
     const otherUser = await asUser(t, otherUserId);
@@ -2526,6 +2708,105 @@ describe("durable installation repository reconciliation", () => {
     expect(recovered?.repositoryAccessReconciliationPhase).toBeUndefined();
     expect(recovered?.repositoryAccessReconciliationFailure).toBeUndefined();
     expect(recovered?.repositoryAccessReconciliationFailedAt).toBeUndefined();
+  });
+
+  it("retries a failed reconciliation by itself with one attempt an hour", async () => {
+    vi.useFakeTimers();
+    const t = convexTest(schema, modules);
+    const installationId = 494;
+    const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+    await insertInstallation(t, ownerId, installationId);
+    const epoch = await t.mutation(
+      internal.github.internalMutation.startRepositoryAccessReconciliation,
+      { installationId, expectedAccessSuspendedAt: null },
+    );
+    if (epoch === null) throw new Error("reconciliation did not start");
+    const readInstallation = () =>
+      t.run(async (ctx) =>
+        ctx.db
+          .query("githubInstallations")
+          .withIndex("by_installation_id", (q) =>
+            q.eq("installationId", installationId),
+          )
+          .unique(),
+      );
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 503 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const runCron = async () => {
+      await t.mutation(
+        internal.github.internalMutation.recoverRepositoryAccessReconciliations,
+        {},
+      );
+      await t.finishAllScheduledFunctions(() => vi.advanceTimersToNextTimer());
+    };
+
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersToNextTimer());
+    expect(await readInstallation()).toMatchObject({
+      repositoryAccessReconciliationFailure: "github_request",
+    });
+
+    // Nothing runs before the hour is over.
+    fetchMock.mockClear();
+    await runCron();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(61 * 60 * 1_000);
+    await runCron();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await readInstallation()).toMatchObject({
+      repositoryAccessReconciliationFailure: "github_request",
+      repositoryRemovalPendingAt: expect.any(Number),
+    });
+
+    globalThis.fetch = vi.fn(async () =>
+      Response.json({ repositories: [] }),
+    ) as typeof fetch;
+    vi.advanceTimersByTime(61 * 60 * 1_000);
+    await runCron();
+    const recovered = await readInstallation();
+    expect(recovered?.repositoryRemovalPendingAt).toBeUndefined();
+    expect(recovered?.repositoryAccessReconciliationFailure).toBeUndefined();
+    expect(
+      recovered?.repositoryAccessReconciliationNextAttemptAt,
+    ).toBeUndefined();
+  });
+
+  it("stops retrying a failed reconciliation while the installation is being deleted", async () => {
+    vi.useFakeTimers();
+    const t = convexTest(schema, modules);
+    const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
+    await insertInstallation(t, ownerId, 493);
+    const readInstallation = () =>
+      t.run(async (ctx) =>
+        ctx.db
+          .query("githubInstallations")
+          .withIndex("by_installation_id", (q) => q.eq("installationId", 493))
+          .unique(),
+      );
+    const installation = await readInstallation();
+    if (!installation) throw new Error("installation not found");
+    await t.run((ctx) =>
+      ctx.db.patch(installation._id, {
+        repositoryAccessRemovalDeleteInstallation: true,
+        repositoryAccessReconciliationFailure: "network",
+        repositoryAccessReconciliationFailedAt: Date.now(),
+        repositoryAccessReconciliationNextAttemptAt: Date.now(),
+      }),
+    );
+
+    await t.mutation(
+      internal.github.internalMutation.recoverRepositoryAccessReconciliations,
+      {},
+    );
+
+    const held = await readInstallation();
+    expect(held?.repositoryAccessReconciliationFailure).toBe("network");
+    expect(held?.repositoryAccessReconciliationNextAttemptAt).toBeUndefined();
+    expect(
+      await t.run((ctx) =>
+        ctx.db.system.query("_scheduled_functions").collect(),
+      ),
+    ).toHaveLength(0);
   });
 
   it("retries when a successful GitHub response cannot be parsed as JSON", async () => {
@@ -2793,7 +3074,7 @@ describe("durable installation repository reconciliation", () => {
     vi.useFakeTimers();
     const t = convexTest(schema, modules);
     const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
-    await insertInstallation(t, ownerId, 600);
+    await insertInstallation(t, ownerId, 600, "User");
     const repositoryId = await insertLinkedRepository(t, ownerId, 600);
     await t.run(async (ctx) => {
       await ctx.db.patch(repositoryId, {
@@ -3452,7 +3733,7 @@ describe("signed installation webhook ownership binding", () => {
     const t = convexTest(schema, modules);
     const installationId = 329;
     const ownerId = await t.run(async (ctx) => ctx.db.insert("users", {}));
-    await insertInstallation(t, ownerId, installationId);
+    await insertInstallation(t, ownerId, installationId, "User");
     const repositoryId = await insertLinkedRepository(
       t,
       ownerId,

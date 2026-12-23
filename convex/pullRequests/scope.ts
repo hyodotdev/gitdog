@@ -40,7 +40,6 @@ export async function scopeFollowUp(
   access: VerifiedRepositoryAccess,
   pr: PullRequest,
   since: { headSha: string; mergeBaseSha: string },
-  verificationOnly: boolean,
 ): Promise<
   | {
       // Files that left the PR diff since the earlier review: a file the PR
@@ -54,7 +53,7 @@ export async function scopeFollowUp(
   const scope = await changedSince(access, since, pr);
   const candidate =
     scope &&
-    (await snapshot(access, pr, verificationOnly, {
+    (await snapshot(access, pr, {
       findingPaths: scope.paths,
     }));
   // The scope is only valid against the merge base it was built on.
@@ -93,7 +92,6 @@ export async function scopeFollowUp(
 export async function readReviewDiff(
   access: VerifiedRepositoryAccess,
   pr: PullRequest,
-  verificationOnly: boolean,
   run: {
     scoped: ReviewSnapshot | undefined;
     batched: boolean;
@@ -105,17 +103,17 @@ export async function readReviewDiff(
   if (scoped) return { data: scoped, batched };
   if (batched)
     return {
-      data: await snapshot(access, pr, verificationOnly, {
+      data: await snapshot(access, pr, {
         page,
         ...(batchScope ? { findingPaths: new Set(batchScope.paths) } : {}),
       }),
       batched,
     };
   try {
-    return { data: await snapshot(access, pr, verificationOnly), batched };
+    return { data: await snapshot(access, pr), batched };
   } catch (error) {
     if (!(error instanceof PullRequestDiffBudgetError)) throw error;
-    const paged = await snapshot(access, pr, verificationOnly, {
+    const paged = await snapshot(access, pr, {
       page,
       patches: error.patches,
     });

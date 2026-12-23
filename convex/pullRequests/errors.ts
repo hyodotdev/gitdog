@@ -85,6 +85,17 @@ export function isLifecycleChange(error: unknown): boolean {
   return cause instanceof Error && LIFECYCLE_CHANGES.has(cause.message);
 }
 
+/** Whether GitHub was unavailable or rate limited, so asking later may work. */
+export function isTransientGitHubFailure(error: unknown): boolean {
+  const cause = reviewFailureCause(error);
+  return (
+    cause instanceof GitHubAppRateLimitError ||
+    // How a request helper reports that its retryable attempts ran out.
+    (cause instanceof Error &&
+      / failed after \d+ attempts \(/.test(cause.message))
+  );
+}
+
 export class ReviewResponseFormatError extends Error {
   constructor() {
     super("Review response did not match the required JSON format");
@@ -351,7 +362,7 @@ const REVIEW_LIMIT_MESSAGES = [
   "Repository tree exceeds the review context limit",
   "Pull request diff exceeds the review budget; split this PR",
   "Review requires at least one changed file",
-  "Review covers at most 300 changed files; split this PR for complete coverage",
+  "Review covers fewer than 300 changed files; split this PR for complete coverage",
 ];
 
 function providerFailureReason(error: ChatProviderRequestError): string {

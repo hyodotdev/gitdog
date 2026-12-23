@@ -7,7 +7,7 @@ and CLI never store provider keys.
 
 ## Generation routing
 
-- Primary: **Claude Opus 5.5** (`claude-opus-5-5`) at `medium` effort, with
+- Primary: **Claude Opus 5.6** (`claude-opus-5-6`) at `medium` effort, with
   Anthropic's server-side refusal fallback.
 - Fallback: **GPT-6.2 Sol** (`gpt-6.2-sol`) at `high` reasoning effort through
   the OpenAI Responses API.
@@ -47,9 +47,11 @@ those keys instead of Gitdog's:
 - Each key runs the model and effort its owner chooses (web settings or
   `gitdog provider-keys model`), checked against the key when chosen and when
   the key is saved again. Anthropic: Claude Opus 5.5 (default, `medium`),
-  Sonnet 5.5 (`high`) or Haiku 5.5 (`medium`); OpenAI: GPT-6.1 Sol (default,
-  `high`; keys saved before 6.2 were checked against it) or GPT-6.2 Sol
-  (`high`).
+  Opus 5.6 (`medium`), Sonnet 5.6 (`medium`), Sonnet 5.5 (`high`) or
+  Haiku 5.5 (`medium`); OpenAI: GPT-6.1 Sol (default, `high`) or GPT-6.2 Sol
+  (`high`). The defaults stay on older models because keys saved without a
+  choice were checked against them. Opus 5.6 needs an Anthropic organization
+  that allows 30-day data retention.
   Efforts are `low`, `medium` or `high`: requests are not streamed and stop
   after two minutes (four or five in a pull request review), so Fable 5.1 and
   `xhigh`/`max` are not offered. Haiku 5.5 bills prompts over 100K tokens at
@@ -120,14 +122,16 @@ indexing costs no AI tokens.
 
 | Model             | Input per 1M tokens | Output per 1M tokens | Quota weight |
 | ----------------- | ------------------- | -------------------- | ------------ |
-| Claude Opus 5.5   | $4.00               | $20.00               | 2            |
+| Claude Opus 5.6   | $4.00               | $20.00               | 2            |
+| Claude Opus 5.5   | $4.00               | $20.00               | 2 (own keys) |
 | GPT-6.2 Sol       | $2.00               | $10.00               | 1            |
 | GPT-6.1 Sol       | $2.00               | $10.00               | 1            |
+| Claude Sonnet 5.6 | $2.00               | $10.00               | 1 (own keys) |
 | Claude Sonnet 5.5 | $2.00               | $10.00               | 1 (own keys) |
 | Claude Haiku 5.5  | $0.10               | $0.50                | own keys     |
 
 On Gitdog's keys, each provider token counts as its model's quota weight in
-Gitdog tokens: an Opus 5.5 call with 30K input and 5K output tokens uses 70K.
+Gitdog tokens: an Opus 5.6 call with 30K input and 5K output tokens uses 70K.
 Every reservation holds the highest weight a request could be routed to, so a
 call that falls back to Sol holds 2x but is charged 1x; once the Claude route
 ends, new reservations hold Sol's 1x. A call is charged the
@@ -139,7 +143,8 @@ Claude requests use prompt caching: the system prompt and tools of every
 request, and in a review's main loop the repository context and every source
 shown so far, which the loop resends each turn ahead of the turn's own state.
 Cached prompt tokens are recorded as the input tokens they cost: a cache write
-counts 1.25x and a read 0.05x on Opus 5.5 (0.1x on other Claude models),
+counts 1.25x and a read 0.05x on Opus and Sonnet 5.5 and 5.6 (0.1x on other
+Claude models),
 rounded up. Quota, cost and reservations therefore need no separate cache
 accounting. A reservation holds the request size plus a quarter of its
 cacheable prefix (tools, system prompt and any marked part), so that prefix
@@ -150,11 +155,12 @@ and an admin reconciling an ambiguous Claude attempt enters the equivalent
 input (`input + 1.25 x cache writes + read rate x cache reads`), not the raw
 `input_tokens`.
 
-A request Opus 5.5 declines may be served inside the same call by Anthropic's
-refusal fallback model (Claude Opus 5 or Opus 4.8, $5/$25), and later turns
+A request Opus 5.6 declines may be served inside the same call by Anthropic's
+refusal fallback model (Claude Opus 5.5 at $4/$20, or Opus 5 or Opus 4.8 at
+$5/$25), and later turns
 of that conversation go to the fallback model directly for a while. Whenever
 the response names another serving model, the usage row keeps
-`claude-opus-5-5` and its weight, since the reservation is bound to it, stores
+`claude-opus-5-6` and its weight, since the reservation is bound to it, stores
 the serving model as `servedModel`, and records its cost at that model's
 price.
 
@@ -162,7 +168,7 @@ Sol prompts above 272K input tokens use 2x input and 1.5x output pricing.
 OpenAI prompt caching is turned off (explicit mode with no breakpoint), since
 its automatic mode writes the whole prompt again whenever its end changes. If
 OpenAI still reports cache usage, it is recorded like Claude's: a write at
-1.25x and a read at 0.05x on GPT-6.2 Sol (0.1x on 6.1). Thinking tokens are included in the provider's output usage.
+1.25x and a read at 0.05x. Thinking tokens are included in the provider's output usage.
 See [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing)
 and [Sol pricing](https://developers.openai.com/api/docs/models/gpt-6.2-sol).
 
@@ -206,3 +212,11 @@ Token usage is recorded per request from the provider's own usage report:
 
 Model and pricing constants live in
 [`convex/_ai/config.ts`](../convex/_ai/config.ts).
+
+Before moving to a new model, add its price and weight there, list it in
+`GENERATION_MODELS` or `USER_KEY_MODELS`, and run
+`bun run test:e2e:models` ([e2e/README.md](../e2e/README.md)): it sends every
+offered model the request shapes Gitdog relies on. Claude rejects a turn whose
+earlier thinking was produced under another system prompt, tool list or
+history, so a conversation that sends thinking back must keep all three; to
+stop tool calls, pass `toolChoice: "none"` with the same tools.

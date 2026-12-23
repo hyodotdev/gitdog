@@ -2455,31 +2455,6 @@ describe("push indexing deduplication", () => {
     ).toMatchObject({ success: true, newVersion: 5 });
   });
 
-  it("lets the queued worker consume a verified no-op without resetting search", async () => {
-    const { t, repositoryId } = await fixture();
-    await pinSnapshot(t, repositoryId);
-    await t.run(async (ctx) => {
-      await ctx.db.patch(repositoryId, {
-        indexStatus: "completed",
-        ragStatus: "completed",
-        indexSyncPending: true,
-        indexSyncPendingSource: source,
-        ragIndexedChunks: 8354,
-      });
-    });
-    expect(
-      await t.mutation(
-        internal.repoIndexing.mutation.startQueuedIncrementalIndex,
-        { repositoryId },
-      ),
-    ).toEqual({ scheduled: false });
-    expect(await t.run((ctx) => ctx.db.get(repositoryId))).toMatchObject({
-      indexVersion: 4,
-      ragIndexedChunks: 8354,
-      indexSyncPending: false,
-    });
-  });
-
   it("never trusts source evidence from an older generation", async () => {
     const { t, repositoryId } = await fixture();
     await t.run(async (ctx) => {

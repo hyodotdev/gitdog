@@ -4,7 +4,7 @@ import type { Doc, Id } from "../../../../convex/_generated/dataModel";
 import { useParams, useNavigate } from "react-router";
 import { Helmet } from "react-helmet-async";
 import { Layout } from "../../../components/Layout";
-import { ChevronLeft, RefreshCw, Save, Trash2, X } from "lucide-react";
+import { ChevronLeft, RefreshCw, Save, Trash2 } from "lucide-react";
 import { SiGithub } from "@icons-pack/react-simple-icons";
 import { useState } from "react";
 import { showToast } from "../../../utils/signals/toast";
@@ -33,9 +33,12 @@ export function RepositorySettingsPage() {
     api.repositories.query.get,
     owner && repo ? { owner, repo } : "skip",
   );
+  const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false);
   const learningCount = useQuery(
     api.repoLearnings.query.countByRepository,
-    repository?._id ? { repositoryId: repository._id } : "skip",
+    showDisconnectConfirm && repository?._id
+      ? { repositoryId: repository._id }
+      : "skip",
   );
   const updateSettings = useMutation(api.repositories.mutation.updateSettings);
   const toggleActive = useMutation(api.repositories.mutation.toggleActive);
@@ -48,7 +51,6 @@ export function RepositorySettingsPage() {
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
 
@@ -109,7 +111,10 @@ export function RepositorySettingsPage() {
         repositoryId: repository._id,
         settings: currentSettings,
       });
-      setSettingsDraft(null);
+      // Keep edits made while this save was running.
+      setSettingsDraft((draft) =>
+        draft?.settings === currentSettings ? null : draft,
+      );
       showToast(t("repositories.settings.saveSuccess"), "success");
     } catch (err) {
       showToast(
@@ -124,7 +129,10 @@ export function RepositorySettingsPage() {
   const handleToggleActive = async () => {
     if (!isOwner || isGithubAccessRevoked || requiresReconnect) return;
     try {
-      await toggleActive({ repositoryId: repository._id });
+      await toggleActive({
+        repositoryId: repository._id,
+        isActive: !repository.isActive,
+      });
       showToast(
         repository.isActive
           ? t("repositories.settings.repositoryPaused")
@@ -953,6 +961,11 @@ export function RepositorySettingsPage() {
                   <li>
                     {t("repositories.settings.disconnectModal.warningIndex")}
                   </li>
+                  {learningCount === undefined && (
+                    <li>
+                      <LoadingIndicator />
+                    </li>
+                  )}
                   {learningCount !== undefined && learningCount > 0 && (
                     <li className="font-semibold">
                       {t(
@@ -984,6 +997,8 @@ export function RepositorySettingsPage() {
                   variant="danger"
                   size="lg"
                   onClick={handleDisconnect}
+                  // The warning must be complete before anyone confirms it.
+                  disabled={learningCount === undefined}
                   loading={disconnecting}
                   icon={!disconnecting && <Trash2 size={16} />}
                   className="flex-1"
@@ -995,61 +1010,17 @@ export function RepositorySettingsPage() {
           )}
 
           {/* Logs Modal */}
-          {showLogs && repository && (
-            <div
-              className={cn(
-                "fixed inset-0 bg-black/50 flex items-center justify-center z-50",
-                "dark:bg-white/10",
-              )}
-              onClick={() => setShowLogs(false)}
-            >
-              <div
-                className={cn(
-                  "bg-white w-full max-w-4xl max-h-[80vh] overflow-y-auto",
-                  "dark:bg-gray-900",
-                  "border border-gray-200",
-                  "dark:border-gray-800",
-                )}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div
-                  className={cn(
-                    "sticky top-0 bg-white",
-                    "dark:bg-gray-900",
-                    "border-b border-gray-200",
-                    "dark:border-gray-800",
-                    "p-6 flex items-center justify-between",
-                  )}
-                >
-                  <h2
-                    className={cn(
-                      "text-xl font-brand font-bold text-black",
-                      "dark:text-white",
-                    )}
-                  >
-                    {t("repositories.settings.logsModalTitle")}
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => setShowLogs(false)}
-                    aria-label={t("common.close")}
-                    className={cn(
-                      "text-gray-600 hover:text-black",
-                      "dark:text-gray-400 dark:hover:text-white",
-                    )}
-                  >
-                    <X size={24} />
-                  </button>
-                </div>
-                <div className={cn("p-6")}>
-                  <IndexingStatus
-                    repositoryId={repository._id}
-                    repositoryName={repository.githubRepo}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
+          <Modal
+            isOpen={showLogs}
+            onClose={() => setShowLogs(false)}
+            title={t("repositories.settings.logsModalTitle")}
+            className="max-w-4xl"
+          >
+            <IndexingStatus
+              repositoryId={repository._id}
+              repositoryName={repository.githubRepo}
+            />
+          </Modal>
         </div>
       </Layout>
     </>

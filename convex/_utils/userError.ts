@@ -16,6 +16,8 @@ export type UserErrorCode =
   | "REPOSITORY_ACCESS_REMOVED"
   | "REPOSITORY_UNAVAILABLE"
   | "REPOSITORY_VERIFICATION_FAILED"
+  | "REPOSITORY_WRITE_REQUIRED"
+  | "REPOSITORY_ACCESS_UNCONFIRMED"
   | "INSTALLATION_NOT_READY"
   | "RESPONSE_STYLE_TOO_LONG"
   | "PRO_REQUIRED"
@@ -29,6 +31,8 @@ export type UserErrorCode =
   | "OWNER_CANNOT_LEAVE"
   | "ACTION_NOT_PENDING"
   | "ACTION_STALE"
+  | "ASSISTANT_DISABLED"
+  | "TICKET_STATE_PENDING"
   | "REVIEW_CHANGES_UNSUPPORTED"
   | "REVIEW_NOT_FAILED"
   | "BOT_PULL_REQUEST"
@@ -39,4 +43,12 @@ export type UserErrorData = { code: UserErrorCode; message: string };
 
 export function userError(code: UserErrorCode, message: string): never {
   throw new ConvexError<UserErrorData>({ code, message });
+}
+
+/** GitHub did not say whether the installer may use a repository. */
+export function repositoryAccessUnconfirmed(): never {
+  userError(
+    "REPOSITORY_ACCESS_UNCONFIRMED",
+    "GitHub did not confirm your repository access. Try again shortly.",
+  );
 }

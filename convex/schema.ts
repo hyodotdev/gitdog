@@ -322,7 +322,6 @@ const applicationTables = {
     ])
     .index("by_ticket_action", ["ticketActionId"])
     .index("by_repository", ["repositoryId"])
-    .index("by_embedding_reservation", ["embeddingReservationKey"])
     .index("by_chat_reservation", ["chatReservationKey"]),
 
   // Per-user sums of tokenUsage rows grouped by the UTC hour of createdAt.
@@ -459,48 +458,7 @@ const applicationTables = {
     expiresAt: v.number(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  })
-    .index("by_reservation_key", ["reservationKey"])
-    .index("by_user_and_status", ["userId", "status"])
-    .index("by_user_status_and_created_at", ["userId", "status", "createdAt"])
-    .index("by_user_status_and_release_reason", [
-      "userId",
-      "status",
-      "releaseReason",
-    ])
-    .index("by_user_status_release_reason_and_provider_started_at", [
-      "userId",
-      "status",
-      "releaseReason",
-      "providerStartedAt",
-    ])
-    .index("by_user_status_and_expiration", ["userId", "status", "expiresAt"])
-    .index("by_user_status_settlement_and_expiration", [
-      "userId",
-      "status",
-      "settlementState",
-      "expiresAt",
-    ])
-    .index("by_user_status_and_provider_started_at", [
-      "userId",
-      "status",
-      "providerStartedAt",
-    ])
-    .index("by_subscription_status_and_period_start", [
-      "subscriptionId",
-      "status",
-      "quotaPeriodStart",
-    ])
-    .index("by_status_and_expiration", ["status", "expiresAt"])
-    .index("by_status_settlement_and_expiration", [
-      "status",
-      "settlementState",
-      "expiresAt",
-    ])
-    .index("by_settlement_state_and_recovery", [
-      "settlementState",
-      "settlementNextRecoveryAt",
-    ]),
+  }).index("by_user_and_status", ["userId", "status"]),
 
   // One durable hold per AI provider call. Every successful response is
   // finalized into exactly one tokenUsage row before downstream publication.
@@ -594,26 +552,7 @@ const applicationTables = {
   })
     .index("by_reservation_key", ["reservationKey"])
     .index("by_user_and_status", ["userId", "status"])
-    .index("by_user_status_and_created_at", ["userId", "status", "createdAt"])
-    .index("by_user_status_and_expiration", ["userId", "status", "expiresAt"])
-    .index("by_user_status_settlement_and_expiration", [
-      "userId",
-      "status",
-      "settlementState",
-      "expiresAt",
-    ])
-    .index("by_user_status_and_provider_started_at", [
-      "userId",
-      "status",
-      "providerStartedAt",
-    ])
     .index("by_user_key_source_and_status", ["userId", "keySource", "status"])
-    .index("by_user_key_source_status_and_expiration", [
-      "userId",
-      "keySource",
-      "status",
-      "expiresAt",
-    ])
     .index("by_user_key_source_status_settlement_and_expiration", [
       "userId",
       "keySource",
@@ -636,11 +575,6 @@ const applicationTables = {
       "subscriptionId",
       "status",
       "quotaPeriodStart",
-    ])
-    .index("by_subscription_status_and_period_end", [
-      "subscriptionId",
-      "status",
-      "quotaPeriodEnd",
     ])
     .index("by_status_and_expiration", ["status", "expiresAt"])
     .index("by_status_settlement_and_expiration", [
@@ -683,6 +617,10 @@ const applicationTables = {
     // reinstall never turns a manually paused repository back on.
     githubAccessRevokedAt: v.optional(v.number()),
     isActiveBeforeAccessRevocation: v.optional(v.boolean()),
+    // When GitHub first said that the owner of an organization installation
+    // cannot write to this repository; a second no pauses it (see
+    // github/ownerAccess.ts).
+    ownerAccessDeniedAt: v.optional(v.number()),
     // A missing installation row can only be repaired by an owner selecting
     // this exact immutable GitHub repository through a newly verified app
     // installation.
@@ -872,7 +810,6 @@ const applicationTables = {
       "disconnectCleanupPending",
       "updatedAt",
     ])
-    .index("by_index_status", ["indexStatus"])
     .index("by_active_and_index_status", ["isActive", "indexStatus"])
     .index("by_active_and_rag_status", ["isActive", "ragStatus"]),
 
@@ -935,6 +872,11 @@ const applicationTables = {
     githubInitialProcessingLeaseUntil: v.optional(v.number()),
     githubInitialProcessingScheduleId: v.optional(v.id("_scheduled_functions")),
     githubStateAttestationPending: v.optional(v.boolean()),
+    // Closing or deleting the ticket ended its first run before anything was
+    // posted, so reopening or restoring it starts the run over.
+    firstRunCutShort: v.optional(v.boolean()),
+    // When work started over today that no user's request limit counted.
+    uncountedRestarts: v.optional(v.array(v.number())),
     // Timestamps
     createdAt: v.number(),
     closedAt: v.optional(v.number()),
@@ -942,12 +884,9 @@ const applicationTables = {
   })
     .index("by_repository", ["repositoryId"])
     .index("by_user", ["userId"])
-    .index("by_github_repo", ["githubRepo"])
     .index("by_user_and_repo", ["userId", "githubRepo"])
     .index("by_user_and_status", ["userId", "status"])
     .index("by_user_repo_and_status", ["userId", "githubRepo", "status"])
-    .index("by_status", ["status"])
-    .index("by_created", ["createdAt"])
     .index("by_github_number", ["repositoryId", "githubNumber"])
     .index("by_initial_processing_expiration", [
       "githubInitialProcessingPending",
@@ -956,8 +895,7 @@ const applicationTables = {
     .index("by_initial_processing_lease", [
       "githubInitialProcessingPending",
       "githubInitialProcessingLeaseUntil",
-    ])
-    .index("by_github_repo_and_number", ["githubRepo", "githubNumber"]),
+    ]),
 
   // Live GitHub state tie-breaks are durable even when the corresponding
   // ticket row has not been created yet.
@@ -1139,8 +1077,7 @@ const applicationTables = {
     .index("by_status_and_execution_recovery_lease", [
       "status",
       "executionRecoveryLeaseUntil",
-    ])
-    .index("by_created", ["createdAt"]),
+    ]),
 
   // ============================================
   // GITHUB APP INSTALLATIONS
@@ -1177,10 +1114,11 @@ const applicationTables = {
     // user-installation association attestation.
     ownerGithubAccountId: v.string(),
     ownershipVerifiedAt: v.number(),
-    // Organization installations re-check daily that the owner can still write
-    // to a repository: when GitHub last answered, when it first said no, and
-    // when a second no paused the installation (see github/ownerAccess.ts).
+    // When GitHub last answered the daily owner check of an organization
+    // installation (see github/ownerAccess.ts).
     ownerAccessCheckedAt: v.optional(v.number()),
+    // Written only by the former check, which paused whole installations.
+    // Stored rows may hold them until a reconciliation releases them.
     ownerAccessDeniedAt: v.optional(v.number()),
     ownerAccessRevokedAt: v.optional(v.number()),
     accessSuspendedAt: v.optional(v.number()),
@@ -1227,7 +1165,6 @@ const applicationTables = {
   })
     .index("by_user", ["userId"])
     .index("by_installation_id", ["installationId"])
-    .index("by_user_and_installation", ["userId", "installationId"])
     .index("by_target_type_and_owner_access_checked_at", [
       "targetType",
       "ownerAccessCheckedAt",
@@ -1344,9 +1281,7 @@ const applicationTables = {
     embeddings: v.array(v.array(v.float64())),
     createdAt: v.number(),
     updatedAt: v.number(),
-  })
-    .index("by_reservation_key", ["reservationKey"])
-    .index("by_repository", ["repositoryId"]),
+  }).index("by_repository", ["repositoryId"]),
 
   // File content cache (stores actual file contents for chunking)
   repoFileBlobs: defineTable({
@@ -1359,8 +1294,7 @@ const applicationTables = {
   })
     .index("by_sha256", ["sha256"])
     .index("by_storage_id", ["storageId"])
-    .index("by_last_accessed", ["lastAccessedAt"])
-    .index("by_access_count", ["accessCount"]),
+    .index("by_last_accessed", ["lastAccessedAt"]),
 
   // File path to content mapping
   repoFileMap: defineTable({
@@ -1462,7 +1396,6 @@ const applicationTables = {
     updatedAt: v.number(),
   })
     .index("by_snapshot", ["snapshotId"])
-    .index("by_snapshot_and_identity", ["snapshotId", "identityKey"])
     .index("by_response_storage_id", ["responseStorageId"]),
 
   // Repository indexing logs (real-time progress updates)
@@ -1480,8 +1413,7 @@ const applicationTables = {
     createdAt: v.number(),
   })
     .index("by_repository", ["repositoryId"])
-    .index("by_repository_and_version", ["repositoryId", "indexVersion"])
-    .index("by_created_at", ["repositoryId", "createdAt"]),
+    .index("by_repository_and_version", ["repositoryId", "indexVersion"]),
 
   // ============================================
   // REPOSITORY LEARNINGS (AI knowledge from user interactions)
@@ -1512,17 +1444,6 @@ const applicationTables = {
     .index("by_repository", ["repositoryId"])
     .index("by_repository_and_idempotency", ["repositoryId", "idempotencyKey"])
     .index("by_repository_trust_key", ["repositoryTrustKey"])
-    .index("by_repository_trust_and_embedding_scope", [
-      "repositoryId",
-      "repositoryTrustKey",
-      "embeddingScopeKey",
-    ])
-    .index("by_repository_trust_and_public_embedding_scope", [
-      "repositoryId",
-      "repositoryTrustKey",
-      "publicEmbeddingScopeKey",
-    ])
-    .index("by_source_type", ["repositoryId", "sourceType"])
     .searchIndex("search_text", {
       searchField: "content",
       filterFields: [
@@ -1619,7 +1540,6 @@ const applicationTables = {
     .index("by_user", ["userId"])
     .index("by_refund_of_payment_log", ["refundOfPaymentLogId"])
     .index("by_status", ["status"])
-    .index("by_event_type", ["eventType"])
     .index("by_status_and_created", ["status", "createdAt"])
     .index("by_event_type_and_created", ["eventType", "createdAt"])
     .index("by_status_event_type_and_created", [
@@ -1628,20 +1548,12 @@ const applicationTables = {
       "createdAt",
     ])
     .index("by_admin_operation", ["adminOperationId"])
-    .index("by_lemon_squeezy_order", ["lemonSqueezyOrderId"])
     .index("by_order_event_status", [
       "lemonSqueezyOrderId",
       "eventType",
       "status",
     ])
-    .index("by_invoice_status", ["lemonSqueezyInvoiceId", "status"])
-    .index("by_event_id_status", ["lemonSqueezyEventId", "status"])
-    .index("by_subscription_event_status", [
-      "lemonSqueezySubscriptionId",
-      "eventType",
-      "status",
-    ])
-    .index("by_lemon_squeezy_subscription", ["lemonSqueezySubscriptionId"]),
+    .index("by_invoice_status", ["lemonSqueezyInvoiceId", "status"]),
 
   // Compact, non-PII idempotency tombstones are retained independently of
   // human-readable payment logs so an ancient provider replay cannot settle
@@ -1753,8 +1665,6 @@ const applicationTables = {
     createdAt: v.number(),
   })
     .index("by_created", ["createdAt"])
-    .index("by_status", ["status"])
-    .index("by_workflow_type", ["workflowType"])
     .index("by_status_and_created", ["status", "createdAt"])
     .index("by_workflow_type_and_created", ["workflowType", "createdAt"])
     .index("by_status_workflow_type_and_created", [
@@ -1762,9 +1672,7 @@ const applicationTables = {
       "workflowType",
       "createdAt",
     ])
-    .index("by_repository", ["repositoryId"])
-    .index("by_ticket", ["ticketId"])
-    .index("by_ticket_action", ["ticketActionId"]),
+    .index("by_repository", ["repositoryId"]),
 
   // ============================================
   // REPOSITORY MEMBERS (Team collaboration)
@@ -1791,6 +1699,8 @@ const applicationTables = {
       v.literal("issue"),
       v.literal("discussion"),
       v.literal("follow_up"),
+      // Work that started over without a known user (see restarts.ts).
+      v.literal("restart"),
     ),
     // "paused" marks the request that paused this user.
     outcome: v.union(v.literal("accepted"), v.literal("paused")),

@@ -37,6 +37,7 @@ import {
   calculateReadinessRetryDelay,
   getRepositoryAiReadiness,
   getReadinessRetryWindow,
+  isAssistantEnabled,
 } from "../repositories/aiReadiness";
 import {
   hasVerifiedActiveRepositoryInstallation,
@@ -49,7 +50,11 @@ import {
   requireCurrentAiLegalAttestation,
 } from "../_ai/legalAttestation";
 import { createMeteredProvider, ChatBillingError } from "../_ai/chatBilling";
-import { getProviderStartRetryWindow } from "../_ai/chatRecovery";
+import {
+  getProviderStartRetryWindow,
+  isReservationIdentityMismatch,
+  REPLAY_MISMATCH_MESSAGE,
+} from "../_ai/chatRecovery";
 import { getGitdogFollowUpFooter } from "../github/botIdentity";
 import {
   attachExecutionMarker,
@@ -58,19 +63,17 @@ import {
   CLAIMED_EXECUTION_RECOVERY_GRACE_MS,
   stripExecutionMarkers,
 } from "../ticketActions/executionRecovery";
+import { hasTicketContentChanged } from "../ticketActions/ownFormat";
 import { postTokenLimitNotice } from "../ticketActions/limitNotice";
+import {
+  isTicketClosed,
+  scheduleOutdatedTicketCheck,
+} from "../ticketActions/restarts";
 
 function getProviderRetryAttempt(attempt?: number): number {
   return attempt !== undefined && Number.isSafeInteger(attempt) && attempt >= 0
     ? attempt
     : 0;
-}
-
-function isReservationIdentityMismatch(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    error.message === "AI chat reservation identity mismatch"
-  );
 }
 
 export async function terminalizeConfirmedNotBilledInitialFailure(
@@ -256,7 +259,7 @@ export const processNewTicket = internalAction({
       return;
     }
 
-    if (ticket.status !== "open") {
+    if (isTicketClosed(ticket) || ticket.deletedAt !== undefined) {
       console.log("[processNewTicket] Ticket is no longer open, skipping");
       if (pendingActionId) {
         await failPendingGeneration(
@@ -299,10 +302,7 @@ export const processNewTicket = internalAction({
     }
 
     const isDiscussion = ticket.ticketType === "discussion";
-    const assistantEnabled = isDiscussion
-      ? repository.settings.discussionAssistantEnabled
-      : repository.settings.issueAssistantEnabled;
-    if (!assistantEnabled) {
+    if (!isAssistantEnabled(repository, ticket)) {
       console.log(
         `[processNewTicket] ${isDiscussion ? "Discussion" : "Issue"} Assistant is disabled, skipping`,
       );
@@ -321,9 +321,19 @@ export const processNewTicket = internalAction({
     const requireApproval = isDiscussion
       ? settings.requireApprovalForDiscussions
       : settings.requireApproval;
-    const shouldAutoFormat = isDiscussion
+    const autoFormatEnabled = isDiscussion
       ? settings.autoFormatDiscussion
       : settings.autoFormatIssue;
+    // A run that starts over, such as after an edit or on a reopened ticket,
+    // keeps a format that is still waiting or being redone with feedback.
+    const shouldAutoFormat =
+      autoFormatEnabled &&
+      (processingStage !== "start" ||
+        args.formatActionId !== undefined ||
+        !(await ctx.runQuery(
+          internal.ticketActions.internalQuery.hasOpenFormat,
+          { ticketId: args.ticketId },
+        )));
     const shouldAutoAnswer = isDiscussion
       ? settings.autoAnswerDiscussionQuestions
       : settings.autoAnswerQuestions;
@@ -804,10 +814,7 @@ export const processNewTicket = internalAction({
           return;
         }
         if (args.replayReservationKey && isReservationIdentityMismatch(error)) {
-          await failPendingGeneration(
-            formatActionId,
-            "Ticket content changed after the AI result was generated",
-          );
+          await failPendingGeneration(formatActionId, REPLAY_MISMATCH_MESSAGE);
           return;
         }
         throw error;
@@ -968,7 +975,7 @@ export const processNewTicket = internalAction({
       );
       if (
         !latestTicketBeforeAnswer ||
-        latestTicketBeforeAnswer.status !== "open"
+        isTicketClosed(latestTicketBeforeAnswer)
       ) {
         console.log(
           "[processNewTicket] Ticket is no longer open before answer analysis",
@@ -1129,10 +1136,7 @@ export const processNewTicket = internalAction({
           return;
         }
         if (args.replayReservationKey && isReservationIdentityMismatch(error)) {
-          await failPendingGeneration(
-            answerActionId,
-            "Ticket content changed after the AI result was generated",
-          );
+          await failPendingGeneration(answerActionId, REPLAY_MISMATCH_MESSAGE);
           return;
         }
         throw error;
@@ -1152,7 +1156,7 @@ export const processNewTicket = internalAction({
         }),
       ]);
 
-      if (!ticketAfterAnalysis || ticketAfterAnalysis.status !== "open") {
+      if (!ticketAfterAnalysis || isTicketClosed(ticketAfterAnalysis)) {
         await failPendingGeneration(
           answerActionId,
           "Ticket changed or closed during AI analysis",
@@ -1160,9 +1164,11 @@ export const processNewTicket = internalAction({
         return;
       }
 
-      const ticketContentChanged =
-        ticketAfterAnalysis.githubTitle !== issueTitle ||
-        (ticketAfterAnalysis.githubBody || "") !== rawIssueBody;
+      const ticketContentChanged = await hasTicketContentChanged(
+        ctx,
+        ticketAfterAnalysis,
+        { title: issueTitle, body: rawIssueBody },
+      );
       const readinessAfterAnalysis = repositoryAfterAnalysis
         ? getRepositoryAiReadiness(repositoryAfterAnalysis)
         : null;
@@ -1410,7 +1416,10 @@ export const executeAutoApprovedAction = internalAction({
     let terminalPreflightFailure = false;
     let ticketAction: Doc<"ticketActions"> | null = null;
     let ticket: Doc<"tickets"> | null;
-    const failTerminalPreflight = async (message: string): Promise<void> => {
+    const failTerminalPreflight = async (
+      message: string,
+      ticketClosed = false,
+    ): Promise<void> => {
       if (!ticketAction) return;
       terminalPreflightFailure = await ctx.runMutation(
         internal.ticketActions.internalMutation.failExecutionAttempt,
@@ -1419,6 +1428,7 @@ export const executeAutoApprovedAction = internalAction({
           mode: "auto_approved",
           expectedProposalVersion: ticketAction.proposalVersion,
           errorMessage: message,
+          ticketClosed,
         },
       );
     };
@@ -1481,7 +1491,15 @@ export const executeAutoApprovedAction = internalAction({
       ) {
         const message =
           "Ticket content changed after this suggestion was generated. Regenerate it before execution.";
-        await failTerminalPreflight(message);
+        // Storing an edit ends this action and keeps its question, so until
+        // then only look again later.
+        const awaitsEditWebhook =
+          liveTicket.state === "open" &&
+          ticket.githubTitle === originalTitle &&
+          (ticket.githubBody ?? "") === originalBody;
+        if (!awaitsEditWebhook)
+          await failTerminalPreflight(message, liveTicket.state !== "open");
+        await scheduleOutdatedTicketCheck(ctx, ticket, liveTicket);
         throw new Error(message);
       }
 
@@ -1549,6 +1567,17 @@ export const executeAutoApprovedAction = internalAction({
         ticket.repositoryId,
       );
       ({ owner, repo, token } = verifiedAccess);
+
+      // The ticket can change during the access lookup above.
+      const publication = await ctx.runMutation(
+        internal.ticketActions.internalMutation.checkClaimedResponseBeforeWrite,
+        {
+          actionId: args.actionId,
+          expectedClaimedAt: executionClaim.claimedAt,
+          expectedProposalVersion: ticketAction.proposalVersion,
+        },
+      );
+      if (!publication.ready) return;
 
       // Execute action based on type
       if (
@@ -1639,19 +1668,6 @@ export const executeAutoApprovedAction = internalAction({
             ticketAction.proposedChanges,
           ),
         );
-
-        if (ticketAction.actionType !== "tag_maintainers") {
-          const publication = await ctx.runMutation(
-            internal.ticketActions.internalMutation
-              .checkClaimedResponseBeforeWrite,
-            {
-              actionId: args.actionId,
-              expectedClaimedAt: executionClaim.claimedAt,
-              expectedProposalVersion: ticketAction.proposalVersion,
-            },
-          );
-          if (!publication.ready) return;
-        }
 
         // Use appropriate API based on ticket type
         let commentId: string | number;

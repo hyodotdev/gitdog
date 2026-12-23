@@ -9,6 +9,10 @@ const modules = {
   "../../../convex/_generated/api.ts": () =>
     import("../../../convex/_generated/api"),
   "../../../convex/users/query.ts": () => import("../../../convex/users/query"),
+  "../../../convex/users/action.ts": () =>
+    import("../../../convex/users/action"),
+  "../../../convex/users/mutation.ts": () =>
+    import("../../../convex/users/mutation"),
 };
 
 describe("users.query.getProfile", () => {
@@ -54,5 +58,42 @@ describe("users.query.getProfile", () => {
 
     const current = await signedIn.query(api.users.query.getCurrentUser, {});
     expect(current?.profile).not.toHaveProperty("lastLoginAt");
+  });
+});
+
+describe("users.action.ensureProfile", () => {
+  it("refreshes an existing profile after a GitHub rename and keeps the rest", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run(async (ctx) => {
+      const userId = await ctx.db.insert("users", {
+        name: "renamed",
+        image: "https://avatars.example/renamed",
+      });
+      await ctx.db.insert("userProfiles", {
+        userId,
+        githubUsername: "old",
+        displayName: "old",
+        bio: "Kept",
+        termsAcceptedVersion: "1",
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      return userId;
+    });
+
+    await (await asUser(t, userId)).action(api.users.action.ensureProfile, {});
+
+    const profiles = await t.run((ctx) =>
+      ctx.db.query("userProfiles").collect(),
+    );
+    expect(profiles).toEqual([
+      expect.objectContaining({
+        githubUsername: "renamed",
+        displayName: "renamed",
+        avatarUrl: "https://avatars.example/renamed",
+        bio: "Kept",
+        termsAcceptedVersion: "1",
+      }),
+    ]);
   });
 });

@@ -33,7 +33,7 @@ export const myQuery = query({
     const result = await ctx.db
       .query("tableName")
       .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+      .take(100); // 무제한 .collect() 금지
 
     return result;
   },
@@ -81,13 +81,13 @@ import { v } from "convex/values";
 
 export const myInternalMutation = internalMutation({
   args: {
-    userId: v.string(), // string으로 받고 내부에서 캐스팅
+    userId: v.id("users"),
   },
   handler: async (ctx, args) => {
     // 인증 체크 불필요 (서버에서만 호출)
 
     await ctx.db.insert("tableName", {
-      userId: args.userId as Id<"users">,
+      userId: args.userId,
       createdAt: Date.now(),
     });
   },

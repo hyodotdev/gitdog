@@ -1,6 +1,6 @@
 import { action, internalAction, type ActionCtx } from "../_generated/server";
 import { getAuthUserId } from "../_utils/auth";
-import { userError } from "../_utils/userError";
+import { repositoryAccessUnconfirmed, userError } from "../_utils/userError";
 import { api, internal } from "../_generated/api";
 import { v } from "convex/values";
 import {
@@ -10,11 +10,14 @@ import {
   getInstallationToken,
   getDiscussion,
   getIssue,
+  readInstallerWriteAccess,
+  GitHubRefusalError,
 } from "./helpers";
 import { normalizeGitHubRepositoryEmbeddingMetadata } from "../repositories/embeddingPolicy";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
   getCanonicalGitHubRepositoryFullNameKey,
+  isPublicGitHubRepository,
   resolveVerifiedRepositoryAccess,
 } from "./repositoryIdentity";
 import { INSTALLATION_WEBHOOK_STATE_MAX_RETRY_COUNT } from "./webhookAccessStateAttestation";
@@ -30,8 +33,9 @@ import {
 
 const RECONCILIATION_PAGE_SIZE = 50;
 const REPOSITORY_REMOVAL_BATCH_SIZE = 50;
-const TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT = 6;
-const TICKET_STATE_RECONCILIATION_MAX_RETRY_DELAY_MS = 60 * 1_000;
+// About a minute of quick retries; later ones slow down to once an hour.
+const TICKET_STATE_RECONCILIATION_QUICK_RETRY_COUNT = 6;
+const TICKET_STATE_RECONCILIATION_MAX_RETRY_DELAY_MS = 60 * 60 * 1_000;
 const GITHUB_REPOSITORY_REQUEST_TIMEOUT_MS = 30_000;
 class PermanentRepositoryRemovalPayloadError extends Error {
   constructor(
@@ -54,6 +58,47 @@ interface GitHubRepo {
   updated_at: string;
   fork: boolean;
   private: boolean;
+  visibility?: string;
+}
+
+/**
+ * Leave out the private repositories the installer cannot write to, and those
+ * GitHub gives no answer for, which make the list incomplete. Costs one
+ * account lookup and one permission request per private repository; public
+ * ones have nothing to hide, and connecting checks them.
+ */
+async function withoutInaccessibleRepositories(
+  ctx: ActionCtx,
+  installationId: number,
+  token: string,
+  repositories: GitHubRepo[],
+): Promise<{ repositories: GitHubRepo[]; incomplete?: true }> {
+  const privateRepositories = repositories.filter(
+    (repo) => !isPublicGitHubRepository(repo),
+  );
+  if (privateRepositories.length === 0) return { repositories };
+  const installation = await ctx.runQuery(
+    internal.github.internalQuery.getInstallationByInstallationId,
+    { installationId },
+  );
+  const access =
+    installation &&
+    (await readInstallerWriteAccess(
+      token,
+      installation,
+      privateRepositories.map((repo) => repo.full_name),
+    ));
+  if (!access) repositoryAccessUnconfirmed();
+
+  const hidden = new Set(
+    privateRepositories
+      .filter((_, index) => access[index] !== "granted")
+      .map((repo) => repo.id),
+  );
+  return {
+    repositories: repositories.filter((repo) => !hidden.has(repo.id)),
+    ...(access.includes("unknown") ? { incomplete: true } : {}),
+  };
 }
 
 async function revokeUnavailableInstallationAccess(
@@ -247,24 +292,29 @@ export const reconcileTicketWebhookState = internalAction({
       }
     } catch (error) {
       if (!job) return;
-      const retryCount = Math.min(
-        Math.max(0, job.retryCount),
-        TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT,
-      );
-      const delayMs = Math.min(
-        TICKET_STATE_RECONCILIATION_MAX_RETRY_DELAY_MS,
-        1_000 * 2 ** Math.min(retryCount, 8),
-      );
+      // A deleted or transferred issue whose own event was missed. A new one
+      // can also be missing for a moment, so this counts after the retries.
+      if (
+        error instanceof GitHubRefusalError &&
+        error.isGone &&
+        job.retryCount >= TICKET_STATE_RECONCILIATION_QUICK_RETRY_COUNT
+      ) {
+        await ctx.runMutation(
+          internal.tickets.internalMutation.closeMissingTicket,
+          { jobId: job._id, expectedGeneration: args.expectedGeneration },
+        );
+        return;
+      }
       await ctx.runMutation(
         internal.tickets.internalMutation.scheduleTicketStateAttestationRetry,
         {
           jobId: job._id,
           expectedGeneration: args.expectedGeneration,
-          retryCount: Math.min(
-            retryCount + 1,
-            TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT,
+          retryCount: job.retryCount + 1,
+          delayMs: Math.min(
+            TICKET_STATE_RECONCILIATION_MAX_RETRY_DELAY_MS,
+            1_000 * 2 ** job.retryCount,
           ),
-          delayMs,
           errorMessage:
             error instanceof Error
               ? error.message
@@ -786,6 +836,8 @@ async function listUserRepositoriesPage(
 ): Promise<{
   repositories: UserRepositoryListItem[];
   continueCursor: string | null;
+  // GitHub gave no answer for some repositories, which are left out.
+  incomplete?: true;
 }> {
   const userId = await getAuthUserId(ctx);
   if (!userId) {
@@ -949,16 +1001,22 @@ async function listUserRepositoriesPage(
         })
       : getNextInstallationCursor();
 
-  const repositories = rawRepositories
-    .filter(
+  const { repositories, incomplete } = await withoutInaccessibleRepositories(
+    ctx,
+    installation.installationId,
+    accessToken,
+    rawRepositories.filter(
       (repo) =>
         !repo.fork &&
         !connectedRepoSet.has(repo.id) &&
         repo.id === (reconnectTarget?.githubRepositoryId ?? repo.id) &&
         Number.isSafeInteger(repo.id) &&
         repo.id > 0,
-    )
-    .map((repo) => ({
+    ),
+  );
+
+  return {
+    repositories: repositories.map((repo) => ({
       id: repo.id,
       name: repo.name,
       fullName: repo.full_name,
@@ -972,9 +1030,10 @@ async function listUserRepositoriesPage(
       accountLogin: installation.accountLogin,
       accountType: installation.accountType,
       reconciliationPending: false,
-    }));
-
-  return { repositories, continueCursor };
+    })),
+    continueCursor,
+    ...(incomplete ? { incomplete } : {}),
+  };
 }
 
 export const listUserRepositories = action({

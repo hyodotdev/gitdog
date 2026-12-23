@@ -87,6 +87,33 @@ describe("search_code pagination", () => {
     expect(result).not.toContain("src/client.ts");
   });
 
+  it("matches a file pattern without a slash in any folder", async () => {
+    const runQuery = vi
+      .fn()
+      .mockResolvedValueOnce({ indexVersion: 3 })
+      .mockResolvedValueOnce({
+        chunks: [
+          chunk("src/deep/client.ts", "const target = true;"),
+          chunk("src/deep/client.kt", "val target = true"),
+        ],
+        cursor: null,
+        hasMore: false,
+      })
+      .mockResolvedValueOnce({ indexVersion: 3 });
+
+    const result = await executeTool(
+      { runQuery } as unknown as ActionCtx,
+      "repository-id" as Id<"repositories">,
+      {
+        name: "search_code",
+        input: { pattern: "target", file_pattern: "*.ts" },
+      },
+    );
+
+    expect(result).toContain("src/deep/client.ts");
+    expect(result).not.toContain("client.kt");
+  });
+
   it("returns partial exact matches and stops at the scan bound", async () => {
     let pageNumber = 0;
     const runQuery = vi.fn(async (_query, args: Record<string, unknown>) => {

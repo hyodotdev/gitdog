@@ -84,7 +84,7 @@ export type IncrementalIndexEligibility =
   { allowed: true } | { allowed: false; reason: string };
 
 export type IncrementalIndexEligibilityOptions = {
-  /** Manual sync may retry an initial/file index that previously failed. */
+  /** Pushes, the daily sync, and manual sync may retry a failed file index. */
   allowFailedIndexRecovery?: boolean;
   /** Manual sync may replace file or RAG work with no recent heartbeat. */
   allowStaleIndexRecovery?: boolean;

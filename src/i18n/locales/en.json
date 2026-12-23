@@ -91,9 +91,9 @@
       "pausedDescription": "Indexing and automation are paused by the repository owner.",
       "pausedTip": "Activate the repository from settings when you are ready to resume indexing and automation.",
       "accessRevokedTitle": "GitHub Access Removed",
-      "accessRevokedDescription": "Gitdog can no longer access this repository. Restore repository access in the GitHub App before indexing or automation can resume.",
+      "accessRevokedDescription": "Gitdog can no longer access this repository, or you can no longer write to it on GitHub. Restore the access before indexing or automation can resume.",
       "accessRevokedDescriptionReadOnly": "Gitdog can no longer access this repository. Ask the repository owner to restore access in the GitHub App.",
-      "accessRevokedTip": "Restore repository access in GitHub App settings before retrying indexing.",
+      "accessRevokedTip": "Restore the GitHub App's access to this repository, or your write access to it, before retrying indexing.",
       "reconnectTitle": "Reconnect Repository",
       "reconnectDescription": "The GitHub App installation must be reconnected. Select this repository again to restore verified access.",
       "reconnectDescriptionReadOnly": "The GitHub App installation must be reconnected. Ask the repository owner to restore access.",
@@ -198,7 +198,8 @@
         "syncQueued": "New changes queued; the current index will finish first.",
         "stalledHelp": "Open repository details to check recovery or retry indexing.",
         "failed": "Failed",
-        "featuresEnabled": "{{count}} features enabled",
+        "featuresEnabled_one": "{{count}} feature enabled",
+        "featuresEnabled_other": "{{count}} features enabled",
         "actionsThisMonth": "{{count}} actions this month",
         "settings": "Settings →"
       },
@@ -217,6 +218,7 @@
       "loadingRepos": "Loading repositories...",
       "searchPlaceholder": "Search repositories...",
       "noReposFound": "No repositories found",
+      "listIncomplete": "Some private repositories may be missing because GitHub didn't confirm your access to them. Refresh the page to try again.",
       "connect": "Connect →",
       "install": {
         "title": "Install Gitdog GitHub App",
@@ -281,7 +283,7 @@
       "logsModalTitle": "Repository Indexing Logs",
       "paused": "Paused",
       "githubAccessRemoved": "GitHub access removed",
-      "githubAccessRemovedDescription": "Gitdog can no longer access this repository. Restore repository access in the GitHub App before activating or syncing it.",
+      "githubAccessRemovedDescription": "Gitdog can no longer access this repository, or you can no longer write to it on GitHub. Restore the access before activating or syncing it.",
       "manageGithubAccess": "Manage GitHub access",
       "reconnectRequired": "Reconnect required",
       "reconnectDescription": "Reconnect this repository through a verified GitHub App installation before Gitdog can sync or automate it.",
@@ -386,8 +388,8 @@
         "enabled": "Review new pull requests, then re-review on request",
         "description": "Inspect changed code, related implementation and repository guidance. Report only evidence-backed defects. Draft and bot-authored pull requests, including Dependabot, are skipped to protect your token quota.",
         "approval": "Approve before posting",
-        "approvalDescription": "Review proposals in Tickets before Gitdog posts inline comments on GitHub. A review with no findings posts right away. It approves the pull request when the author has write access to the repository, every changed file was reviewed and no Gitdog review thread is open; other authors get the same clean review as a comment. A later push, including updating the branch, withdraws that approval until a requested review approves again.",
-        "limitations": "Gitdog approves a pull request only when its author has write access to the repository and a review finds no issues in fully reviewed changes. It never blocks merging, runs code, or claims tests passed. Reviews cover up to 300 changed files within bounded context. Pull requests with more than 60 files or a large diff are reviewed in batches and get one combined comment; incomplete coverage is shown on the ticket.",
+        "approvalDescription": "Review proposals in Tickets before Gitdog posts inline comments on GitHub. A review with no findings posts right away. It approves the pull request when the author has write access to the repository, every changed file was reviewed, no review thread is open and no reviewer is requesting changes; other authors get the same clean review as a comment. A later push, including updating the branch, withdraws that approval until a requested review approves again.",
+        "limitations": "Gitdog approves a pull request only when its author has write access to the repository and a review finds no issues in fully reviewed changes. It never blocks merging, runs code, or claims tests passed. Reviews cover pull requests with fewer than 300 changed files, within bounded context. Pull requests with more than 60 files or a large diff are reviewed in batches and get one combined comment; incomplete coverage is shown on the ticket.",
         "commands": "After the first review, comment on the pull request: {{mention}} review (changes since the last review), {{mention}} full review (the whole pull request), {{mention}} resolve (resolve Gitdog's threads) or {{mention}} help. The CLI runs the same with gitdog reviews request, request --full and resolve. Repository owners, members and collaborators can run them all, the pull request author only review and help, and someone who sends more than 10 an hour or 40 a day is paused for a day.",
         "permissions": "Check GitHub App permissions",
         "suggestions": "Include commit suggestions",
@@ -424,6 +426,7 @@
       "description": "When issues or discussions are created in your connected repositories, they will appear here"
     },
     "pendingActionCount": "{{count}} pending",
+    "scanLimited": "Only your newest tickets were checked, so older matches may be missing.",
     "viewOnGitHub": "View on GitHub",
     "actionTypes": {
       "format": "Format Issue",
@@ -545,7 +548,8 @@
     "noFeaturesEnabled": "No features enabled",
     "featureLabels": {
       "issueAssistant": "Issue Assistant",
-      "discussionAssistant": "Discussion Assistant"
+      "discussionAssistant": "Discussion Assistant",
+      "pullRequestReviews": "Pull Request Reviews"
     },
     "upgrade": {
       "button": "View plans",
@@ -621,7 +625,7 @@
       "errors": {
         "format": "This does not look like an {{provider}} API key.",
         "rejected": "{{provider}} rejected this API key.",
-        "noModelAccess": "This {{provider}} API key has no access to the chosen model.",
+        "noModelAccess": "This {{provider}} API key has no access to the chosen model. Choose another model.",
         "reenter": "This API key can no longer be read. Enter it again.",
         "unavailable": "{{provider}} could not check this API key right now. Try again shortly.",
         "rateLimited": "Too many API key checks. Try again in a few minutes.",
@@ -727,7 +731,7 @@
     "month": "month",
     "currentPlan": "Current Plan",
     "recommended": "Recommended",
-    "downgrade": "Downgrade",
+    "manageSubscription": "Manage subscription",
     "upgradeToPro": "Upgrade to Pro",
     "getStarted": "Get Started",
     "checkoutRefused": {
@@ -907,7 +911,9 @@
       "REPOSITORY_CLEANUP_PENDING": "This repository is still being disconnected. Try again in a minute.",
       "REPOSITORY_ACCESS_REMOVED": "The GitHub App no longer has access to this repository. Reconnect it first.",
       "REPOSITORY_UNAVAILABLE": "This repository is no longer available.",
-      "REPOSITORY_VERIFICATION_FAILED": "Gitdog couldn't verify repository access through the GitHub App installation. Check the installation and try again.",
+      "REPOSITORY_VERIFICATION_FAILED": "Gitdog couldn't verify your access to this repository. Check the GitHub App installation and your write access on GitHub, then try again.",
+      "REPOSITORY_WRITE_REQUIRED": "You need write access to this repository on GitHub to connect it.",
+      "REPOSITORY_ACCESS_UNCONFIRMED": "GitHub didn't confirm your repository access. Try again shortly.",
       "INSTALLATION_NOT_READY": "The GitHub App installation is not ready. Check the installation and try again.",
       "RESPONSE_STYLE_TOO_LONG": "A response style is too long. Shorten it and try again.",
       "PRO_REQUIRED": "A Pro subscription is required to invite members.",
@@ -921,6 +927,8 @@
       "OWNER_CANNOT_LEAVE": "The repository owner can't leave the repository.",
       "ACTION_NOT_PENDING": "This action is no longer waiting for approval.",
       "ACTION_STALE": "The ticket changed after this suggestion was generated. Regenerate it before approval.",
+      "ASSISTANT_DISABLED": "Turn on the assistant in this repository's settings to request changes. The proposal is still waiting.",
+      "TICKET_STATE_PENDING": "Gitdog is checking this ticket's state on GitHub. Try again in a minute.",
       "REVIEW_CHANGES_UNSUPPORTED": "Reject this review and push a new commit to request a fresh review.",
       "REVIEW_NOT_FAILED": "Only a failed review can be rechecked.",
       "BOT_PULL_REQUEST": "Gitdog does not review pull requests opened by bots.",
@@ -1213,7 +1221,7 @@
       "description": "Terms of Service for Gitdog - AI-powered GitHub assistant",
       "heading": "Terms of Service",
       "companyInfo": "Hyo Dev",
-      "lastUpdated": "Last updated: November 18, 2026",
+      "lastUpdated": "Last updated: December 23, 2026",
       "intro": "Welcome to Gitdog, an AI-powered GitHub assistant platform provided by Hyo Dev (\"we\", \"our\", \"us\"). By using our service, you agree to these Terms of Service.",
       "section1": {
         "title": "1. Acceptance of Terms",
@@ -1302,7 +1310,7 @@
       },
       "section10": {
         "title": "10. Termination",
-        "description": "We may suspend or terminate your access to the service if you violate these terms. You may also cancel your account at any time through your profile settings."
+        "description": "We may suspend or terminate your access to the service if you violate these terms. You may cancel a Pro subscription at any time on the Lemon Squeezy customer page (https://app.lemonsqueezy.com/my-orders). To cancel your account, contact us at the email address in section 13."
       },
       "section11": {
         "title": "11. Changes to Terms",

@@ -53,7 +53,7 @@ export const codebaseTools: ToolDefinition[] = [
         pattern: {
           type: "string",
           description:
-            "Text or regex pattern to search for (e.g., 'function handleWebhook', 'class UserProfile', 'TODO')",
+            "Exact text to search for, not a regex (e.g., 'function handleWebhook', 'class UserProfile', 'TODO')",
         },
         file_pattern: {
           type: "string",

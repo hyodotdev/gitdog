@@ -1,4 +1,4 @@
-import { useState, ReactNode, useEffect, useId, useRef } from "react";
+import { useState, ReactNode, useId } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "../../utils/cn";
 
@@ -38,22 +38,11 @@ export function Accordion({
   bordered = true,
 }: AccordionProps) {
   const [internalExpanded, setInternalExpanded] = useState(defaultExpanded);
-  const [contentHeight, setContentHeight] = useState<number | undefined>(
-    undefined,
-  );
-  const contentRef = useRef<HTMLDivElement>(null);
   const contentId = useId();
 
   // Support both controlled and uncontrolled modes
   const isControlled = controlledExpanded !== undefined;
   const isExpanded = isControlled ? controlledExpanded : internalExpanded;
-
-  // Measure content height for animation
-  useEffect(() => {
-    if (contentRef.current) {
-      setContentHeight(contentRef.current.scrollHeight);
-    }
-  }, [children, isExpanded]);
 
   const handleToggle = () => {
     const newExpanded = !isExpanded;
@@ -97,20 +86,20 @@ export function Accordion({
         {headerRight && <div className="ml-auto">{headerRight}</div>}
       </button>
 
-      {/* Content - Collapsible with animation */}
+      {/* Collapsed content is inert, so the keyboard cannot reach it */}
       <div
         id={contentId}
-        ref={contentRef}
+        inert={!isExpanded}
         className={cn(
-          "overflow-hidden transition-[max-height,opacity] duration-200 ease-in-out",
-          contentClassName,
+          "grid transition-[grid-template-rows,opacity] duration-200 ease-in-out",
+          isExpanded
+            ? "grid-rows-[1fr] opacity-100"
+            : "grid-rows-[0fr] opacity-0",
         )}
-        style={{
-          maxHeight: isExpanded ? contentHeight : 0,
-          opacity: isExpanded ? 1 : 0,
-        }}
       >
-        {children}
+        <div className="min-h-0 min-w-0 overflow-hidden">
+          <div className={contentClassName}>{children}</div>
+        </div>
       </div>
     </div>
   );

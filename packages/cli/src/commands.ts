@@ -1271,11 +1271,11 @@ export function createProgram(
   service(
     reviews,
     "resolve <ticket-id>",
-    "Resolve every Gitdog review thread (@gitdogai resolve)",
+    "Resolve Gitdog's review threads (@gitdogai resolve)",
     "action",
     "pullRequests/action:command",
     ([ticketId]) => ({ ticketId, command: "resolve" }),
-    "Resolve every Gitdog review thread on this pull request?",
+    "Resolve Gitdog's review threads on this pull request?",
   );
   service(
     reviews,

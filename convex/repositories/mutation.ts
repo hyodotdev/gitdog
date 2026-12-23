@@ -27,6 +27,7 @@ import {
 import {
   getRepositoryNameQuarantineFullName,
   readCanonicalRepositoryNameMatches,
+  renameTicketsWithRepository,
 } from "./nameIdentity";
 import { readRepositoriesByUserAndGitHubRepositoryId } from "./immutableIdentity";
 import {
@@ -35,6 +36,7 @@ import {
   CLAIMED_EXECUTION_RECOVERY_TTL_MS,
   DISCONNECT_EXECUTION_RECONCILIATION_TTL_MS,
 } from "../ticketActions/executionRecovery";
+import { resumeTicketStateAttestations } from "../tickets/internalMutation";
 import { userError } from "../_utils/userError";
 
 async function reactivateInstallationReconnect(
@@ -65,6 +67,7 @@ async function reactivateInstallationReconnect(
     repository.indexTreeSnapshotId,
   );
 
+  await renameTicketsWithRepository(ctx, repository, args.githubRepo);
   const now = Date.now();
   const shouldReactivate = repository.isActiveBeforeAccessRevocation === true;
   const indexVersion = repository.indexVersion + 1;
@@ -97,6 +100,7 @@ async function reactivateInstallationReconnect(
     isActive: shouldReactivate,
     githubAccessRevokedAt: undefined,
     isActiveBeforeAccessRevocation: undefined,
+    ownerAccessDeniedAt: undefined,
     githubInstallationReconnectRequired: undefined,
     githubAccessRestoreIndexPending: undefined,
     githubAccessRestoreIndexNextAttemptAt: undefined,
@@ -145,6 +149,7 @@ async function reactivateInstallationReconnect(
     indexProgressAt: now,
     updatedAt: now,
   });
+  if (shouldReactivate) await resumeTicketStateAttestations(ctx, repository);
   await ctx.db.insert("repoIndexingLogs", {
     repositoryId: repository._id,
     indexVersion,
@@ -594,6 +599,7 @@ export const toggleActive = mutation({
           expectedIndexVersion: activationVersion,
         },
       );
+      await resumeTicketStateAttestations(ctx, repo);
       if (repo.settings.pullRequestReviewsEnabled === true)
         await reviewOpenPullRequests(ctx, repo);
     }
@@ -868,6 +874,20 @@ export const continueRepositoryDisconnectCleanup = internalMutation({
         )
         .first();
       if (!ticket) {
+        const stateChecks = await ctx.db
+          .query("ticketStateAttestationJobs")
+          .withIndex("by_target", (q) =>
+            q
+              .eq("installationId", repository.installationId)
+              .eq("githubRepositoryId", repository.githubRepositoryId),
+          )
+          .take(DISCONNECT_CLEANUP_BATCH_SIZE);
+        for (const check of stateChecks) await ctx.db.delete(check._id);
+        if (stateChecks.length === DISCONNECT_CLEANUP_BATCH_SIZE) {
+          await ctx.db.patch(args.repositoryId, { updatedAt: Date.now() });
+          await scheduleDisconnectCleanup(ctx, args.repositoryId);
+          return { completed: false, processed: stateChecks.length };
+        }
         await advanceDisconnectCleanup(ctx, args.repositoryId, "history");
         return { completed: false, processed: 0 };
       }

@@ -47,12 +47,12 @@
     "prepack": "bun run build"
   },
   "dependencies": {
-    "commander": "^15.0.0",
-    "convex": "^1.51.0"
+    "commander": "^15.1.0",
+    "convex": "^1.52.0"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
-    "prettier": "^3.9.10",
+    "@types/node": "^22.20.8",
+    "prettier": "^3.10.3",
     "typescript": "~6.0.3"
   }
 }

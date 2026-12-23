@@ -72,8 +72,8 @@ it as a recommendation instead of editing `package.json`.
 Drop dependencies nothing imports:
 
 ```bash
-grep -rn --include='*.ts' --include='*.tsx' '<package-name>' src convex test
-# zero hits across all three -> bun remove <package-name>
+git grep -n '<package-name>' -- . ':!bun.lock'
+# only package.json left, and no script or config uses it -> bun remove <package-name>
 ```
 
 ### 4. Handle the two things that always break after an update
@@ -148,6 +148,7 @@ new bundle for a string only the new code contains.
 - `bun run check` = `typecheck + lint + format:check`. Tests and build are separate.
 - The pre-commit hook already runs lint-staged + typecheck + test. Never bypass
   it with `--no-verify`.
-- `bun audit` runs in CI as a non-blocking `security` job.
-- There is no Renovate or Dependabot config — this command is the dependency
-  freshness process.
+- `bun audit` runs in the CI `security` job and fails it on any advisory that
+  `.github/workflows/ci.yml` does not ignore.
+- Dependabot opens grouped update PRs each month (`.github/dependabot.yml`).
+  Merge or close those PRs before updating the same packages here.

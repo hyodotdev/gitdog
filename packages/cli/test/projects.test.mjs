@@ -212,6 +212,25 @@ test("project creation follows all available pages and uses immutable GitHub IDs
   );
 });
 
+test("connecting a repository missing from an incomplete list says to try again", async () => {
+  const connect = async (incomplete) => {
+    const api = {
+      async call(_kind, path, args) {
+        if (path === "repositories/query:get") return null;
+        return args.cursor
+          ? { repositories: [], continueCursor: null }
+          : { repositories: [], continueCursor: "2", ...incomplete };
+      },
+    };
+    await new ProjectContext(api, new CaptureUi()).connect("owner/repo");
+  };
+  await assert.rejects(connect({ incomplete: true }), {
+    message:
+      "GitHub didn't confirm your access to this repository. Try again shortly.",
+  });
+  await assert.rejects(connect({}), /github install/);
+});
+
 test("pagination detects repeated cursors instead of looping forever", async () => {
   const api = {
     async call() {

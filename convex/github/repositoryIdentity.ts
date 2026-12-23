@@ -59,6 +59,14 @@ export function parseCanonicalGitHubRepositoryFullName(fullName: string): {
   return { owner, repo };
 }
 
+/** Internal repositories are not public, whatever `private` says. */
+export function isPublicGitHubRepository(repository: {
+  private?: unknown;
+  visibility?: unknown;
+}): boolean {
+  return repository.private === false && repository.visibility !== "internal";
+}
+
 export function getCanonicalGitHubRepositoryFullNameKey(
   fullName: string,
 ): string {
@@ -69,6 +77,7 @@ export function getCanonicalGitHubRepositoryFullNameKey(
 export function isVerifiedActiveInstallationForRepository(
   repository: Doc<"repositories">,
   installation: Doc<"githubInstallations"> | null,
+  { allowPaused = false }: { allowPaused?: boolean } = {},
 ): installation is Doc<"githubInstallations"> {
   return (
     installation !== null &&
@@ -77,7 +86,7 @@ export function isVerifiedActiveInstallationForRepository(
     isGitHubInstallationReady(installation) &&
     repository.githubAccessRevokedAt === undefined &&
     repository.disconnectCleanupPending !== true &&
-    repository.isActive === true &&
+    (allowPaused || repository.isActive === true) &&
     Number.isSafeInteger(repository.githubRepositoryId) &&
     repository.githubRepositoryId > 0
   );
@@ -114,14 +123,37 @@ export async function hasVerifiedActiveRepositoryInstallation(
   );
 }
 
+/** The current full name of a repository, read by its immutable ID. */
+export async function readGitHubRepositoryFullName(
+  token: string,
+  githubRepositoryId: number,
+): Promise<string> {
+  const repository =
+    await fetchGitHubAppJsonWithRetry<GitHubRepositoryIdentity>(
+      `https://api.github.com/repositories/${githubRepositoryId}`,
+      token,
+      "GitHub repository identity lookup",
+    );
+  if (
+    repository.id !== githubRepositoryId ||
+    typeof repository.full_name !== "string"
+  ) {
+    throw new Error("GitHub repository identity no longer matches");
+  }
+  parseCanonicalGitHubRepositoryFullName(repository.full_name);
+  return repository.full_name;
+}
+
 /**
  * Resolve a repository through its immutable GitHub ID using the installation
  * token that is about to perform the external request. Never trust a stored
- * mutable owner/name for ticket reads or writes.
+ * mutable owner/name for ticket reads or writes. Only withdrawing Gitdog's own
+ * approval may pass allowPaused; everything else stops when the owner pauses.
  */
 export async function resolveVerifiedRepositoryAccess(
   ctx: ActionCtx,
   repositoryId: Id<"repositories">,
+  options: { allowPaused?: boolean } = {},
 ): Promise<VerifiedRepositoryAccess> {
   const repository = await ctx.runQuery(
     internal.repositories.internalQuery.getById,
@@ -135,7 +167,13 @@ export async function resolveVerifiedRepositoryAccess(
     internal.github.internalQuery.getVerifiedInstallationByInstallationId,
     { installationId: repository.installationId },
   );
-  if (!isVerifiedActiveInstallationForRepository(repository, installation)) {
+  if (
+    !isVerifiedActiveInstallationForRepository(
+      repository,
+      installation,
+      options,
+    )
+  ) {
     throw new Error("Repository installation access is not active");
   }
 
@@ -152,19 +190,10 @@ export async function resolveVerifiedRepositoryAccess(
     appId,
     privateKey,
   );
-  const liveRepository =
-    await fetchGitHubAppJsonWithRetry<GitHubRepositoryIdentity>(
-      `https://api.github.com/repositories/${githubRepositoryId}`,
-      token,
-      "GitHub repository identity lookup",
-    );
-  if (
-    liveRepository.id !== githubRepositoryId ||
-    typeof liveRepository.full_name !== "string" ||
-    liveRepository.full_name.trim().length === 0
-  ) {
-    throw new Error("GitHub repository identity no longer matches");
-  }
+  const githubRepo = await readGitHubRepositoryFullName(
+    token,
+    githubRepositoryId,
+  );
 
   const [currentRepository, currentInstallation] = await Promise.all([
     ctx.runQuery(internal.repositories.internalQuery.getById, {
@@ -180,6 +209,7 @@ export async function resolveVerifiedRepositoryAccess(
     !isVerifiedActiveInstallationForRepository(
       currentRepository,
       currentInstallation,
+      options,
     ) ||
     currentRepository.installationId !== installation.installationId ||
     currentRepository.userId !== repository.userId ||
@@ -188,7 +218,6 @@ export async function resolveVerifiedRepositoryAccess(
     throw new Error("Repository installation access changed during request");
   }
 
-  const githubRepo = liveRepository.full_name;
   const { owner, repo } = parseCanonicalGitHubRepositoryFullName(githubRepo);
   return {
     repository: currentRepository,

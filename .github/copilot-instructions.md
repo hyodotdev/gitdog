@@ -26,7 +26,6 @@
       webhook.ts
     ticketActions/
       query.ts
-      mutation.ts
       action.ts
   ```
 

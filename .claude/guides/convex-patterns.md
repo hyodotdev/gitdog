@@ -250,10 +250,11 @@ const subscription = await ctx.db
 ```typescript
 // Webhook에서 internal mutation 호출
 await ctx.runMutation(
-  internal.subscriptions.internalMutation.addPurchasedTokens,
+  internal.subscriptions.internalMutation.fulfillTokenPackOrder,
   {
     userId,
-    tokensToAdd: 2_200_000,
+    orderId,
+    // ...
   },
 );
 ```

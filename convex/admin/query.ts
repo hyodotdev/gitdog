@@ -195,7 +195,7 @@ export const listAiLogsByTicket = query({
   },
 });
 
-const AI_LOG_STATS_LIMIT = 500;
+const AI_LOG_STATS_LIMIT = 100;
 
 export const getAiLogStats = query({
   args: {},

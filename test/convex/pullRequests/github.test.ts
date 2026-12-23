@@ -230,7 +230,7 @@ describe("authoritative PR snapshots", () => {
           added("src/c.ts"),
         ]),
       );
-      const data = await readContinuationDiff(access, pr, false, {
+      const data = await readContinuationDiff(access, pr, {
         leftoverPaths: ["src/c.ts", "src/a.ts"],
       });
       expect(data.files.map((f) => f.filename)).toEqual([
@@ -257,7 +257,7 @@ describe("authoritative PR snapshots", () => {
         .mockResolvedValue(
           `diff --git a/ios/Sound.swift b/ios/Sound.swift\n--- a/ios/Sound.swift\n+++ b/ios/Sound.swift\n${added(7_000, "line ")}\n`,
         );
-      const { data, batched } = await readReviewDiff(access, pr, false, {
+      const { data, batched } = await readReviewDiff(access, pr, {
         scoped: undefined,
         batched: false,
         page: 1,
@@ -783,8 +783,7 @@ describe("authoritative PR snapshots", () => {
       diff([file]),
     );
     expect(
-      (await snapshot(access, pr, false, { findingPaths: new Set(["a.ts"]) }))
-        .files,
+      (await snapshot(access, pr, { findingPaths: new Set(["a.ts"]) })).files,
     ).toEqual([file]);
   });
   it("keeps a renamed file whose old name is in scope", async () => {
@@ -800,8 +799,7 @@ describe("authoritative PR snapshots", () => {
       diff([renamed, other]),
     );
     expect(
-      (await snapshot(access, pr, false, { findingPaths: new Set(["a.ts"]) }))
-        .files,
+      (await snapshot(access, pr, { findingPaths: new Set(["a.ts"]) })).files,
     ).toEqual([renamed]);
   });
   it("rejects an empty or missing diff", async () => {
@@ -843,14 +841,14 @@ describe("authoritative PR snapshots", () => {
       .spyOn(helpers, "fetchGitHubAppJsonWithRetry")
       .mockResolvedValue(diff(files));
     await expect(
-      snapshot(access, pr, false, {
+      snapshot(access, pr, {
         findingPaths: new Set([files[100].filename]),
       }),
     ).resolves.toMatchObject({ files: [files[100]], changedFiles: 101 });
-    await expect(
-      snapshot(access, pr, false, { page: 7 }),
-    ).resolves.toMatchObject({ files: files.slice(96, 101) });
-    await expect(snapshot(access, pr, false, { page: 8 })).rejects.toThrow(
+    await expect(snapshot(access, pr, { page: 7 })).resolves.toMatchObject({
+      files: files.slice(96, 101),
+    });
+    await expect(snapshot(access, pr, { page: 8 })).rejects.toThrow(
       "incomplete",
     );
     // A diff over 60 files is reviewed in batches.
@@ -928,6 +926,33 @@ describe("PR webhook routing", () => {
       pull_request: { number: 12 },
     });
     expect(runAfter).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["synchronize", 1],
+    ["reopened", 1],
+    ["opened", 0],
+    ["closed", 0],
+    ["edited", 0],
+  ])("looks for a stale approval on %s without reviews", async (action, n) => {
+    for (const repo of [
+      { settings: { pullRequestReviewsEnabled: false }, isActive: true },
+      { settings: { pullRequestReviewsEnabled: true }, isActive: false },
+    ]) {
+      const runAfter = vi.fn();
+      await handlePullRequestEvent(
+        {
+          runQuery: vi.fn().mockResolvedValue(repo),
+          scheduler: { runAfter },
+        } as unknown as ActionCtx,
+        {
+          action,
+          repository: { id: 123 },
+          installation: { id: 42 },
+          pull_request: { number: 12 },
+        },
+      );
+      expect(runAfter).toHaveBeenCalledTimes(n);
+    }
   });
   it("routes by installation and immutable ID without trusting PR content or head", async () => {
     const runQuery = vi.fn().mockResolvedValue({
@@ -1024,6 +1049,10 @@ describe("resolving Gitdog review threads", () => {
     });
     // Only Gitdog's two open threads are resolved.
     expect(get).toHaveBeenCalledTimes(3);
+    // The newest threads are the ones still open on a long pull request.
+    expect(get.mock.calls[0][3]?.jsonBody).toMatchObject({
+      query: expect.stringContaining("reviewThreads(last:100)"),
+    });
   });
   it("fails when the threads cannot be read", async () => {
     vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry").mockResolvedValueOnce(

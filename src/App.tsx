@@ -1,11 +1,4 @@
-import {
-  Component,
-  lazy,
-  Suspense,
-  useEffect,
-  type ErrorInfo,
-  type ReactNode,
-} from "react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { useQuery } from "convex/react";
 import {
   BrowserRouter,
@@ -16,6 +9,7 @@ import {
 } from "react-router";
 import { HelmetProvider } from "react-helmet-async";
 import { useTranslation } from "react-i18next";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { ErrorContent, ErrorPage } from "./pages/error";
 import "./i18n";
 import { api } from "../convex/_generated/api";
@@ -97,29 +91,14 @@ function FullScreenLoading() {
   );
 }
 
-class AppErrorBoundary extends Component<
-  { children: ReactNode; fallback: ReactNode },
-  { hasError: boolean }
-> {
-  state = { hasError: false };
-
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-
-  componentDidCatch(error: unknown, info: ErrorInfo) {
-    console.error("[AppErrorBoundary]", error, info.componentStack);
-  }
-
-  render() {
-    return this.state.hasError ? this.props.fallback : this.props.children;
-  }
-}
-
 function RouteErrorBoundary({ children }: { children: ReactNode }) {
   const location = useLocation();
   return (
-    <AppErrorBoundary key={location.key} fallback={<ErrorPage />}>
+    <AppErrorBoundary
+      key={location.pathname}
+      resetKey={location.key}
+      fallback={<ErrorPage />}
+    >
       {children}
     </AppErrorBoundary>
   );

@@ -800,9 +800,13 @@ export async function findAiGuideFiles(
 
 /**
  * Simple glob pattern matching
- * Supports: *, **, ?, [abc]
+ * Supports: *, **, ?, [abc]. A pattern without a slash matches the file name
+ * in any folder.
  */
 function matchGlobPattern(path: string, pattern: string): boolean {
+  const target = pattern.includes("/")
+    ? path
+    : path.slice(path.lastIndexOf("/") + 1);
   let regexPattern = "";
 
   for (let index = 0; index < pattern.length; index++) {
@@ -837,5 +841,5 @@ function matchGlobPattern(path: string, pattern: string): boolean {
     regexPattern += character.replace(/[\\^$+?.()|{}]/g, "\\$&");
   }
 
-  return new RegExp(`^${regexPattern}$`).test(path);
+  return new RegExp(`^${regexPattern}$`).test(target);
 }

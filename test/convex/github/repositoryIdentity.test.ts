@@ -168,6 +168,32 @@ describe("verified repository request identity", () => {
     ).rejects.toThrow("changed during request");
   });
 
+  it("opens a paused repository only for a caller that allows it", async () => {
+    const t = convexTest(schema, modules);
+    const { installationDocId, repositoryId } = await insertFixture(t);
+    mockedFetch.mockResolvedValue({ id: 456, full_name: "owner/name" });
+    await t.run((ctx) => ctx.db.patch(repositoryId, { isActive: false }));
+    const allowed = () =>
+      resolveVerifiedRepositoryAccess(createActionContext(t), repositoryId, {
+        allowPaused: true,
+      });
+
+    await expect(
+      resolveVerifiedRepositoryAccess(createActionContext(t), repositoryId),
+    ).rejects.toThrow("not active");
+    expect((await allowed()).githubRepo).toBe("owner/name");
+
+    await t.run((ctx) =>
+      ctx.db.patch(repositoryId, { githubAccessRevokedAt: 1 }),
+    );
+    await expect(allowed()).rejects.toThrow("not active");
+    await t.run(async (ctx) => {
+      await ctx.db.patch(repositoryId, { githubAccessRevokedAt: undefined });
+      await ctx.db.patch(installationDocId, { accessSuspendedAt: 1 });
+    });
+    await expect(allowed()).rejects.toThrow();
+  });
+
   it("does not request a token while a removal job gates the installation", async () => {
     const t = convexTest(schema, modules);
     const { installationDocId, repositoryId } = await insertFixture(t);

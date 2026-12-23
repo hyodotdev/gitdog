@@ -2,7 +2,7 @@ import { reviewOpenPullRequests } from "../pullRequests/catchUp";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
-import type { Doc, Id } from "../_generated/dataModel";
+import type { Doc } from "../_generated/dataModel";
 import { internalMutation, type MutationCtx } from "../_generated/server";
 import { armIndexWatchdog } from "../repoIndexing/watchdog";
 import { scheduleRepositoryTreeSnapshotCleanup } from "../repoIndexing/treeSnapshot";
@@ -14,10 +14,15 @@ import {
 } from "../github/installationAccess";
 import { allocateRepositoryAccessReconciliationRevision } from "../github/internalMutation";
 import { REPOSITORY_ACCESS_RECONCILIATION_ATTEMPT_LEASE_MS } from "../github/repositoryAccessReconciliation";
-import { pauseRepositoryForAccessRemoval } from "./accessLifecycle";
+import {
+  awaitsOwnerCheck,
+  pauseRepositoryForAccessRemoval,
+} from "./accessLifecycle";
+import { resumeTicketStateAttestations } from "../tickets/internalMutation";
 import {
   getRepositoryNameQuarantineFullName,
   readCanonicalRepositoryNameMatches,
+  renameTicketsWithRepository,
 } from "./nameIdentity";
 import {
   readRepositoriesByInstallationAndGitHubRepositoryId,
@@ -164,7 +169,8 @@ async function quarantineRepositoryForNameReuse(
 /**
  * Let a live immutable identity claim its authoritative mutable name. A newer
  * active metadata revision may defer an older reconciliation, but stale rows
- * are fenced and moved off the canonical lookup key in this transaction.
+ * are fenced and moved off the canonical lookup key in this transaction. The
+ * caller stores the name when this returns true; the tickets follow it.
  */
 async function releaseRepositoryNameForAuthoritativeIdentity(
   ctx: MutationCtx,
@@ -198,6 +204,7 @@ async function releaseRepositoryNameForAuthoritativeIdentity(
   for (const conflict of conflicts) {
     await quarantineRepositoryForNameReuse(ctx, conflict);
   }
+  await renameTicketsWithRepository(ctx, repository, githubRepo);
   return true;
 }
 
@@ -349,6 +356,7 @@ async function restoreRepositoryFromLiveAccess(
     isActive: shouldReactivate,
     githubAccessRevokedAt: undefined,
     isActiveBeforeAccessRevocation: undefined,
+    ownerAccessDeniedAt: undefined,
     githubInstallationReconnectRequired: undefined,
     githubAccessRestoreIndexPending: shouldReactivate || undefined,
     githubAccessRestoreIndexNextAttemptAt: shouldReactivate ? now : undefined,
@@ -366,6 +374,7 @@ async function restoreRepositoryFromLiveAccess(
     indexIdentityVerifiedGithubRepo: undefined,
     updatedAt: now,
   });
+  if (shouldReactivate) await resumeTicketStateAttestations(ctx, repository);
   if (
     shouldReactivate &&
     repository.settings.pullRequestReviewsEnabled === true
@@ -404,7 +413,7 @@ export const deferAccessRestoreIndexRetry = internalMutation({
   },
 });
 
-/** Restore a previously connected repository after GitHub grants access again. */
+/** Restore a paused repository once GitHub says its owner can write to it. */
 export const restoreRepositoryAfterAccessAdded = internalMutation({
   args: {
     installationId: v.number(),
@@ -432,20 +441,32 @@ export const restoreRepositoryAfterAccessAdded = internalMutation({
       return [];
     }
 
-    const restored: Array<Id<"repositories">> = [];
-    const metadataRevision =
-      identityMatch.githubAccessRevokedAt === undefined
-        ? undefined
-        : await allocateRepositoryAccessReconciliationRevision(ctx);
-    if (
-      await restoreRepositoryFromLiveAccess(ctx, identityMatch, {
-        ...args,
-        metadataRevision,
-      })
-    ) {
-      restored.push(identityMatch._id);
+    const wasRevoked = identityMatch.githubAccessRevokedAt !== undefined;
+    const metadataRevision = wasRevoked
+      ? await allocateRepositoryAccessReconciliationRevision(ctx)
+      : undefined;
+    const shouldIndex = await restoreRepositoryFromLiveAccess(
+      ctx,
+      identityMatch,
+      { ...args, metadataRevision },
+    );
+    if (wasRevoked) {
+      // Nothing was read while it was paused; indexing reads them again.
+      await ctx.db.patch(identityMatch._id, {
+        githubVisibility: undefined,
+        licenseKey: undefined,
+        licenseSpdxId: undefined,
+      });
     }
-    return restored;
+    if (!shouldIndex) {
+      return [];
+    }
+    await ctx.scheduler.runAfter(
+      0,
+      internal.github.action.prepareRestoredRepositoryIndex,
+      { repositoryId: identityMatch._id },
+    );
+    return [identityMatch._id];
   },
 });
 
@@ -569,6 +590,18 @@ export const applyRepositoryAccessReconciliationPage = internalMutation({
         continue;
       }
 
+      if (awaitsOwnerCheck(installation, repository)) {
+        // Its owner may have lost access: note only that it is still there.
+        await ctx.db.patch(repository._id, {
+          installationId: args.installationId,
+          githubAccessReconciliationEpoch: args.epoch,
+          githubAccessReconciliationRevision: incomingRevision,
+          updatedAt: Date.now(),
+        });
+        applied += 1;
+        continue;
+      }
+
       const hasNewerWebhookMetadata =
         repository.githubMetadataRevision !== undefined &&
         (incomingRevision === undefined ||
@@ -689,6 +722,8 @@ export const finalizeRepositoryAccessReconciliation = internalMutation({
     installationId: v.number(),
     epoch: v.number(),
     paginationOpts: paginationOptsValidator,
+    // An earlier page met a repository that waits for the owner check.
+    needsOwnerCheck: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const installation = await getExactGitHubInstallation(
@@ -710,6 +745,7 @@ export const finalizeRepositoryAccessReconciliation = internalMutation({
         q.eq("installationId", args.installationId),
       )
       .paginate(args.paginationOpts);
+    let needsOwnerCheck = args.needsOwnerCheck ?? false;
     for (const repository of page.page) {
       if (
         repository.userId !== installation.userId ||
@@ -720,6 +756,10 @@ export const finalizeRepositoryAccessReconciliation = internalMutation({
           : repository.githubAccessReconciliationRevision !== undefined)
       ) {
         await pauseRepositoryForAccessRemoval(ctx, repository);
+        continue;
+      }
+      if (awaitsOwnerCheck(installation, repository)) {
+        needsOwnerCheck = true;
         continue;
       }
       const shouldIndex = await restoreRepositoryFromLiveAccess(
@@ -756,6 +796,7 @@ export const finalizeRepositoryAccessReconciliation = internalMutation({
             numItems: ACCESS_REMOVAL_PAGE_SIZE,
             cursor: page.continueCursor,
           },
+          needsOwnerCheck,
         },
       );
     } else {
@@ -778,6 +819,16 @@ export const finalizeRepositoryAccessReconciliation = internalMutation({
           : undefined,
         updatedAt: Math.max(Date.now(), installation.updatedAt + 1),
       });
+      if (needsOwnerCheck) {
+        await ctx.scheduler.runAfter(
+          0,
+          internal.github.ownerAccess.checkInstallationOwner,
+          {
+            installationId: args.installationId,
+            githubAccountId: installation.ownerGithubAccountId,
+          },
+        );
+      }
     }
     return { processed: page.page.length, complete: page.isDone, stale: false };
   },

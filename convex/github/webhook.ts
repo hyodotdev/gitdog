@@ -9,7 +9,7 @@ import {
   getDiscussionComments,
   getRepositoryMaintainers,
 } from "./helpers";
-import { isGitdogBot } from "./botIdentity";
+import { isGitdogBot, isGitdogBotAuthor } from "./botIdentity";
 import { normalizeGitHubRepositoryEmbeddingMetadata } from "../repositories/embeddingPolicy";
 import {
   resolveVerifiedRepositoryAccess,
@@ -509,7 +509,7 @@ type TicketEventTarget = {
  * The installation and repository of an issue or discussion event. A signed
  * event can still lack them, such as one sent to a repository webhook.
  */
-function readTicketEventTarget(
+export function readTicketEventTarget(
   payload: Record<string, unknown>,
 ): TicketEventTarget | null {
   const installationId = isRecord(payload.installation)
@@ -626,7 +626,7 @@ async function resolveCommentHistoryRepositoryAccess(
   repositoryId: Id<"repositories"> | undefined,
   expectedInstallationId: number,
   expectedGithubRepositoryId: number,
-): Promise<VerifiedRepositoryAccess> {
+): Promise<VerifiedRepositoryAccess | null> {
   if (
     repositoryId === undefined ||
     readPositiveSafeInteger(expectedInstallationId) === undefined ||
@@ -635,7 +635,15 @@ async function resolveCommentHistoryRepositoryAccess(
     throw new Error("Webhook repository identity is invalid");
   }
 
-  const access = await resolveVerifiedRepositoryAccess(ctx, repositoryId);
+  let access: VerifiedRepositoryAccess;
+  try {
+    access = await resolveVerifiedRepositoryAccess(ctx, repositoryId);
+  } catch {
+    // GitHub does not send the event again, so answer without the history.
+    // The answer itself verifies access before it reads or writes anything.
+    console.error("Failed to resolve access to the comment history");
+    return null;
+  }
   if (
     access.installation.installationId !== expectedInstallationId ||
     access.githubRepositoryId !== expectedGithubRepositoryId
@@ -968,8 +976,13 @@ export async function handleIssuesEvent(
     );
 
     console.log("Ticket creation scheduled successfully");
-  } else if (payload.action === "closed") {
-    // Handle issue closed - close the ticket
+  } else if (
+    payload.action === "closed" ||
+    payload.action === "deleted" ||
+    payload.action === "transferred"
+  ) {
+    // Close the ticket. A deleted or transferred issue can no longer be read
+    // from this repository, so the event itself attests that it is gone.
     console.log("Issue closed:", {
       githubRepositoryId: repository.id,
       issueNumber: issue.number,
@@ -985,6 +998,9 @@ export async function handleIssuesEvent(
         githubNumber: issue.number,
         ticketType: "issue",
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
+        ...(payload.action === "closed"
+          ? {}
+          : { githubStateAttestedAt: Date.now() }),
       },
     );
 
@@ -1122,15 +1138,17 @@ export async function handleIssueCommentEvent(
   }> = [];
 
   try {
-    const comments = await getIssueComments(
-      verifiedAccess.owner,
-      verifiedAccess.repo,
-      issue.number,
-      verifiedAccess.token,
-      {
-        limit: 6, // Get 6 to account for current comment
-      },
-    );
+    const comments = verifiedAccess
+      ? await getIssueComments(
+          verifiedAccess.owner,
+          verifiedAccess.repo,
+          issue.number,
+          verifiedAccess.token,
+          {
+            limit: 6, // Get 6 to account for current comment
+          },
+        )
+      : [];
 
     previousComments = comments
       .filter((c) => c.id !== comment.id) // Exclude current comment
@@ -1258,7 +1276,7 @@ export async function handleDiscussionEvent(
 
     console.log("Ticket creation scheduled successfully");
   } else if (payload.action === "closed" || payload.action === "deleted") {
-    // Handle discussion closed - close the ticket
+    // Close the ticket; as for issues, a deletion attests itself.
     console.log("Discussion closed:", {
       githubRepositoryId: repository.id,
       discussionNumber: discussion.number,
@@ -1274,6 +1292,9 @@ export async function handleDiscussionEvent(
         githubNumber: discussion.number,
         ticketType: "discussion",
         ...(githubStateUpdatedAt !== undefined ? { githubStateUpdatedAt } : {}),
+        ...(payload.action === "closed"
+          ? {}
+          : { githubStateAttestedAt: Date.now() }),
       },
     );
 
@@ -1495,16 +1516,18 @@ export async function handleDiscussionCommentEvent(
   }> = [];
 
   try {
-    const comments = await getDiscussionComments(
-      verifiedAccess.owner,
-      verifiedAccess.repo,
-      discussion.number,
-      verifiedAccess.token,
-      {
-        limit: 6, // Get 6 to account for current comment
-        currentCommentNodeId: comment.node_id,
-      },
-    );
+    const comments = verifiedAccess
+      ? await getDiscussionComments(
+          verifiedAccess.owner,
+          verifiedAccess.repo,
+          discussion.number,
+          verifiedAccess.token,
+          {
+            limit: 6, // Get 6 to account for current comment
+            currentCommentNodeId: comment.node_id,
+          },
+        )
+      : [];
 
     // Use node_id for comparison if available, otherwise use id
     const currentCommentId = comment.node_id || String(comment.id);
@@ -1517,7 +1540,7 @@ export async function handleDiscussionCommentEvent(
         body: c.body,
         author: c.author?.login || "unknown",
         authorRole: c.authorAssociation || "NONE",
-        isGitdogBot: isGitdogBot(c.author?.login),
+        isGitdogBot: isGitdogBotAuthor(c.author),
         createdAt: c.createdAt,
       }));
 

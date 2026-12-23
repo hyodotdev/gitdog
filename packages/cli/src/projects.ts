@@ -225,22 +225,27 @@ export class ProjectContext {
     return repository;
   }
 
-  async available(
-    reconnectRepositoryId?: string,
-  ): Promise<Record<string, unknown>[]> {
+  async available(reconnectRepositoryId?: string): Promise<{
+    repositories: Record<string, unknown>[];
+    // GitHub gave no answer for some repositories, which are left out.
+    incomplete: boolean;
+  }> {
     const repositories: Record<string, unknown>[] = [];
     const seen = new Set<string>();
+    let incomplete = false;
     let cursor: string | undefined;
     for (let page = 0; page < 500; page++) {
       const result = await this.api.call<{
         repositories: Record<string, unknown>[];
         continueCursor: string | null;
+        incomplete?: true;
       }>("action", "github/action:listUserRepositories", {
         ...(cursor ? { cursor } : {}),
         ...(reconnectRepositoryId ? { reconnectRepositoryId } : {}),
       });
       repositories.push(...result.repositories);
-      if (result.continueCursor === null) return repositories;
+      incomplete ||= result.incomplete === true;
+      if (result.continueCursor === null) return { repositories, incomplete };
       if (seen.has(result.continueCursor))
         throw new Error(
           "GitHub returned a repeated repository page. Try again later.",
@@ -265,13 +270,19 @@ export class ProjectContext {
       { owner, repo },
     );
     if (existing && !reconnectRepositoryId) return existing;
-    const available = await this.available(reconnectRepositoryId);
-    const matches = available.filter(
+    const { repositories, incomplete } = await this.available(
+      reconnectRepositoryId,
+    );
+    const matches = repositories.filter(
       (item) => String(item.fullName).toLowerCase() === name.toLowerCase(),
     );
+    if (matches.length === 0 && incomplete)
+      throw new Error(
+        "GitHub didn't confirm your access to this repository. Try again shortly.",
+      );
     if (matches.length !== 1)
       throw new Error(
-        `Repository ${name} is unavailable. Run npx gitdog@latest github install, then npx gitdog@latest github verify and npx gitdog@latest github recover. Check projects available.`,
+        `Repository ${name} is unavailable. Check that you have write access to it on GitHub. If you do, run npx gitdog@latest github install, then npx gitdog@latest github verify and npx gitdog@latest github recover. Check projects available.`,
       );
     const item = matches[0];
     if (typeof item.installationId !== "number" || typeof item.id !== "number")

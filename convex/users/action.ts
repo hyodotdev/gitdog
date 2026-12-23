@@ -2,6 +2,7 @@ import { action } from "../_generated/server";
 import { getAuthUserId } from "../_utils/auth";
 import { api, internal } from "../_generated/api";
 
+/** Create the caller's profile, or refresh it from their last GitHub sign-in. */
 export const ensureProfile = action({
   args: {},
   handler: async (ctx): Promise<void> => {
@@ -10,12 +11,7 @@ export const ensureProfile = action({
       return;
     }
 
-    // Check if profile exists
     const currentUser = await ctx.runQuery(api.users.query.getCurrentUser);
-
-    if (currentUser?.profile) {
-      return;
-    }
 
     if (!currentUser) {
       return;
@@ -31,7 +27,6 @@ export const ensureProfile = action({
       return;
     }
 
-    // Create profile
     await ctx.runMutation(internal.users.mutation.createOrUpdateProfile, {
       githubUsername,
       displayName: currentUser.name,

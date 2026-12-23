@@ -99,12 +99,14 @@ export function recordRead(
 }
 
 // Returns null for a source that cannot be shown: unsupported or too large.
+// A changed file is judged at head, so only its head read can leave it
+// unreviewed; its base version is context.
 export async function readOptionalContext(
   session: ReviewSession,
   path: string,
   ref: "head" | "base",
 ) {
-  const { unavailablePaths, unreadablePaths } = session;
+  const { args, unavailablePaths, unreadablePaths } = session;
   try {
     return await read(session, path, ref);
   } catch (error) {
@@ -117,8 +119,10 @@ export async function readOptionalContext(
       ].includes(cause.message);
     if (!(cause instanceof ReviewContextLimitError) && !unsupported)
       throw error;
-    unavailablePaths.add(path);
-    unreadablePaths.add(path);
+    if (ref === "head" || !args.files.some((f) => f.filename === path)) {
+      unavailablePaths.add(path);
+      unreadablePaths.add(path);
+    }
     return null;
   }
 }

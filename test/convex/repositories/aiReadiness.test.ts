@@ -31,6 +31,8 @@ describe("repository AI readiness", () => {
   it.each([
     { indexStatus: "pending" as const, ragStatus: "pending" as const },
     { indexStatus: "indexing" as const, ragStatus: "pending" as const },
+    { indexStatus: "pending" as const, ragStatus: "completed" as const },
+    { indexStatus: "indexing" as const, ragStatus: "completed" as const },
     { indexStatus: "completed" as const, ragStatus: "pending" as const },
     { indexStatus: "completed" as const, ragStatus: "indexing" as const },
   ])("marks transient index state as waiting: %o", (statuses) => {
@@ -85,6 +87,11 @@ describe("repository AI readiness", () => {
       ...currentRepositoryState,
       indexStatus: "failed" as const,
       ragStatus: "pending" as const,
+    },
+    {
+      ...currentRepositoryState,
+      indexStatus: "failed" as const,
+      ragStatus: "completed" as const,
     },
     {
       ...currentRepositoryState,

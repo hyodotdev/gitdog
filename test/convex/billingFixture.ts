@@ -14,6 +14,7 @@ type TestBackend = ReturnType<typeof convexTest>;
 export const DAY_MS = 24 * 60 * 60 * 1_000;
 export const PRO_VARIANT_ID = "9001";
 export const SMALL_PACK_VARIANT_ID = "9002";
+export const LARGE_PACK_VARIANT_ID = "9003";
 const WEBHOOK_SECRET = "billing-webhook-test-secret";
 
 /** Production-like billing environment; undo with vi.unstubAllEnvs(). */
@@ -21,7 +22,7 @@ export function stubBillingEnvironment(): void {
   vi.stubEnv("SITE_URL", "https://gitdog.dev");
   vi.stubEnv("LS_PRO_VARIANT_ID", PRO_VARIANT_ID);
   vi.stubEnv("LS_TOKEN_PACK_SMALL_VARIANT_ID", SMALL_PACK_VARIANT_ID);
-  vi.stubEnv("LS_TOKEN_PACK_LARGE_VARIANT_ID", "9003");
+  vi.stubEnv("LS_TOKEN_PACK_LARGE_VARIANT_ID", LARGE_PACK_VARIANT_ID);
   vi.stubEnv("LS_STORE_ID", "1001");
   vi.stubEnv("LS_TEST_MODE", "true");
   vi.stubEnv(

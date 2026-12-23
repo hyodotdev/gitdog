@@ -54,14 +54,20 @@ describe("provider-aware chat pricing", () => {
 
 describe("Claude and OpenAI generation pricing", () => {
   it("prices both current providers and rejects cross-provider model attribution", () => {
-    expect(getModelPricing("claude-opus-5-5", "anthropic")).toEqual({
-      inputPer1M: 4,
-      outputPer1M: 20,
-    });
-    expect(getModelPricing("claude-sonnet-5-5", "anthropic")).toEqual({
-      inputPer1M: 2,
-      outputPer1M: 10,
-    });
+    for (const model of ["claude-opus-5-6", "claude-opus-5-5"])
+      expect(getModelPricing(model, "anthropic")).toEqual({
+        inputPer1M: 4,
+        outputPer1M: 20,
+      });
+    for (const model of [
+      "claude-sonnet-5-6",
+      "claude-sonnet-5-5",
+      "claude-sonnet-5",
+    ])
+      expect(getModelPricing(model, "anthropic")).toEqual({
+        inputPer1M: 2,
+        outputPer1M: 10,
+      });
     expect(getModelPricing("gpt-6.1-sol", "openai")).toEqual({
       inputPer1M: 2,
       outputPer1M: 10,
@@ -72,6 +78,7 @@ describe("Claude and OpenAI generation pricing", () => {
     );
   });
   it("weighs Opus twice and reserves at the highest routed weight", () => {
+    expect(getChatModel("claude-opus-5-6", "anthropic").quotaWeight).toBe(2);
     expect(getChatModel("claude-opus-5-5", "anthropic").quotaWeight).toBe(2);
     expect(getChatModel("gpt-6.1-sol", "openai").quotaWeight).toBe(1);
     expect(getChatModel("gpt-6.2-sol", "openai").quotaWeight).toBe(1);
@@ -82,7 +89,7 @@ describe("Claude and OpenAI generation pricing", () => {
   });
   it("does not apply long-context pricing to Claude", () => {
     expect(
-      calculateChatCost(500_000, 0, 0, "claude-opus-5-5", "anthropic")
+      calculateChatCost(500_000, 0, 0, "claude-opus-5-6", "anthropic")
         .baseCostCents,
     ).toBeCloseTo(200);
   });

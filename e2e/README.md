@@ -39,3 +39,28 @@ and untrusted PR text. It does not read or write GitHub issues, PRs or comments.
 Settled usage, synthetic account/project data and temporary functions are cleaned
 up; unresolved provider usage is preserved for reconciliation. Reports include
 exact source fingerprints and per-request usage, with no credentials.
+
+## Model check
+
+`bun run test:e2e:models [model ids]` sends every model Gitdog can run, or the
+given ones, three fixed requests on the development deployment: a tool call,
+the answer after it with its reasoning sent back and tool calls no longer
+allowed, and a schema-constrained review. It costs a few cents, records no
+usage and sends no user data. Run it before moving to a new model, then
+compare review quality with `bun run test:e2e:recall`.
+
+## Review recall
+
+`bun run test:e2e:recall [PR numbers]` replays the reviewer on past commits of
+this repository where other reviewers later found issues, and reports how many
+of the files with those issues it raised a finding in. `e2e/recall/cases.json`
+holds 4 commits from PRs 25, 26 and 28 with 30 expected issues; without
+arguments all of them run. Titles are printed in the report because a file-level
+hit still needs a person to confirm it is the same issue.
+
+Each replay uses one model from start to finish and reports which: Claude until
+Gitdog's Claude access ends (`CLAUDE_API_ENDS_AT` in `convex/_ai/config.ts`),
+then OpenAI. These are full reviews with real, paid provider calls on the
+development deployment. The code is read from public GitHub through `gh`;
+nothing is written there. Compare the scores before and after a model or prompt
+change, and expect them to vary between runs.

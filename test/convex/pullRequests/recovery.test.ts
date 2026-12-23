@@ -6,8 +6,12 @@ import type {
   ChatMessage,
   ChatCompletionOptions,
 } from "../../../convex/_ai/model";
+import { reviewFailureKind } from "../../../convex/pullRequests/errors";
 import { reviewWithContext } from "../../../convex/pullRequests/workflow";
-import { getChatReservationLimits } from "../../../convex/_ai/chatBilling";
+import {
+  ChatBillingError,
+  getChatReservationLimits,
+} from "../../../convex/_ai/chatBilling";
 import { chatRequestBytes } from "../../../convex/_ai/requestSize";
 import {
   FINDING_REPLIES_RULE,
@@ -187,9 +191,9 @@ describe("bounded importing container preparation", () => {
           read: async (path) => (path === caller ? hidden : source),
         },
       );
-      await expect(promise).rejects.toThrow(
-        "not present in commit-pinned reads",
-      );
+      const result = await promise;
+      expect(result.findings).toEqual([]);
+      expect(result.excludedPaths).toEqual([file.filename]);
       expect(
         state(requests[0]).inspectedSource.some(
           (r: { path: string }) => r.path === caller,
@@ -402,11 +406,69 @@ describe("uncertain review candidates", () => {
     },
   );
 
-  it("does not use uncertainty to bypass the candidate count bound", async () => {
-    const { promise } = fixture([
-      stop(Array.from({ length: 9 }, () => uncertain)),
-    ]);
-    await expect(promise).rejects.toThrow("Invalid review result");
+  it("keeps the most severe eight findings of a longer answer", async () => {
+    const other = { ...file, filename: "src/other.ts" };
+    const inOther = (index: number) => ({
+      ...finding,
+      title: `${finding.title} ${index}`,
+      path: other.filename,
+      evidence: [{ ...finding.evidence[0], path: other.filename }],
+    });
+    const many = Array.from({ length: 8 }, (_, index) => inOther(index));
+    const severe = { ...finding, priority: "P1" as const };
+    const { promise } = fixture(
+      [
+        stop([uncertain, ...many, severe]),
+        verified(many.map((_, index) => `F${index + 1}`)),
+      ],
+      { files: [file, other] },
+    );
+    const result = await promise;
+    expect(result.findings).toEqual([severe, ...many.slice(0, 7)]);
+    // The finding left out keeps its file from reading as fully reviewed.
+    expect(result.excludedPaths).toEqual([other.filename]);
+  });
+
+  it("counts a file as reviewed when only its base version is too large", async () => {
+    const { promise, requests } = fixture(
+      [tool("read_file", { path: file.filename, ref: "base" }), stop()],
+      {
+        read: async (_path, ref) => {
+          if (ref === "base")
+            throw new Error("Review context is binary or too large");
+          return source;
+        },
+      },
+    );
+    const result = await promise;
+    expect(state(requests[1]).recentToolResults[0].status).toBe("unavailable");
+    expect(result.excludedPaths).toEqual([]);
+    expect(result.unreadablePaths).toEqual([]);
+    expect(result.reads.map((r) => r.path)).toEqual([file.filename]);
+  });
+
+  it("drops only the finding whose quote is not in the source", async () => {
+    const other = { ...file, filename: "src/other.ts" };
+    const misquoted = {
+      ...finding,
+      path: other.filename,
+      evidence: [
+        {
+          path: other.filename,
+          ref: "head" as const,
+          quote: "This contract was never present in the source.",
+        },
+      ],
+    };
+    const { promise, requests } = fixture(
+      [stop([misquoted, finding]), verified()],
+      { files: [file, other], paths: [file.filename, other.filename] },
+    );
+    const result = await promise;
+    expect(result.findings).toEqual([finding]);
+    expect(result.excludedPaths).toEqual([other.filename]);
+    expect(result.reads.map((r) => r.path)).toEqual([file.filename]);
+    expect(requests).toHaveLength(2);
   });
 
   const suggestion = {
@@ -447,13 +509,14 @@ describe("uncertain review candidates", () => {
     expect((await promise).findings).toEqual([supported]);
   });
 
-  it("still rejects a malformed suggestion at the suggestion confidence", async () => {
+  it("keeps a confident finding without its malformed suggestion", async () => {
     const { promise } = fixture([
       stop([{ ...finding, suggestion: { startLine: 99 } } as never]),
+      verified(),
     ]);
-    await expect(promise).rejects.toThrow(
-      "Unsafe suggestion range or replacement",
-    );
+    const result = await promise;
+    expect(result.findings).toEqual([finding]);
+    expect(result.excludedPaths).toEqual([]);
   });
 
   it.each([true, false])(
@@ -530,19 +593,18 @@ describe("uncertain review candidates", () => {
     expect(requests[8][0].content).toContain("Commit suggestions are disabled");
   });
 
-  it("still rejects a confident suggestion that does not match the source", async () => {
+  it("drops a confident suggestion that does not match the source", async () => {
+    const confident = { ...finding, confidence: 0.96 };
     const { promise } = fixture([
       stop([
         {
-          ...finding,
-          confidence: 0.96,
+          ...confident,
           suggestion: { ...suggestion, original: " return cache.get(key);" },
         },
       ]),
+      verified(),
     ]);
-    await expect(promise).rejects.toThrow(
-      "Suggestion original must match the reviewed commit exactly",
-    );
+    expect((await promise).findings).toEqual([confident]);
   });
 });
 
@@ -637,12 +699,74 @@ describe("review recovery without weakening source evidence", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it("bounds evidence repair to one feedback round", async () => {
-    const { promise, provider } = fixture([stop([finding]), stop([finding])], {
+  it("keeps a valid finding when the account cannot afford the missing source", async () => {
+    const unread = { ...file, filename: "src/unread.ts" };
+    const other: Finding = {
+      ...finding,
+      path: unread.filename,
+      evidence: [{ ...finding.evidence[0], path: unread.filename }],
+    };
+    const chat = vi
+      .fn<AiProvider["chat"]>()
+      .mockResolvedValueOnce(
+        tool("read_file", { path: file.filename, ref: "head" }),
+      )
+      .mockResolvedValueOnce(stop([finding, other]))
+      .mockRejectedValueOnce(
+        new ChatBillingError("Token limit reached", "limit_reached"),
+      )
+      .mockResolvedValueOnce(verified());
+    const { promise } = fixture([], {
+      provider: {
+        name: "fixture",
+        providerId: "anthropic",
+        modelId: "fixture",
+        chat,
+      },
+      files: [file, unread],
+      paths: [file.filename, unread.filename],
       read: async () => largeSource,
     });
-    await expect(promise).rejects.toThrow("target was not read");
-    expect(provider.chat).toHaveBeenCalledTimes(2);
+    const result = await promise;
+    expect(result.findings).toEqual([finding]);
+    expect(result.excludedPaths).toEqual([unread.filename]);
+  });
+
+  it("reports the account limit when no finding of the earlier answer is valid", async () => {
+    const limit = new ChatBillingError("Token limit reached", "limit_reached");
+    const chat = vi
+      .fn<AiProvider["chat"]>()
+      .mockResolvedValueOnce(stop([finding]))
+      .mockRejectedValueOnce(limit);
+    const { promise } = fixture([], {
+      provider: {
+        name: "fixture",
+        providerId: "anthropic",
+        modelId: "fixture",
+        chat,
+      },
+      read: async () => largeSource,
+    });
+    const error = await promise.catch((reason: unknown) => reason);
+    expect(reviewFailureKind(error)).toBe("token_limit");
+  });
+
+  it("bounds evidence repair to one feedback round", async () => {
+    const { promise, requests, requestOptions } = fixture(
+      [stop([finding]), stop([finding]), stop([finding]), verified()],
+      { read: async () => largeSource },
+    );
+    // The second answer still names an unread file, so it is shown that file
+    // once instead of being asked again.
+    expect((await promise).findings).toEqual([finding]);
+    expect(state(requests[1]).inspectedSource).toEqual([]);
+    expect(state(requests[2]).inspectedSource[0].content).toBe(largeSource);
+    expect(requestOptions.map((o) => o.billingLabel)).toEqual([
+      "pr-review/0",
+      "pr-review/1",
+      "pr-review/2",
+      "pr-review/critique",
+    ]);
   });
 
   it("cannot turn an unread target into empty success during repair", async () => {
@@ -818,7 +942,9 @@ describe("review recovery without weakening source evidence", () => {
           ? "// context\n".repeat(500) + quote
           : `import './contract';\n${source}`,
     });
-    await expect(promise).rejects.toThrow("not present in commit-pinned reads");
+    const result = await promise;
+    expect(result.findings).toEqual([]);
+    expect(result.excludedPaths).toContain(file.filename);
     expect(
       read.mock.calls.filter(([requested]) => requested === path),
     ).toHaveLength(1);

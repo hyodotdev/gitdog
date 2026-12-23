@@ -216,6 +216,62 @@ describe("ticket webhook immutable repository identity", () => {
     });
   });
 
+  it("labels Gitdog's own discussion comments as Gitdog's", async () => {
+    process.env.GITHUB_APP_SLUG = "gitdogbot";
+    const { ctx, runMutation } = createCommentContext();
+    mockVerifiedRepositoryAccess();
+    const comment = (id: string, __typename: string, login: string) => ({
+      id,
+      body: id,
+      author: { __typename, login },
+      authorAssociation: "NONE",
+      createdAt: "2026-12-01T00:00:00Z",
+    });
+    vi.spyOn(githubHelpers, "getDiscussionComments").mockResolvedValue([
+      comment("ours", "Bot", "gitdogbot"),
+      comment("lookalike", "User", "gitdogbot"),
+    ]);
+
+    await handleDiscussionCommentEvent(ctx, createDiscussionCommentPayload());
+
+    expect(runMutation.mock.calls[1][1]).toMatchObject({
+      previousComments: [
+        { id: "ours", isGitdogBot: true },
+        { id: "lookalike", isGitdogBot: false },
+      ],
+    });
+  });
+
+  it.each([
+    {
+      type: "issue",
+      handle: (ctx: ActionCtx) =>
+        handleIssueCommentEvent(ctx, createIssueCommentPayload()),
+    },
+    {
+      type: "discussion",
+      handle: (ctx: ActionCtx) =>
+        handleDiscussionCommentEvent(ctx, createDiscussionCommentPayload()),
+    },
+  ])(
+    "keeps a mention in an $type when GitHub access fails",
+    async ({ handle }) => {
+      const { ctx, runMutation } = createCommentContext();
+      vi.spyOn(
+        repositoryIdentity,
+        "resolveVerifiedRepositoryAccess",
+      ).mockRejectedValue(new Error("GitHub is unavailable"));
+
+      await handle(ctx);
+
+      expect(runMutation).toHaveBeenCalledTimes(2);
+      expect(runMutation.mock.calls[1][1]).toMatchObject({
+        ticketId,
+        previousComments: [],
+      });
+    },
+  );
+
   it.each([
     {
       label: "production",

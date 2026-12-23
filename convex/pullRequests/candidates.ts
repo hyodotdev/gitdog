@@ -7,7 +7,6 @@ import {
   REVIEW_OUTPUT_TOKENS,
 } from "./limits";
 import {
-  MAX_REVIEW_FINDINGS,
   MIN_FINDING_CONFIDENCE,
   REVIEW_RESPONSE_FORMAT,
   validateFindings,
@@ -32,8 +31,7 @@ export function confidentCandidates(
     value === null ||
     typeof value !== "object" ||
     !("findings" in value) ||
-    !Array.isArray(value.findings) ||
-    value.findings.length > MAX_REVIEW_FINDINGS
+    !Array.isArray(value.findings)
   )
     return value;
   return {
@@ -61,15 +59,21 @@ export function confidentCandidates(
       .map((item: unknown) =>
         (allowSuggestions === false ||
           (confidenceOf(item) ?? 1) < MIN_SUGGESTION_CONFIDENCE) &&
-        item !== null &&
-        typeof item === "object" &&
-        "suggestion" in item &&
-        item.suggestion !== null &&
-        item.suggestion !== undefined
+        hasSuggestion(item)
           ? { ...item, suggestion: null }
           : item,
       ),
   };
+}
+
+function hasSuggestion(item: unknown): item is { suggestion: unknown } {
+  return (
+    item !== null &&
+    typeof item === "object" &&
+    "suggestion" in item &&
+    item.suggestion !== null &&
+    item.suggestion !== undefined
+  );
 }
 
 // Invalid confidence is left for validation to reject.
@@ -94,23 +98,65 @@ export function findingPath(item: unknown): string | undefined {
     : undefined;
 }
 
-// Keeps the candidates that validate, one at a time, and returns the rest.
+export type RejectedCandidate = { item: unknown; error: unknown };
+
+// The most severe and certain candidates first. An invalid priority goes last
+// and is left for validation to reject.
+function bySeverity(a: unknown, b: unknown): number {
+  const rank = (item: unknown) =>
+    item !== null &&
+    typeof item === "object" &&
+    "priority" in item &&
+    item.priority === "P1"
+      ? 0
+      : 1;
+  return rank(a) - rank(b) || (confidenceOf(b) ?? 0) - (confidenceOf(a) ?? 0);
+}
+
+// Keeps the candidates that validate, one at a time, and returns the rest with
+// the reason. An answer longer than was asked for keeps its most severe ones.
+// A finding whose suggestion alone is unusable is kept without it.
 export function validateEach(
   items: unknown[],
   files: ChangedFile[],
   sources: ReadEvidence[],
-): { kept: Finding[]; rejected: unknown[] } {
+): { kept: Finding[]; rejected: RejectedCandidate[] } {
   let kept: Finding[] = [];
-  const rejected: unknown[] = [];
-  for (const item of items) {
+  const rejected: RejectedCandidate[] = [];
+  const keep = (item: unknown) => {
+    kept = validateFindings({ findings: [...kept, item] }, files, sources);
+  };
+  for (const item of [...items].sort(bySeverity)) {
     try {
-      kept = validateFindings({ findings: [...kept, item] }, files, sources);
+      try {
+        keep(item);
+      } catch (error) {
+        if (!hasSuggestion(item)) throw error;
+        keep({ ...item, suggestion: null });
+      }
     } catch (error) {
       if (!isReviewGroupModelFailure(error)) throw error;
-      rejected.push(item);
+      rejected.push({ item, error });
     }
   }
   return { kept, rejected };
+}
+
+// Validates an answer's findings as validateEach does. An answer without a
+// findings list fails with validateFindings' error.
+export function validateAnswer(
+  value: unknown,
+  files: ChangedFile[],
+  sources: ReadEvidence[],
+): ReturnType<typeof validateEach> {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    !("findings" in value) ||
+    !Array.isArray(value.findings)
+  )
+    return { kept: validateFindings(value, files, sources), rejected: [] };
+  return validateEach(value.findings, files, sources);
 }
 
 export function decode(text: string): unknown {
@@ -169,9 +215,8 @@ export async function parse(
   }
 }
 
-// A pass answer's findings at or above the confidence floor, capped; null
-// when the answer has no findings list. Uncertain candidates are dropped
-// before the cap, so they never displace a confident one.
+// A pass answer's findings at or above the confidence floor; null when the
+// answer has no findings list.
 export function confidentItems(
   session: ReviewSession,
   step: string,
@@ -185,9 +230,7 @@ export function confidentItems(
     !Array.isArray(decoded.findings)
   )
     return null;
-  return decoded.findings
-    .filter(
-      (item: unknown) => !((confidenceOf(item) ?? 1) < MIN_FINDING_CONFIDENCE),
-    )
-    .slice(0, MAX_REVIEW_FINDINGS);
+  return decoded.findings.filter(
+    (item: unknown) => !((confidenceOf(item) ?? 1) < MIN_FINDING_CONFIDENCE),
+  );
 }

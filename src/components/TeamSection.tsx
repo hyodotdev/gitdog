@@ -126,7 +126,10 @@ export function TeamSection({
           {isOwner && (
             <button
               onClick={handleInviteClick}
-              disabled={invitationUnavailableReason !== undefined}
+              disabled={
+                invitationUnavailableReason !== undefined ||
+                subscription === undefined
+              }
               aria-describedby={
                 invitationUnavailableReason
                   ? "team-invitation-unavailable"

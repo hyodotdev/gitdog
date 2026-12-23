@@ -23,6 +23,12 @@ import {
 } from "../subscriptions/billingBoundaries";
 import { getSubscriptionForEntitlement } from "../subscriptions/entitlement";
 import { readEffectiveSubscriptionQuota } from "../subscriptions/quotaEntitlement";
+import {
+  claimRestart,
+  isTicketClosed,
+  rememberCutShortRun,
+  RESTART_LIMIT_MESSAGE,
+} from "../ticketActions/restarts";
 import { recordChatUsageInTransaction } from "../tokenUsage/internalMutation";
 import {
   getGenerationOutputReservationLimit,
@@ -109,6 +115,13 @@ function hasValidCheckpointHistory(value: unknown): boolean {
         typeof part.thinking === "string" && typeof part.signature === "string"
       );
     if (part.type === "redacted_thinking") return typeof part.data === "string";
+    if (part.type === "fallback")
+      return (
+        isRecord(part.from) &&
+        typeof part.from.model === "string" &&
+        isRecord(part.to) &&
+        typeof part.to.model === "string"
+      );
     if (part.type === "openai_reasoning")
       return (
         typeof part.id === "string" &&
@@ -173,6 +186,7 @@ function parseChatResultCheckpoint(
       "content_filter",
       "tool_use",
       "invalid_tool_call",
+      "schema_failed",
       "provider_error",
     ].includes(value.finishReason as string) ||
     !isRecord(value.usage) ||
@@ -259,6 +273,7 @@ async function createChatRequestFingerprint(
         temperature: options?.temperature ?? null,
         topP: options?.topP ?? null,
         tools: options?.tools ?? [],
+        ...(options?.toolChoice ? { toolChoice: options.toolChoice } : {}),
         ...(options?.responseFormat
           ? { responseFormat: options.responseFormat }
           : {}),
@@ -1455,6 +1470,7 @@ async function failCheckpointedChatAction(
     pendingGenerationLeaseUntil: undefined,
     providerRetryStartedAt: undefined,
   });
+  await rememberCutShortRun(ctx, action);
 }
 
 async function failPendingChatGeneration(
@@ -1480,6 +1496,7 @@ async function failPendingChatGeneration(
     pendingGenerationLeaseUntil: undefined,
     providerRetryStartedAt: undefined,
   });
+  await rememberCutShortRun(ctx, action);
 }
 
 function recoveryTargetNeedsIndexEpoch(
@@ -1504,6 +1521,82 @@ function recoveryTargetMatchesAction(
     (target.kind === "regenerate" &&
       (action.actionType === "format" || action.actionType === "answer")) ||
     (target.kind === "follow_up" && action.actionType === "follow_up")
+  );
+}
+
+type ConversationTarget = Extract<
+  ChatRecoveryTarget,
+  { kind: "regenerate" | "follow_up" }
+>;
+
+/**
+ * A regeneration or follow-up carries user-authored feedback and conversation
+ * context that an initial-ticket restart cannot reconstruct. Clone that input
+ * of a retired action into a fresh one for the ticket's current content and
+ * index, and arm its generation in the same transaction.
+ */
+export async function restartConversation(
+  ctx: MutationCtx,
+  action: Doc<"ticketActions">,
+  ticket: Doc<"tickets">,
+  repository: Doc<"repositories">,
+  target: Pick<ConversationTarget, "kind"> & { forceApproval?: boolean },
+  delayMs = 0,
+): Promise<void> {
+  const now = Date.now();
+  const epoch = {
+    expectedAiInputVersion: ticket.aiInputVersion,
+    expectedIndexVersion: repository.indexVersion,
+  };
+  const forceApproval =
+    target.forceApproval === undefined
+      ? {}
+      : { forceApproval: target.forceApproval };
+  const replacementActionId = await ctx.db.insert("ticketActions", {
+    ticketId: ticket._id,
+    sourceCommentId:
+      target.kind === "follow_up" ? action.sourceCommentId : undefined,
+    requestedByUserId: action.requestedByUserId,
+    actionType: action.actionType,
+    chatHistory: action.chatHistory,
+    proposedChanges: action.proposedChanges,
+    proposalVersion: 0,
+    status: "pending",
+    publicationRefreshCount: action.publicationRefreshCount,
+    userFeedback: action.userFeedback,
+    createdAt: now,
+  });
+  const watchdogScheduleId = await ctx.scheduler.runAfter(
+    PENDING_GENERATION_WATCHDOG_DELAY_MS,
+    internal._ai.chatBilling.resumePendingChatGeneration,
+    { ticketActionId: replacementActionId },
+  );
+  await ctx.db.patch(replacementActionId, {
+    pendingGenerationTarget:
+      target.kind === "regenerate"
+        ? { kind: "regenerate", ...epoch }
+        : { kind: "follow_up", ...forceApproval, ...epoch },
+    pendingGenerationExpiresAt: now + PENDING_GENERATION_TTL_MS,
+    pendingGenerationScheduleId: watchdogScheduleId,
+    pendingGenerationLeaseUntil: now + PENDING_GENERATION_LEASE_MS,
+  });
+
+  const run = {
+    actionId: replacementActionId,
+    expectedIndexVersion: repository.indexVersion,
+  };
+  if (target.kind === "regenerate") {
+    await ctx.scheduler.runAfter(
+      delayMs,
+      internal.ticketActions.internalAction.regenerateWithFeedback,
+      run,
+    );
+    return;
+  }
+  await ctx.scheduler.runAfter(
+    delayMs,
+    internal.ticketActions.internalAction.processFollowUp,
+    { ...run, ...forceApproval },
   );
 }
 
@@ -1533,12 +1626,19 @@ async function replaceStaleGenerationInTransaction(
     );
     return;
   }
+  // An accepted edit ends this action itself, so new text here means an edit
+  // that no request limit counted.
+  const startsOver =
+    target.expectedAiInputVersion === ticket.aiInputVersion ||
+    (await claimRestart(ctx, ticket._id));
   const now = Date.now();
   await ctx.db.patch(action._id, {
     status: "failed",
-    errorMessage: reason,
+    errorMessage: startsOver ? reason : RESTART_LIMIT_MESSAGE,
     completedAt: now,
-    ...(target.kind === "follow_up" ? { sourceCommentId: undefined } : {}),
+    ...(startsOver && target.kind === "follow_up"
+      ? { sourceCommentId: undefined }
+      : {}),
     resultCheckpointKey: undefined,
     resultCheckpointExpiresAt: undefined,
     resultRecoveryLeaseUntil: undefined,
@@ -1549,6 +1649,7 @@ async function replaceStaleGenerationInTransaction(
     pendingGenerationLeaseUntil: undefined,
     providerRetryStartedAt: undefined,
   });
+  if (!startsOver) return;
 
   if (target.kind === "initial_ticket") {
     const replacementTarget: ChatRecoveryTarget = {
@@ -1596,73 +1697,7 @@ async function replaceStaleGenerationInTransaction(
     return;
   }
 
-  // A regeneration or follow-up carries user-authored feedback and conversation
-  // context that an initial-ticket restart cannot reconstruct. Retire the stale
-  // action for auditability, clone its semantic input into a fresh action, and
-  // arm the replacement generation in this same transaction.
-  const replacementTarget: ChatRecoveryTarget =
-    target.kind === "regenerate"
-      ? {
-          kind: "regenerate",
-          expectedAiInputVersion: ticket.aiInputVersion,
-          expectedIndexVersion: repository.indexVersion,
-        }
-      : {
-          kind: "follow_up",
-          ...(target.forceApproval === undefined
-            ? {}
-            : { forceApproval: target.forceApproval }),
-          expectedAiInputVersion: ticket.aiInputVersion,
-          expectedIndexVersion: repository.indexVersion,
-        };
-  const replacementActionId = await ctx.db.insert("ticketActions", {
-    ticketId: ticket._id,
-    sourceCommentId:
-      target.kind === "follow_up" ? action.sourceCommentId : undefined,
-    requestedByUserId: action.requestedByUserId,
-    actionType: action.actionType,
-    chatHistory: action.chatHistory,
-    proposedChanges: action.proposedChanges,
-    proposalVersion: 0,
-    status: "pending",
-    publicationRefreshCount: action.publicationRefreshCount,
-    userFeedback: action.userFeedback,
-    createdAt: now,
-  });
-  const watchdogScheduleId = await ctx.scheduler.runAfter(
-    PENDING_GENERATION_WATCHDOG_DELAY_MS,
-    internal._ai.chatBilling.resumePendingChatGeneration,
-    { ticketActionId: replacementActionId },
-  );
-  await ctx.db.patch(replacementActionId, {
-    pendingGenerationTarget: replacementTarget,
-    pendingGenerationExpiresAt: now + PENDING_GENERATION_TTL_MS,
-    pendingGenerationScheduleId: watchdogScheduleId,
-    pendingGenerationLeaseUntil: now + PENDING_GENERATION_LEASE_MS,
-  });
-
-  if (replacementTarget.kind === "regenerate") {
-    await ctx.scheduler.runAfter(
-      0,
-      internal.ticketActions.internalAction.regenerateWithFeedback,
-      {
-        actionId: replacementActionId,
-        expectedIndexVersion: repository.indexVersion,
-      },
-    );
-    return;
-  }
-  await ctx.scheduler.runAfter(
-    0,
-    internal.ticketActions.internalAction.processFollowUp,
-    {
-      actionId: replacementActionId,
-      expectedIndexVersion: repository.indexVersion,
-      ...(replacementTarget.forceApproval === undefined
-        ? {}
-        : { forceApproval: replacementTarget.forceApproval }),
-    },
-  );
+  await restartConversation(ctx, action, ticket, repository, target);
 }
 
 /** Retire a stale generation and enqueue the current ticket/index epoch once. */
@@ -1700,7 +1735,7 @@ export const replaceStalePendingGeneration = internalMutation({
       : null;
     if (
       !ticket ||
-      ticket.status !== "open" ||
+      isTicketClosed(ticket) ||
       !repository ||
       repository.isActive !== true ||
       repository.disconnectCleanupPending === true
@@ -1771,7 +1806,7 @@ export const resumePendingChatGeneration = internalMutation({
     }
 
     const ticket = await ctx.db.get(action.ticketId);
-    if (!ticket || ticket.status !== "open") {
+    if (!ticket || isTicketClosed(ticket)) {
       await failPendingChatGeneration(
         ctx,
         action,
@@ -1953,7 +1988,7 @@ export const recoverPendingChatGenerations = internalMutation({
       }
 
       const ticket = await ctx.db.get(action.ticketId);
-      if (!ticket || ticket.status !== "open") {
+      if (!ticket || isTicketClosed(ticket)) {
         await failPendingChatGeneration(
           ctx,
           action,
@@ -2085,7 +2120,7 @@ export const resumeCheckpointedChatAction = internalMutation({
     }
 
     const ticket = await ctx.db.get(action.ticketId);
-    if (!ticket || ticket.status !== "open") {
+    if (!ticket || isTicketClosed(ticket)) {
       await failCheckpointedChatAction(
         ctx,
         action,

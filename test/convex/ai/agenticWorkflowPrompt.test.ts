@@ -13,6 +13,11 @@ const ticketActionsSource = readFileSync(
 );
 
 describe("agentic issue analysis prompt", (): void => {
+  it("names maintainers by the attribute their comments carry", (): void => {
+    expect(workflowSource).not.toContain("[Maintainer]");
+    expect(workflowSource).toContain('maintainer="true"');
+  });
+
   it("keeps existing feature requests in context and verifies bridge contracts", (): void => {
     const featureRequestSection = workflowSource.match(
       /## Feature Request \/ Missing Support Issues \(CRITICAL\)[\s\S]*?(?=\n## Bug Reports)/,

@@ -548,7 +548,9 @@ export const getPeriodicSyncPage = internalQuery({
           (repo) =>
             // Checked here so an unused index costs no GitHub request either.
             usesRepositoryIndex(repo.settings) &&
-            getIncrementalIndexEligibility(repo).allowed,
+            getIncrementalIndexEligibility(repo, {
+              allowFailedIndexRecovery: true,
+            }).allowed,
         )
         .map((repo) => ({
           _id: repo._id,

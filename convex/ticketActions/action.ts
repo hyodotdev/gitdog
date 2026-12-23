@@ -23,6 +23,7 @@ import {
   responseMentionAllowList,
   CLAIMED_EXECUTION_RECOVERY_GRACE_MS,
 } from "./executionRecovery";
+import { scheduleOutdatedTicketCheck } from "./restarts";
 import { userError } from "../_utils/userError";
 
 /**
@@ -76,7 +77,10 @@ export const approve = action({
       userError("REPOSITORY_UNAVAILABLE", "Ticket has no repository linked");
     }
 
-    const failTerminalPreflight = async (message: string): Promise<void> => {
+    const failTerminalPreflight = async (
+      message: string,
+      ticketClosed = false,
+    ): Promise<void> => {
       await ctx.runMutation(
         internal.ticketActions.internalMutation.failExecutionAttempt,
         {
@@ -84,6 +88,7 @@ export const approve = action({
           mode: "manual_approval",
           expectedProposalVersion: ticketAction.proposalVersion,
           errorMessage: message,
+          ticketClosed,
         },
       );
     };
@@ -119,7 +124,11 @@ export const approve = action({
       ) {
         const message =
           "Ticket content changed after this suggestion was generated. Regenerate it before approval.";
-        await failTerminalPreflight(message);
+        // After an edit the draft stays: storing the new text ends it and
+        // keeps the question.
+        if (liveTicket.state !== "open")
+          await failTerminalPreflight(message, true);
+        await scheduleOutdatedTicketCheck(ctx, ticket, liveTicket);
         userError("ACTION_STALE", message);
       }
 
@@ -188,6 +197,21 @@ export const approve = action({
         ticket.repositoryId,
       );
       ({ owner, repo, token } = verifiedAccess);
+
+      // The ticket can change during the access lookup above.
+      const publication = await ctx.runMutation(
+        internal.ticketActions.internalMutation.checkClaimedResponseBeforeWrite,
+        {
+          actionId: args.actionId,
+          expectedClaimedAt: executionClaim.claimedAt,
+          expectedProposalVersion: ticketAction.proposalVersion,
+        },
+      );
+      if (!publication.ready) {
+        return publication.refreshing
+          ? { success: false, refreshing: true }
+          : { success: false, reason: publication.reason };
+      }
 
       // Execute action based on type
       if (
@@ -276,23 +300,6 @@ export const approve = action({
             ticketAction.proposedChanges,
           ),
         );
-
-        if (ticketAction.actionType !== "tag_maintainers") {
-          const publication = await ctx.runMutation(
-            internal.ticketActions.internalMutation
-              .checkClaimedResponseBeforeWrite,
-            {
-              actionId: args.actionId,
-              expectedClaimedAt: executionClaim.claimedAt,
-              expectedProposalVersion: ticketAction.proposalVersion,
-            },
-          );
-          if (!publication.ready) {
-            return publication.refreshing
-              ? { success: false, refreshing: true }
-              : { success: false, reason: publication.reason };
-          }
-        }
 
         // Use appropriate API based on ticket type
         let commentId: string | number;

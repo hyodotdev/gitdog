@@ -41,10 +41,14 @@ export async function handlePullRequestEvent(
       githubRepositoryId: repository.id as number,
     },
   );
+  if (!repo) return;
+  // Without reviews, only an event that can bring new commits matters: it
+  // withdraws an approval Gitdog gave earlier.
   if (
-    !repo ||
-    repo.settings.pullRequestReviewsEnabled !== true ||
-    repo.isActive !== true
+    (repo.settings.pullRequestReviewsEnabled !== true ||
+      repo.isActive !== true) &&
+    payload.action !== "synchronize" &&
+    payload.action !== "reopened"
   )
     return;
   // Payload body, head and state are hints only; the worker reads GitHub's live

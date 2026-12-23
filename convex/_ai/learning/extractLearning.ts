@@ -4,12 +4,7 @@
 
 import type { AiProvider } from "../model";
 import { readJsonObject } from "../utils";
-import { LEARNING_EXTRACTION_PROMPT, LINK_SUMMARY_PROMPT } from "./prompts";
-import {
-  extractUrls,
-  fetchLinkContent,
-  isGitHubCommentUrl,
-} from "./fetchLinkContent";
+import { LEARNING_EXTRACTION_PROMPT } from "./prompts";
 
 export interface LearningExtractionResult {
   hasLearning: boolean;
@@ -21,42 +16,8 @@ export interface LearningExtractionResult {
 export interface ExtractLearningOptions {
   userMessage: string;
   previousResponse?: string;
-  githubToken?: string;
   beforeProviderCall?: () => Promise<void>;
   provider: AiProvider;
-}
-
-/**
- * Summarize linked content using AI
- */
-async function summarizeLinkContent(
-  content: string,
-  provider: AiProvider,
-  billingLabel: string,
-  beforeProviderCall?: () => Promise<void>,
-): Promise<{
-  summary: string;
-  usage?: { promptTokens: number; completionTokens: number };
-}> {
-  const prompt = LINK_SUMMARY_PROMPT.replace("{content}", content);
-
-  await beforeProviderCall?.();
-  const result = await provider.chat([{ role: "user", content: prompt }], {
-    // Thinking is always on and counts toward the limit.
-    maxTokens: 2000,
-    temperature: 0.3,
-    billingLabel,
-  });
-
-  return {
-    summary: result.content || content.substring(0, 500),
-    usage: result.usage
-      ? {
-          promptTokens: result.usage.promptTokens,
-          completionTokens: result.usage.completionTokens,
-        }
-      : undefined,
-  };
 }
 
 /**
@@ -67,51 +28,18 @@ export async function extractLearning(
 ): Promise<{
   result: LearningExtractionResult;
   usage?: { promptTokens: number; completionTokens: number };
-  linkSummaryUsage?: { promptTokens: number; completionTokens: number };
 }> {
   const provider = options.provider;
 
-  // Check for links in the message
-  const urls = extractUrls(options.userMessage);
-  const githubUrls = urls.filter(isGitHubCommentUrl);
-
-  let linkedContentSummary = "";
-  const linkSummaryUsage = { promptTokens: 0, completionTokens: 0 };
-
-  // Fetch and summarize linked content
-  if (githubUrls.length > 0 && options.githubToken) {
-    const linkContents: string[] = [];
-
-    for (const [index, url] of githubUrls.slice(0, 3).entries()) {
-      // Limit to 3 links
-      const { content } = await fetchLinkContent(url, options.githubToken);
-      if (content) {
-        const { summary, usage } = await summarizeLinkContent(
-          content,
-          provider,
-          `learning-link/${index}`,
-          options.beforeProviderCall,
-        );
-        linkContents.push(`[From ${url}]: ${summary}`);
-        if (usage) {
-          linkSummaryUsage.promptTokens += usage.promptTokens;
-          linkSummaryUsage.completionTokens += usage.completionTokens;
-        }
-      }
-    }
-
-    if (linkContents.length > 0) {
-      linkedContentSummary = linkContents.join("\n\n");
-    }
-  }
-
-  // Build the prompt
+  // Filled in one pass, so text inside either message is never a placeholder.
+  const values: Record<string, string> = {
+    "{userMessage}": options.userMessage,
+    "{previousResponse}": options.previousResponse || "(none)",
+  };
   const prompt = LEARNING_EXTRACTION_PROMPT.replace(
-    "{userMessage}",
-    options.userMessage,
-  )
-    .replace("{previousResponse}", options.previousResponse || "(none)")
-    .replace("{linkedContent}", linkedContentSummary || "(none)");
+    /\{(?:userMessage|previousResponse)\}/g,
+    (placeholder) => values[placeholder],
+  );
 
   await options.beforeProviderCall?.();
   const result = await provider.chat([{ role: "user", content: prompt }], {
@@ -132,9 +60,7 @@ export async function extractLearning(
         hasLearning: parsed.hasLearning && parsed.confidence >= 0.7,
         learning: parsed.learning,
         confidence: parsed.confidence,
-        sourceType: linkedContentSummary
-          ? "link"
-          : parsed.sourceType || "comment",
+        sourceType: parsed.sourceType || "comment",
       },
       usage: result.usage
         ? {
@@ -142,8 +68,6 @@ export async function extractLearning(
             completionTokens: result.usage.completionTokens,
           }
         : undefined,
-      linkSummaryUsage:
-        linkSummaryUsage.promptTokens > 0 ? linkSummaryUsage : undefined,
     };
   } catch {
     console.error("[extractLearning] Failed to parse response");
@@ -160,8 +84,6 @@ export async function extractLearning(
             completionTokens: result.usage.completionTokens,
           }
         : undefined,
-      linkSummaryUsage:
-        linkSummaryUsage.promptTokens > 0 ? linkSummaryUsage : undefined,
     };
   }
 }

@@ -16,6 +16,7 @@ import {
 import { getDefaultAiModel } from "../../convex/_ai/model";
 import { CreditFallbackProvider } from "../../convex/_ai/providers";
 import { reviewWithContext } from "../../convex/pullRequests/workflow";
+import { deleteFixtureUsage } from "./fixtureUsage";
 function guard() {
   if (
     process.env.CONVEX_SITE_URL !==
@@ -237,28 +238,11 @@ export const cleanupReview = internalMutation({
         await ctx.db.delete(a._id);
       await ctx.db.delete(ticket._id);
     }
-    let usageCount = 0;
-    for (const r of await ctx.db
-      .query("chatUsageReservations")
-      .withIndex("by_user_and_status", (q) => q.eq("userId", args.userId))
-      .take(100))
-      await ctx.db.delete(r._id);
-    for (const r of await ctx.db
-      .query("tokenUsage")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
-      .take(100)) {
-      usageCount++;
-      await ctx.db.delete(r._id);
-    }
-    for (const r of await ctx.db
-      .query("subscriptions")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
-      .take(10))
-      await ctx.db.delete(r._id);
+    const removedUsageRows = await deleteFixtureUsage(ctx, args.userId);
     await ctx.db.delete(repo._id);
     await ctx.db.delete(profiles[0]._id);
     await ctx.db.delete(args.userId);
-    return { cleaned: true, settledUsageRows: usageCount };
+    return { cleaned: true, removedUsageRows };
   },
 });
 
@@ -283,6 +267,8 @@ export const reviewUsage = internalQuery({
       inputTokens: r.inputTokens,
       outputTokens: r.outputTokens,
       totalTokens: r.totalTokens,
+      quotaWeight: r.quotaWeight,
+      servedModel: r.servedModel,
       baseCostCents: r.baseCostCents,
       totalCostCents: r.totalCostCents,
       serviceFeeCents: r.serviceFeeCents,

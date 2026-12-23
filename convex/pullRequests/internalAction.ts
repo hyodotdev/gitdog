@@ -62,6 +62,7 @@ import {
   generationFailure,
   isAmbiguousProviderOutcome,
   isLifecycleChange,
+  isTransientGitHubFailure,
   type LifecycleChange,
   reviewRefusalCategory,
   ReviewQuotaError,
@@ -91,6 +92,7 @@ import {
   reviewStatusBody,
 } from "./commands";
 import { getConfiguredGitHubAppSlug } from "../github/botIdentity";
+import { GITHUB_RETRIES, githubRetryDelayMs } from "./limits";
 import { lessonContent, lessonKey, lessonSource } from "./lessons";
 
 type Source = { headSha: string; baseSha: string; title: string; body: string };
@@ -178,7 +180,17 @@ export const observe = internalAction({
       internal.repositories.internalQuery.getById,
       { repositoryId: args.repositoryId },
     );
-    if (!repo || repo.settings.pullRequestReviewsEnabled !== true) return;
+    if (!repo) return;
+    if (
+      repo.settings.pullRequestReviewsEnabled !== true ||
+      repo.isActive !== true
+    ) {
+      await ctx.runMutation(
+        internal.pullRequests.internalMutation.withdrawApproval,
+        { repositoryId: args.repositoryId, number: args.number },
+      );
+      return;
+    }
     try {
       const access = await resolveVerifiedRepositoryAccess(
         ctx,
@@ -203,9 +215,9 @@ export const observe = internalAction({
       });
     } catch {
       const attempt = args.attempt ?? 0;
-      if (attempt < 3) {
+      if (attempt < GITHUB_RETRIES) {
         await ctx.scheduler.runAfter(
-          30_000 * 4 ** attempt,
+          githubRetryDelayMs(attempt),
           internal.pullRequests.internalAction.observe,
           {
             repositoryId: args.repositoryId,
@@ -224,8 +236,8 @@ export const observe = internalAction({
 
 /**
  * Stores what maintainers decided about Gitdog's findings on a closed pull
- * request, read in full: a declined finding becomes a lesson for later
- * reviews of the same file, and one no longer declined stops being one.
+ * request, read in full: the newest answer to each finding becomes a lesson
+ * for later reviews of the same file.
  */
 export const recordLessons = internalAction({
   args: { repositoryId: v.id("repositories"), number: v.number() },
@@ -462,7 +474,7 @@ export const generate = internalAction({
       const since = initial.action.reviewSince;
       const followUp =
         since && !batched && !verificationOnly
-          ? await scopeFollowUp(access, pr, since, verificationOnly)
+          ? await scopeFollowUp(access, pr, since)
           : undefined;
       const scoped = followUp?.scoped;
       const leftDiff = followUp?.leftDiff ?? 0;
@@ -472,15 +484,10 @@ export const generate = internalAction({
       if (followUp?.batchScope) batched = true;
       const diff = continuation
         ? {
-            data: await readContinuationDiff(
-              access,
-              pr,
-              verificationOnly,
-              previous ?? {},
-            ),
+            data: await readContinuationDiff(access, pr, previous ?? {}),
             batched,
           }
-        : await readReviewDiff(access, pr, verificationOnly, {
+        : await readReviewDiff(access, pr, {
             scoped,
             batched,
             page,
@@ -1064,10 +1071,14 @@ function hasTrustedAuthor(pr: PullRequest): boolean {
   return isTrustedAssociation(pr.author_association);
 }
 export const publish = internalAction({
-  args: { actionId: v.id("ticketActions"), manual: v.boolean() },
+  args: {
+    actionId: v.id("ticketActions"),
+    manual: v.boolean(),
+    attempt: v.optional(v.number()),
+  },
   handler: async (
     ctx,
-    args,
+    { attempt = 0, ...args },
   ): Promise<{ success: boolean; reason?: string }> => {
     let claimed: number | false = false;
     const delivery = { mayHavePosted: false };
@@ -1085,7 +1096,7 @@ export const publish = internalAction({
         await ctx.runMutation(
           internal.pullRequests.internalMutation
             .observeAfterUnclaimedPublication,
-          { actionId: args.actionId },
+          args,
         );
         return {
           success: false,
@@ -1171,7 +1182,7 @@ export const publish = internalAction({
         await ctx.runMutation(
           internal.pullRequests.internalMutation
             .observeAfterUnclaimedPublication,
-          { actionId: args.actionId },
+          args,
         );
         return {
           success: false,
@@ -1281,6 +1292,25 @@ export const publish = internalAction({
         posted.inlineFindings,
       );
     } catch (error) {
+      // Nothing was posted yet, so the finished review is kept for another try.
+      if (!claimed && isTransientGitHubFailure(error)) {
+        if (args.manual)
+          return {
+            success: false,
+            reason:
+              "GitHub could not be read, so nothing was posted. The review still waits for your approval; try again in a few minutes.",
+          };
+        if (attempt < GITHUB_RETRIES) {
+          await ctx.runMutation(
+            internal.pullRequests.internalMutation.retryPublication,
+            { actionId: args.actionId, attempt },
+          );
+          return {
+            success: false,
+            reason: "GitHub could not be read; the post is tried again",
+          };
+        }
+      }
       await ctx.runMutation(internal.pullRequests.internalMutation.finish, {
         actionId: args.actionId,
         stage: claimed ? "publication" : "preflight",
@@ -1312,8 +1342,8 @@ export const publish = internalAction({
 
 /**
  * Withdraw Gitdog's approvals of commits older than the PR head after a push.
- * The ticket forgets the approval only once this ran, so a failure is
- * retried on the next push.
+ * The ticket forgets the approval only once this ran, so a failure left after
+ * the retries is tried again on the next push.
  */
 export const dismissStaleApproval = internalAction({
   args: {
@@ -1321,31 +1351,61 @@ export const dismissStaleApproval = internalAction({
     number: v.number(),
     ticketId: v.id("tickets"),
     staleSha: v.string(),
+    attempt: v.optional(v.number()),
   },
-  handler: async (ctx, args): Promise<void> => {
-    const access = await resolveVerifiedRepositoryAccess(
-      ctx,
-      args.repositoryId,
-    );
-    const pr = await getPullRequest(access, args.number);
-    const { approvals } = await ownReviews(access, args.number, null, "");
-    // An approval of the current head is a newer review's; keep it.
-    const stale = approvals.filter(
-      (approval) => approval.commit_id !== pr.head.sha,
-    );
-    const kept = await dismissApprovals(
-      access,
-      args.number,
-      stale,
-      `New commits were pushed after the commit Gitdog approved. Comment @${getConfiguredGitHubAppSlug() ?? "gitdogai"} review to review them.`,
-    );
-    // Remembered until GitHub accepts every dismissal, including any past
-    // the per-run cap, so a later push retries.
-    if (kept.length || stale.length > 5) return;
-    await ctx.runMutation(
-      internal.pullRequests.internalMutation.forgetApproval,
-      { ticketId: args.ticketId, staleSha: args.staleSha },
-    );
+  handler: async (ctx, { attempt = 0, ...args }): Promise<void> => {
+    try {
+      // Its own approval is the one thing Gitdog still takes back on a paused
+      // repository.
+      const access = await resolveVerifiedRepositoryAccess(
+        ctx,
+        args.repositoryId,
+        { allowPaused: true },
+      );
+      const pr = await getPullRequest(access, args.number);
+      const { approvals } = await ownReviews(access, args.number, null, "");
+      // An approval of the current head is a newer review's; keep it.
+      const stale = approvals.filter(
+        (approval) => approval.commit_id !== pr.head.sha,
+      );
+      const ticket = await ctx.runQuery(
+        internal.tickets.internalQuery.getById,
+        { ticketId: args.ticketId },
+      );
+      const { isActive, settings } = access.repository;
+      const takesCommands =
+        isActive &&
+        settings.pullRequestReviewsEnabled === true &&
+        ticket?.deletedAt === undefined;
+      const kept = await dismissApprovals(
+        access,
+        args.number,
+        stale,
+        `New commits were pushed after the commit Gitdog approved.${
+          takesCommands
+            ? ` Comment @${getConfiguredGitHubAppSlug() ?? "gitdogai"} review to review them.`
+            : ""
+        }`,
+      );
+      // Remembered until GitHub accepts every dismissal, including any past
+      // the per-run cap, and while GitHub still names the approved commit as
+      // the head: it can lag behind a push.
+      if (!kept.length && stale.length <= 5 && pr.head.sha !== args.staleSha) {
+        await ctx.runMutation(
+          internal.pullRequests.internalMutation.forgetApproval,
+          { ticketId: args.ticketId, staleSha: args.staleSha },
+        );
+        return;
+      }
+    } catch (error) {
+      if (attempt >= GITHUB_RETRIES) throw error;
+    }
+    if (attempt < GITHUB_RETRIES)
+      await ctx.scheduler.runAfter(
+        githubRetryDelayMs(attempt),
+        internal.pullRequests.internalAction.dismissStaleApproval,
+        { ...args, attempt: attempt + 1 },
+      );
   },
 });
 
@@ -1574,9 +1634,6 @@ export const runCommand = internalAction({
   },
 });
 
-// A settle that failed runs again this many times, further apart each time.
-const STATUS_SETTLE_RETRIES = 3;
-
 // GitHub answers 404 for a comment that someone deleted.
 const isMissingComment = (error: unknown) =>
   error instanceof Error && error.message.endsWith("(HTTP 404)");
@@ -1742,9 +1799,9 @@ export const settleStatusComment = internalAction({
       // "Reviewing" for good. A post is never repeated: GitHub may have
       // created the comment before the request failed.
       const attempt = args.attempt ?? 0;
-      if (posting || attempt >= STATUS_SETTLE_RETRIES) throw error;
+      if (posting || attempt >= GITHUB_RETRIES) throw error;
       await ctx.scheduler.runAfter(
-        30_000 * 4 ** attempt,
+        githubRetryDelayMs(attempt),
         internal.pullRequests.internalAction.settleStatusComment,
         { actionId: args.actionId, attempt: attempt + 1 },
       );

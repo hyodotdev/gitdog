@@ -909,12 +909,13 @@ describe("AI chat usage reservations", () => {
       const usage = await t.run((ctx) => ctx.db.query("tokenUsage").first());
       // Quota stays bound to the requested model's weight.
       expect(usage).toMatchObject({
-        model: "claude-opus-5-5",
+        model: GENERATION_MODELS.anthropic.modelId,
         totalTokens: 280,
         quotaWeight: 2,
         servedModel,
       });
-      // Opus 4.8 at $5/$25; an unknown model falls back to Opus 5.5's $4/$20.
+      // Opus 4.8 at $5/$25; an unknown model falls back to the requested
+      // model's $4/$20.
       expect(usage?.baseCostCents).toBeCloseTo(baseCostCents);
     },
   );
@@ -1382,6 +1383,46 @@ describe("AI chat usage reservations", () => {
       resultCheckpointKey: "chat:v1:checkpoint-replay:answer",
       resultRecoveryScheduleId: expect.any(String),
     });
+  });
+
+  it.each([
+    {
+      content: "Answer",
+      finishReason: "stop" as const,
+      historyContent: [
+        {
+          type: "fallback" as const,
+          from: { model: "claude-opus-5-6" },
+          to: { model: "claude-opus-5-5" },
+        },
+        { type: "text" as const, text: "Answer" },
+      ],
+    },
+    { content: "", finishReason: "schema_failed" as const },
+  ])("bills and replays a $finishReason result from Claude", async (result) => {
+    const t = convexTest(schema, modules);
+    const fixture = await insertFixture(t);
+    const usage = { promptTokens: 10, completionTokens: 5, totalTokens: 15 };
+    const rawProvider = {
+      ...exactUsageProvider(),
+      chat: vi.fn(async () => ({ ...result, usage })),
+    };
+    const chat = () =>
+      createMeteredProvider(
+        { runMutation: t.mutation.bind(t) } as unknown as ActionCtx,
+        {
+          ...fixture,
+          generationKey: "claude-result-replay",
+          operation: "replay-test",
+          provider: rawProvider,
+        },
+      ).chat([{ role: "user", content: "Question" }], {
+        billingLabel: "answer",
+        maxTokens: 20,
+      });
+    await expect(chat()).resolves.toEqual({ ...result, usage });
+    await expect(chat()).resolves.toEqual({ ...result, usage });
+    expect(rawProvider.chat).toHaveBeenCalledOnce();
   });
 
   it("does not replay settled source review output under a different schema", async () => {
