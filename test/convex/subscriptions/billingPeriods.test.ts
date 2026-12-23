@@ -116,6 +116,54 @@ async function payRenewal(t: TestBackend, invoiceId: string, at: number) {
   );
 }
 
+/** Deliver an invoice whose old period the wallet cannot cover. */
+async function sendUnderfundedInvoice(
+  t: TestBackend,
+  invoiceId: string,
+  at: number,
+) {
+  const { invoiceStatus: _invoiceStatus, ...invoice } =
+    await renewalInvoiceArgs(SUBSCRIPTION_ID, invoiceId, at);
+  void _invoiceStatus;
+  await t.mutation(
+    internal.subscriptions.internalMutation.enqueueSubscriptionInvoice,
+    invoice,
+  );
+  const inbox = await t.run(async (ctx) =>
+    ctx.db.query("lemonSqueezyInvoiceInbox").unique(),
+  );
+  if (!inbox) throw new Error("invoice inbox missing");
+  const processInvoice = async () =>
+    await t.action(
+      internal.lemonSqueezy.webhook.processSubscriptionInvoiceInbox,
+      { inboxId: inbox._id },
+    );
+  await expect(processInvoice()).resolves.toEqual({ outcome: "manual_review" });
+  const review = await t.run(async (ctx) =>
+    ctx.db.query("paymentSettlementManualReviews").unique(),
+  );
+  if (!review) throw new Error("invoice review missing");
+
+  const requeue = async (subscriptionId: Id<"subscriptions">) => {
+    const admin = await asUser(t, await insertAdmin(t));
+    await admin.mutation(api.admin.paymentMutation.addTokens, {
+      subscriptionId,
+      tokensToAdd: 2_000_000,
+      operationId: "00000000-0000-4000-8000-000000000007",
+      adminNote: "Fund the renewal",
+    });
+    await admin.mutation(
+      api.admin.paymentMutation.requeueSubscriptionInvoiceReview,
+      {
+        manualReviewId: review._id,
+        evidenceReference: `support-case-${invoiceId}`,
+        confirmRetry: true,
+      },
+    );
+  };
+  return { processInvoice, requeue };
+}
+
 async function allowance(t: TestBackend, userId: Id<"users">) {
   return await t.query(
     internal.subscriptions.internalQuery.canPerformActionInternal,
@@ -370,45 +418,12 @@ describe("a paid renewal whose old period was already settled", () => {
       status: "not_due",
     });
 
-    const { invoiceStatus: _invoiceStatus, ...invoice } =
-      await renewalInvoiceArgs(SUBSCRIPTION_ID, "7111", RENEWAL);
-    void _invoiceStatus;
-    await t.mutation(
-      internal.subscriptions.internalMutation.enqueueSubscriptionInvoice,
-      invoice,
+    const { processInvoice, requeue } = await sendUnderfundedInvoice(
+      t,
+      "7111",
+      RENEWAL,
     );
-    const inbox = await t.run(async (ctx) =>
-      ctx.db.query("lemonSqueezyInvoiceInbox").unique(),
-    );
-    if (!inbox) throw new Error("invoice inbox missing");
-    const processInvoice = async () =>
-      await t.action(
-        internal.lemonSqueezy.webhook.processSubscriptionInvoiceInbox,
-        { inboxId: inbox._id },
-      );
-    await expect(processInvoice()).resolves.toEqual({
-      outcome: "manual_review",
-    });
-    const review = await t.run(async (ctx) =>
-      ctx.db.query("paymentSettlementManualReviews").unique(),
-    );
-    if (!review) throw new Error("invoice review missing");
-
-    const admin = await asUser(t, await insertAdmin(t));
-    await admin.mutation(api.admin.paymentMutation.addTokens, {
-      subscriptionId,
-      tokensToAdd: 2_000_000,
-      operationId: "00000000-0000-4000-8000-000000000007",
-      adminNote: "Fund the renewal",
-    });
-    await admin.mutation(
-      api.admin.paymentMutation.requeueSubscriptionInvoiceReview,
-      {
-        manualReviewId: review._id,
-        evidenceReference: "support-case-7111",
-        confirmRetry: true,
-      },
-    );
+    await requeue(subscriptionId);
     await expect(processInvoice()).resolves.toEqual({ outcome: "applied" });
     expect(await readSubscription(t, subscriptionId)).toMatchObject({
       periodStart: RENEWAL,
@@ -428,6 +443,28 @@ describe("a paid renewal whose old period was already settled", () => {
       periodEnd: followingRenewal,
       purchasedTokens: 1_900_000,
     });
+    await expect(allowance(t, userId)).resolves.toMatchObject({
+      allowed: true,
+      tokensUsed: 0,
+    });
+  });
+
+  it("still lets an admin requeue an invoice after the next period was announced", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, subscriptionId } = await startPro(t, 100_000);
+    await useTokens(t, userId, PRICING.PRO_INCLUDED_TOKENS + 200_000);
+    vi.setSystemTime(RENEWAL + MINUTE_MS);
+    await syncNow(t, { periodEnd: NEXT_RENEWAL });
+    const { processInvoice, requeue } = await sendUnderfundedInvoice(
+      t,
+      "7121",
+      RENEWAL,
+    );
+
+    vi.setSystemTime(NEXT_RENEWAL + MINUTE_MS);
+    await syncNow(t, { periodEnd: NEXT_RENEWAL + 31 * DAY_MS });
+    await requeue(subscriptionId);
+    await expect(processInvoice()).resolves.toEqual({ outcome: "applied" });
     await expect(allowance(t, userId)).resolves.toMatchObject({
       allowed: true,
       tokensUsed: 0,

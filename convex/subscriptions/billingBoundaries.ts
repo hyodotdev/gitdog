@@ -242,6 +242,9 @@ export async function synchronizeBillingBoundaryQueue(
     return false;
   }
 
+  // Only an admin ends an open review; a later period must not hide it.
+  const reviewOpen =
+    subscription.billingBoundaryReconciliationRequired ?? false;
   if (args.periodEnd < latest.periodEnd) {
     // A renewal payment can fail after the next period end was already queued.
     if (
@@ -254,13 +257,10 @@ export async function synchronizeBillingBoundaryQueue(
         providerUpdatedAt: args.providerUpdatedAt,
         updatedAt: now,
       });
-      return subscription.billingBoundaryReconciliationRequired ?? false;
     }
-    return subscription.billingBoundaryReconciliationRequired ?? false;
+    return reviewOpen;
   }
-  if (args.periodEnd === latest.periodEnd) {
-    return subscription.billingBoundaryReconciliationRequired ?? false;
-  }
+  if (args.periodEnd === latest.periodEnd) return reviewOpen;
   if (args.periodEnd - latest.periodEnd > MAX_MONTHLY_BOUNDARY_SPAN_MS) {
     return true;
   }
@@ -271,7 +271,7 @@ export async function synchronizeBillingBoundaryQueue(
     providerUpdatedAt: args.providerUpdatedAt,
     now,
   });
-  return false;
+  return reviewOpen;
 }
 
 async function getExactBoundary(
