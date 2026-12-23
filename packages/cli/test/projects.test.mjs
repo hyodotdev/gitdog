@@ -212,21 +212,23 @@ test("project creation follows all available pages and uses immutable GitHub IDs
   );
 });
 
-test("an incomplete repository list warns once and keeps what was answered", async () => {
-  const ui = new CaptureUi();
-  const warnings = [];
-  ui.warn = (text) => warnings.push(text);
-  const api = {
-    async call(_kind, _path, args) {
-      return args.cursor
-        ? { repositories: [{ id: 2 }], continueCursor: null }
-        : { repositories: [{ id: 1 }], continueCursor: "2", incomplete: true };
-    },
+test("connecting a repository missing from an incomplete list says to try again", async () => {
+  const connect = async (incomplete) => {
+    const api = {
+      async call(_kind, path, args) {
+        if (path === "repositories/query:get") return null;
+        return args.cursor
+          ? { repositories: [], continueCursor: null }
+          : { repositories: [], continueCursor: "2", ...incomplete };
+      },
+    };
+    await new ProjectContext(api, new CaptureUi()).connect("owner/repo");
   };
-  const repositories = await new ProjectContext(api, ui).available();
-  assert.deepEqual(repositories, [{ id: 1 }, { id: 2 }]);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /list may be incomplete/);
+  await assert.rejects(connect({ incomplete: true }), {
+    message:
+      "GitHub didn't confirm your access to this repository. Try again shortly.",
+  });
+  await assert.rejects(connect({}), /github install/);
 });
 
 test("pagination detects repeated cursors instead of looping forever", async () => {

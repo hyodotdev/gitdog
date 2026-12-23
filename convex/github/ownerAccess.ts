@@ -31,6 +31,11 @@ import { readGitHubRepositoryFullName } from "./repositoryIdentity";
 export const OWNER_ACCESS_CHECK_INTERVAL_MS = 20 * 60 * 60 * 1_000;
 // A first "no" is confirmed by a second check this much later.
 export const OWNER_ACCESS_CONFIRMATION_DELAY_MS = 60 * 60 * 1_000;
+// A check GitHub left partly unanswered is repeated after each of these waits,
+// then by the next daily run.
+const OWNER_ACCESS_RETRY_DELAYS_MS = [5, 30, 120].map(
+  (minutes) => minutes * 60 * 1_000,
+);
 export const OWNER_ACCESS_CHECK_BATCH_SIZE = 20;
 // Connected repositories asked about per installation and step.
 export const OWNER_ACCESS_REPOSITORY_PAGE_SIZE = 5;
@@ -42,14 +47,16 @@ const ownerAccessCheck = v.object({
   // _creationTime of the last repository read; null after the last page.
   nextCursor: v.union(v.number(), v.null()),
   needsConfirmation: v.boolean(),
-  // GitHub gave no answer for a repository: the next run asks again.
+  // GitHub gave no answer for a page or a paused repository: ask again soon.
   hasUnanswered: v.boolean(),
+  retryCount: v.number(),
 });
 const connectedRepository = v.object({
   repositoryId: v.id("repositories"),
   githubRepositoryId: v.number(),
   githubRepo: v.string(),
-  isActive: v.boolean(),
+  // Otherwise another repository may have taken its name since.
+  isNameCurrent: v.boolean(),
 });
 const ownerAccessTarget = ownerAccessCheck.extend({
   repositories: v.array(connectedRepository),
@@ -95,7 +102,7 @@ async function scheduleOwnerAccessChecks(
   ctx: MutationCtx,
   checks: Array<{
     installation: Doc<"githubInstallations">;
-    previous?: OwnerAccessCheck;
+    previous?: Partial<OwnerAccessCheck>;
   }>,
 ): Promise<void> {
   const targets = await Promise.all(
@@ -119,13 +126,18 @@ async function scheduleOwnerAccessChecks(
               : null,
           needsConfirmation: previous?.needsConfirmation ?? false,
           hasUnanswered: previous?.hasUnanswered ?? false,
+          retryCount: previous?.retryCount ?? 0,
           repositories: repositories
             .filter((repository) => isReachable(installation, repository))
             .map((repository) => ({
               repositoryId: repository._id,
               githubRepositoryId: repository.githubRepositoryId,
               githubRepo: repository.githubRepo,
-              isActive: repository.isActive === true,
+              // Webhooks update only active repositories. A denial may mean
+              // that a rename was missed.
+              isNameCurrent:
+                repository.isActive === true &&
+                repository.ownerAccessDeniedAt === undefined,
             })),
         };
       },
@@ -180,13 +192,14 @@ export const checkDueInstallationOwners = internalMutation({
 
 /**
  * Check one installation now: GitHub reported a change for this account, a
- * first "no" is due for its confirmation, or a reconciliation left paused
- * repositories to this check.
+ * first "no" is due for its confirmation, a reconciliation left paused
+ * repositories to this check, or GitHub did not answer the last one.
  */
 export const checkInstallationOwner = internalMutation({
   args: {
     installationId: v.number(),
     githubAccountId: v.string(),
+    retryCount: v.optional(v.number()),
   },
   returns: v.boolean(),
   handler: async (ctx, args): Promise<boolean> => {
@@ -201,7 +214,9 @@ export const checkInstallationOwner = internalMutation({
     ) {
       return false;
     }
-    await scheduleOwnerAccessChecks(ctx, [{ installation }]);
+    await scheduleOwnerAccessChecks(ctx, [
+      { installation, previous: { retryCount: args.retryCount } },
+    ]);
     return true;
   },
 });
@@ -225,9 +240,7 @@ async function askOwnerAccess(
       repositories: await Promise.all(
         repositories.map(async (repository) => {
           try {
-            // Webhooks keep only the name of an active repository current.
-            // Another repository may have taken the name of a paused one.
-            const githubRepo = repository.isActive
+            const githubRepo = repository.isNameCurrent
               ? repository.githubRepo
               : await readGitHubRepositoryFullName(
                   token,
@@ -319,6 +332,42 @@ async function recordRepositoryOwnerAccess(
   }
 }
 
+/** Note when a whole check ended, and schedule the checks it calls for. */
+async function finishOwnerAccessCheck(
+  ctx: MutationCtx,
+  installation: Doc<"githubInstallations">,
+  { needsConfirmation, hasUnanswered, retryCount }: OwnerAccessCheck,
+): Promise<void> {
+  await ctx.db.patch(installation._id, {
+    // Without every answer it is due at the next daily run.
+    ownerAccessCheckedAt: hasUnanswered ? undefined : Date.now(),
+  });
+  const scheduleCheck = async (delayMs: number, nextRetryCount: number) => {
+    await ctx.scheduler.runAfter(
+      delayMs,
+      internal.github.ownerAccess.checkInstallationOwner,
+      {
+        installationId: installation.installationId,
+        githubAccountId: installation.ownerGithubAccountId,
+        retryCount: nextRetryCount,
+      },
+    );
+  };
+  if (hasUnanswered && retryCount < OWNER_ACCESS_RETRY_DELAYS_MS.length) {
+    await scheduleCheck(
+      OWNER_ACCESS_RETRY_DELAYS_MS[retryCount],
+      retryCount + 1,
+    );
+  }
+  if (needsConfirmation) {
+    await scheduleCheck(
+      OWNER_ACCESS_CONFIRMATION_DELAY_MS,
+      // Retries already run beside it, so it starts none of its own.
+      hasUnanswered ? OWNER_ACCESS_RETRY_DELAYS_MS.length : retryCount,
+    );
+  }
+}
+
 export const recordInstallationOwnerAccess = internalMutation({
   args: { results: v.array(ownerAccessResult) },
   handler: async (ctx, args): Promise<void> => {
@@ -328,14 +377,12 @@ export const recordInstallationOwnerAccess = internalMutation({
         ctx,
         check.installationId,
       );
-      if (
-        // Without an answer the installation stays due for the next run.
-        !isAnswered ||
-        installation?.ownerGithubAccountId !== check.ownerGithubAccountId
-      ) {
+      if (installation?.ownerGithubAccountId !== check.ownerGithubAccountId) {
         continue;
       }
-      if (installation.ownerAccessRevokedAt !== undefined) {
+      const isHeldByFormerCheck =
+        installation.ownerAccessRevokedAt !== undefined;
+      if (isHeldByFormerCheck && isAnswered) {
         // Release what the former check paused as a whole. This check runs
         // again once the reconciliation ends, and restores what is writable.
         await startRepositoryAccessReconciliationTransaction(
@@ -345,10 +392,11 @@ export const recordInstallationOwnerAccess = internalMutation({
         );
         continue;
       }
-      if (!isGitHubInstallationReady(installation)) {
+      if (!isHeldByFormerCheck && !isGitHubInstallationReady(installation)) {
         continue;
       }
 
+      check.hasUnanswered ||= !isAnswered;
       for (const answer of repositories) {
         const repository = await ctx.db.get(answer.repositoryId);
         if (!repository || !isReachable(installation, repository)) {
@@ -361,28 +409,16 @@ export const recordInstallationOwnerAccess = internalMutation({
           answer,
         );
         check.needsConfirmation ||= isFirstDenial;
-        check.hasUnanswered ||= answer.access === "unknown";
+        check.hasUnanswered ||=
+          answer.access === "unknown" &&
+          repository.githubAccessRevokedAt !== undefined;
       }
       if (check.nextCursor !== null) {
         unfinished.push({ installation, previous: check });
         continue;
       }
 
-      if (!check.hasUnanswered) {
-        await ctx.db.patch(installation._id, {
-          ownerAccessCheckedAt: Date.now(),
-        });
-      }
-      if (check.needsConfirmation) {
-        await ctx.scheduler.runAfter(
-          OWNER_ACCESS_CONFIRMATION_DELAY_MS,
-          internal.github.ownerAccess.checkInstallationOwner,
-          {
-            installationId: installation.installationId,
-            githubAccountId: installation.ownerGithubAccountId,
-          },
-        );
-      }
+      await finishOwnerAccessCheck(ctx, installation, check);
     }
     if (unfinished.length > 0) {
       await scheduleOwnerAccessChecks(ctx, unfinished);

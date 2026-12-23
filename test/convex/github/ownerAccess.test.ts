@@ -234,6 +234,14 @@ async function runDailyCheck(t: ReturnType<typeof convexTest>) {
   await runScheduledCheck(t);
 }
 
+const MINUTE_MS = 60 * 1_000;
+
+/** Let time pass, and every check that falls due in it run. */
+async function passMinutes(t: ReturnType<typeof convexTest>, minutes: number) {
+  await vi.advanceTimersByTimeAsync(minutes * MINUTE_MS);
+  await runScheduledCheck(t);
+}
+
 /** Let the confirming check of a first denial run. */
 async function runConfirmation(t: ReturnType<typeof convexTest>) {
   await vi.advanceTimersByTimeAsync(OWNER_ACCESS_CONFIRMATION_DELAY_MS);
@@ -380,8 +388,23 @@ describe("daily owner check", () => {
     });
     await runScheduledCheck(t);
 
-    expect(requestedUrls).toHaveLength(6);
+    // The second one reads the denied repository's current name first.
+    expect(requestedUrls).toHaveLength(7);
     expect((await read()).payroll.isActive).toBe(true);
+  });
+
+  it("confirms a denial by ID, in case a rename was missed", async () => {
+    const { t, read } = await setUp();
+    replies.names = { ...replies.names, 9002: "acme/salaries" };
+    setOwnerPermission("write", "acme/salaries");
+
+    await runDailyCheck(t);
+    expect((await read()).payroll.ownerAccessDeniedAt).toBeDefined();
+    await runConfirmation(t);
+
+    const { payroll } = await read();
+    expect(payroll.isActive).toBe(true);
+    expect(payroll.ownerAccessDeniedAt).toBeUndefined();
   });
 
   it("forgets a single denial once GitHub grants access again", async () => {
@@ -647,24 +670,106 @@ describe("restoring a paused repository of an organization", () => {
     },
   );
 
-  it("asks again at the next run when GitHub did not answer in time", async () => {
-    const { t, read } = await setUp();
-    await t.mutation(
-      internal.repositories.internalMutation.pauseRepositoryAfterAccessRemoval,
-      { installationId: INSTALLATION_ID, githubRepositoryId: 9002 },
-    );
-    replies.permission = {
-      ...replies.permission,
-      [PAYROLL]: { status: 403 },
-    };
-    await reconcile(t);
-    await drainScheduledFunctions(t);
-    expect((await read()).payroll.isActive).toBe(false);
+  it.each([
+    ["the repository", { permission: { [PAYROLL]: { status: 403 } } }],
+    ["the owner", { owner: { status: 403 } }],
+  ])(
+    "asks again within minutes when GitHub did not answer about %s",
+    async (_name, outage: GitHubReplies) => {
+      const { t, read } = await setUp();
+      setOwnerPermission("write", PAYROLL);
+      await runDailyCheck(t);
+      await t.mutation(
+        internal.repositories.internalMutation
+          .pauseRepositoryAfterAccessRemoval,
+        { installationId: INSTALLATION_ID, githubRepositoryId: 9002 },
+      );
+      const working = replies;
+      replies = { ...replies, ...outage };
+      await reconcile(t);
+      await runScheduledCheck(t);
+      let state = await read();
+      expect(state.payroll.isActive).toBe(false);
+      // The next daily run asks too, although the last answer is recent.
+      expect(state.installation.ownerAccessCheckedAt).toBeUndefined();
 
-    vi.advanceTimersByTime(60 * 60 * 1_000);
+      replies = working;
+      await passMinutes(t, 5);
+      state = await read();
+      expect(state.payroll.isActive).toBe(true);
+      expect(state.installation.ownerAccessCheckedAt).toBeDefined();
+      expect(await pendingFunctions(t)).not.toContain(
+        "github/ownerAccess:checkInstallationOwner",
+      );
+    },
+  );
+
+  it("goes on with the other pages when one is not answered", async () => {
+    const { t, userId, read } = await setUp();
+    const count = OWNER_ACCESS_REPOSITORY_PAGE_SIZE * 2;
+    let lastId: Id<"repositories">;
+    for (let index = 0; index < count; index++) {
+      const githubRepo = `acme/repo-${index}`;
+      setOwnerPermission("read", githubRepo);
+      replies.names = { ...replies.names, [9100 + index]: githubRepo };
+      lastId = await insertRepository(t, userId, {
+        id: 9100 + index,
+        full_name: githubRepo,
+      });
+    }
+    const isLastActive = async () =>
+      (await t.run(async (ctx) => ctx.db.get(lastId)))!.isActive;
+    await pausePayroll(t);
+    expect(await isLastActive()).toBe(false);
+
     setOwnerPermission("write", PAYROLL);
+    setOwnerPermission("write", `acme/repo-${count - 1}`);
+    vi.mocked(githubHelpers.getInstallationToken).mockRejectedValueOnce(
+      new Error("GitHub installation token request failed (HTTP 502)"),
+    );
     await runDailyCheck(t);
+    expect((await read()).payroll.isActive).toBe(false);
+    expect(await isLastActive()).toBe(true);
+
+    await passMinutes(t, 5);
     expect((await read()).payroll.isActive).toBe(true);
+  });
+
+  it("stops asking again after three retries, until the next daily run", async () => {
+    const { t } = await setUp();
+    await pausePayroll(t);
+    replies.permission = { ...replies.permission, [PAYROLL]: { status: 403 } };
+    const countSweeps = () =>
+      requestedUrls.filter((url) => url === `/user/${OWNER_ACCOUNT_ID}`).length;
+    await runDailyCheck(t);
+    requestedUrls = [];
+
+    await passMinutes(t, 5);
+    expect(countSweeps()).toBe(1);
+    await passMinutes(t, 30);
+    expect(countSweeps()).toBe(2);
+    await passMinutes(t, 120);
+    expect(countSweeps()).toBe(3);
+    expect(await pendingFunctions(t)).toEqual([]);
+
+    await runDailyCheck(t);
+    expect(countSweeps()).toBe(4);
+  });
+
+  it("runs one chain of retries beside a confirmation", async () => {
+    const { t } = await setUp();
+    await pausePayroll(t);
+    replies.permission = { ...replies.permission, [PAYROLL]: { status: 403 } };
+    setOwnerPermission("none");
+    requestedUrls = [];
+
+    await runDailyCheck(t);
+    for (let hour = 0; hour < 6; hour++) await passMinutes(t, 60);
+
+    // The run, its confirmation and three retries.
+    expect(
+      requestedUrls.filter((url) => url === `/user/${OWNER_ACCOUNT_ID}`),
+    ).toHaveLength(5);
   });
 
   it("does not ask about a repository that left the installation", async () => {

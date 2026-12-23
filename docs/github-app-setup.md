@@ -281,7 +281,8 @@ permission:
   repository that returned to the installation, and an app that was suspended
   or installed again: the check runs as soon as Gitdog has confirmed which
   repositories the installation reaches. Without an answer the repository
-  stays paused until the next daily check.
+  stays paused and Gitdog asks again after 5 minutes, 30 minutes and 2 hours,
+  then at the next daily check.
 
 An app with the optional Members permission and the Organization and Member
 events also runs the check as soon as that account's organization membership
