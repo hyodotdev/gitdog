@@ -4,6 +4,11 @@ import { getAuthUserId } from "../_utils/auth";
 import { paginatedCollect } from "../_utils/pagination";
 import type { Doc } from "../_generated/dataModel";
 
+/** Whether an action can be shown; old reviews lose their content. */
+export function hasContent(action: Doc<"ticketActions">): boolean {
+  return action.contentDeletedAt === undefined;
+}
+
 export function toPublicTicketAction(action: Doc<"ticketActions">) {
   const {
     resultCheckpointKey,
@@ -75,7 +80,7 @@ export const listByTicket = query({
         .order("asc"),
     );
 
-    return actions.map(toPublicTicketAction);
+    return actions.filter(hasContent).map(toPublicTicketAction);
   },
 });
 
@@ -93,7 +98,7 @@ export const getById = query({
     }
 
     const action = await ctx.db.get(args.id);
-    if (!action) {
+    if (!action || !hasContent(action)) {
       return null;
     }
 

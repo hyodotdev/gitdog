@@ -214,6 +214,137 @@ describe("review commands", () => {
       actionId: null,
     });
   });
+  // The nightly job deletes what a review says 12 months later.
+  async function forgotten(changes: Partial<Doc<"ticketActions">> = {}) {
+    const f = await reviewed();
+    await f.t.run((ctx) => ctx.db.patch(f.first, changes));
+    vi.setSystemTime(Date.now() + 400 * 24 * 60 * 60_000);
+    await f.t.mutation(internal.tickets.retention.deleteExpiredHistory, {
+      step: "actions",
+    });
+    const review = await f.t.run((ctx) => ctx.db.get(f.first));
+    expect(review?.contentDeletedAt).toBe(Date.now());
+    return { ...f, review };
+  }
+  const unconfirmed = {
+    status: "failed" as const,
+    executionResult: undefined,
+    errorMessage:
+      "GitHub publication outcome requires inspection; automatic retries are disabled",
+    reviewFailureKind: "publication_unconfirmed" as const,
+  };
+  it("keeps no content of an old review and shows it nowhere", async () => {
+    const f = await forgotten({
+      proposedChanges: { source, findings, summary: "Private summary" },
+      chatHistory: [{ role: "user", content: "Private chat", timestamp: 1 }],
+      userFeedback: "Private feedback",
+      reviewFailureDetails: "Private details",
+    });
+    const stored = JSON.stringify(f.review);
+    for (const text of [
+      "Private",
+      source.title,
+      source.body,
+      findings[0].title,
+      findings[0].path,
+    ])
+      expect(stored).not.toContain(text);
+    const owner = await asUser(f.t, f.userId);
+    const ticketId = f.review!.ticketId;
+    expect(
+      (await owner.query(api.tickets.query.getById, { id: ticketId }))?.actions,
+    ).toEqual([]);
+    expect(
+      await owner.query(api.ticketActions.query.listByTicket, { ticketId }),
+    ).toEqual([]);
+    expect(
+      await owner.query(api.ticketActions.query.getById, { id: f.first }),
+    ).toBeNull();
+  });
+  it("starts no review by itself once the first one is old", async () => {
+    const f = await forgotten();
+    expect(await f.observe({ ...source, title: "Edited" })).toBeNull();
+    expect(await f.observe(next)).toBeNull();
+    // Converted to a draft or closed, then back.
+    expect(await f.observe(next, false)).toBeNull();
+    expect(await f.observe(next)).toBeNull();
+    expect(
+      await f.t.query(internal.pullRequests.internalQuery.reviewedNumbers, {
+        repositoryId: f.repositoryId,
+        numbers: [12],
+      }),
+    ).toEqual([12]);
+  });
+  it("does not retry a commit whose old review was never posted", async () => {
+    for (const changes of [
+      { status: "rejected" as const, executionResult: undefined },
+      unconfirmed,
+    ]) {
+      const f = await forgotten(changes);
+      expect(await f.observe({ ...source, title: "Edited" })).toBeNull();
+      // Nothing finished, so the next push tries again as before.
+      expect(await f.observe(next)).not.toBeNull();
+    }
+  });
+  it("still skips an oversized pull request after an old size failure", async () => {
+    const f = await forgotten({
+      status: "failed",
+      executionResult: undefined,
+      reviewFailureKind: "too_large",
+    });
+    expect(
+      await f.t.mutation(internal.pullRequests.internalMutation.observe, {
+        repositoryId: f.repositoryId,
+        number: 12,
+        author: "author",
+        open: true,
+        oversized: true,
+        snapshot: next,
+      }),
+    ).toBeNull();
+  });
+  it("answers a command on a commit with an old review as before", async () => {
+    const posted = await forgotten();
+    expect((await requestStatus(posted)).status).toBe("up_to_date");
+    expect((await requestStatus(posted, source, true)).status).toBe("started");
+    expect((await requestStatus(await forgotten(unconfirmed))).status).toBe(
+      "up_to_date",
+    );
+    // Without an approval, asking again may restore one.
+    const unchanged = await forgotten({
+      executionResult: { published: false, reason: "no_new_changes" },
+    });
+    expect((await requestStatus(unchanged)).status).toBe("started");
+  });
+  it("still learns from answers to the findings of an old review", async () => {
+    const lessonJobs = async (proposed: unknown[]) => {
+      const f = await forgotten({
+        proposedChanges: { source, findings: proposed },
+      });
+      await f.t.mutation(internal.pullRequests.internalMutation.observe, {
+        repositoryId: f.repositoryId,
+        number: 12,
+        author: "author",
+        open: false,
+        closed: true,
+        snapshot: source,
+      });
+      return await f.t.run(async (ctx) =>
+        (await ctx.db.system.query("_scheduled_functions").collect()).filter(
+          (job) => job.name.endsWith("recordLessons"),
+        ),
+      );
+    };
+    expect(await lessonJobs(findings)).toHaveLength(1);
+    expect(await lessonJobs([])).toHaveLength(0);
+  });
+  it("still reviews only what changed since an old review", async () => {
+    const f = await forgotten();
+    const result = await requestStatus(f, next);
+    expect(await f.t.run((ctx) => ctx.db.get(result.actionId!))).toMatchObject({
+      reviewSince: { headSha: source.headSha, mergeBaseSha: source.baseSha },
+    });
+  });
   it("reviews the whole PR again on a full review", async () => {
     const f = await reviewed();
     const result = await requestStatus(f, source, true);

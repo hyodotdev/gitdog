@@ -1042,9 +1042,14 @@ const applicationTables = {
 
     // Timestamps
     createdAt: v.number(),
+    proposedAt: v.optional(v.number()), // When the AI last finished a proposal
     approvedAt: v.optional(v.number()),
     completedAt: v.optional(v.number()),
+    // Set on a review whose content was deleted for its age. The row keeps
+    // only which commit was reviewed and how it ended, and is never shown.
+    contentDeletedAt: v.optional(v.number()),
   })
+    .index("by_content_deleted", ["contentDeletedAt"])
     .index("by_ticket", ["ticketId"])
     .index("by_ticket_and_source_comment", ["ticketId", "sourceCommentId"])
     .index("by_review_quota_user", ["reviewQuotaUserId"])

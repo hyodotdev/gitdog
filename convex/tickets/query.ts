@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "../_utils/auth";
 import { MAX_COLLECT_LIMIT, paginatedCollect } from "../_utils/pagination";
 import type { Doc, Id } from "../_generated/dataModel";
-import { toPublicTicketAction } from "../ticketActions/query";
+import { hasContent, toPublicTicketAction } from "../ticketActions/query";
 
 export function toPublicTicket(ticket: Doc<"tickets">) {
   const {
@@ -223,7 +223,7 @@ export const getById = query({
 
     return {
       ...toPublicTicket(ticket),
-      actions: actions.map(toPublicTicketAction),
+      actions: actions.filter(hasContent).map(toPublicTicketAction),
     };
   },
 });

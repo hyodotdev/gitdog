@@ -185,6 +185,7 @@ import type * as tickets_internalMutation from "../tickets/internalMutation.js";
 import type * as tickets_internalQuery from "../tickets/internalQuery.js";
 import type * as tickets_mutation from "../tickets/mutation.js";
 import type * as tickets_query from "../tickets/query.js";
+import type * as tickets_retention from "../tickets/retention.js";
 import type * as tokenUsage_internalMutation from "../tokenUsage/internalMutation.js";
 import type * as tokenUsage_internalQuery from "../tokenUsage/internalQuery.js";
 import type * as tokenUsage_periodTotals from "../tokenUsage/periodTotals.js";
@@ -385,6 +386,7 @@ declare const fullApi: ApiFromModules<{
   "tickets/internalQuery": typeof tickets_internalQuery;
   "tickets/mutation": typeof tickets_mutation;
   "tickets/query": typeof tickets_query;
+  "tickets/retention": typeof tickets_retention;
   "tokenUsage/internalMutation": typeof tokenUsage_internalMutation;
   "tokenUsage/internalQuery": typeof tokenUsage_internalQuery;
   "tokenUsage/periodTotals": typeof tokenUsage_periodTotals;

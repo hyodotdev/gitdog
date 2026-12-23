@@ -200,7 +200,10 @@ async function observeDroppedPush(ctx: MutationCtx, ticketId: Id<"tickets">) {
 }
 
 /** Bring a review's status comment on the pull request up to date. */
-async function settleStatus(ctx: MutationCtx, actionId: Id<"ticketActions">) {
+export async function settleStatus(
+  ctx: MutationCtx,
+  actionId: Id<"ticketActions">,
+) {
   await ctx.scheduler.runAfter(
     0,
     internal.pullRequests.internalAction.settleStatusComment,
@@ -215,6 +218,48 @@ function hasAttemptedReview(action: Doc<"ticketActions">) {
     action.status !== "pending" &&
     !(action.status === "failed" && action.errorMessage === SUPERSEDED_REVIEW)
   );
+}
+
+/**
+ * Delete what a review says but keep which commit it covered and how it
+ * ended: later pushes, edits and commands decide from that whether to review.
+ */
+export async function deleteReviewContent(
+  ctx: MutationCtx,
+  action: Doc<"ticketActions">,
+) {
+  const proposal = action.proposedChanges;
+  const result = action.executionResult;
+  await ctx.db.replace(action._id, {
+    ticketId: action.ticketId,
+    actionType: action.actionType,
+    status: action.status,
+    reviewVerificationOnly: action.reviewVerificationOnly,
+    reviewGenerationToken: action.reviewGenerationToken,
+    reviewCancelled: action.reviewCancelled,
+    reviewFailureKind: action.reviewFailureKind,
+    errorMessage: action.errorMessage,
+    proposalVersion: action.proposalVersion,
+    chatHistory: [],
+    proposedChanges: proposal && {
+      source: {
+        headSha: proposal.source?.headSha,
+        baseSha: proposal.source?.baseSha,
+      },
+      mergeBaseSha: proposal.mergeBaseSha,
+      uncoveredFiles: proposal.uncoveredFiles,
+      coverageComplete: proposal.coverageComplete,
+      findingCount: proposal.findingCount ?? proposal.findings?.length,
+    },
+    executionResult: result && {
+      published: result.published,
+      reason: result.reason,
+      inlineFindings: result.inlineFindings,
+    },
+    createdAt: action.createdAt,
+    completedAt: action.completedAt,
+    contentDeletedAt: Date.now(),
+  });
 }
 
 export const queueVerification = internalMutation({
@@ -595,7 +640,9 @@ async function observePullRequest(
       (action) =>
         action.actionType === "review" &&
         action.executionResult?.published === true &&
-        (action.proposedChanges?.findings?.length ?? 0) > 0,
+        (action.proposedChanges?.findingCount ??
+          action.proposedChanges?.findings?.length ??
+          0) > 0,
     )
   )
     await ctx.scheduler.runAfter(

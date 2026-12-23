@@ -35,6 +35,8 @@ const modules = {
     import("../../convex/tickets/internalQuery"),
   "../../convex/tickets/mutation.ts": () =>
     import("../../convex/tickets/mutation"),
+  "../../convex/tickets/retention.ts": () =>
+    import("../../convex/tickets/retention"),
 };
 
 /** A connected repository, with the given fields of its rows changed. */
