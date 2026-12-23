@@ -164,6 +164,13 @@ crons.daily(
   {},
 );
 
+crons.daily(
+  "delete-expired-history",
+  { hourUTC: 3, minuteUTC: 50 },
+  internal.tickets.retention.deleteExpiredHistory,
+  {},
+);
+
 // Push webhooks update immediately; daily synchronization also catches missed events.
 crons.daily(
   "daily-repository-sync",

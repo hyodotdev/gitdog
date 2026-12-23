@@ -836,6 +836,11 @@ const applicationTables = {
     pullRequestDroppedAt: v.optional(v.number()),
     // The commit Gitdog last approved; a push past it withdraws the approval.
     pullRequestApprovedSha: v.optional(v.string()),
+    // The commit the last finished review covered, kept once that review is
+    // deleted for its age, so the pull request still counts as reviewed.
+    pullRequestReviewed: v.optional(
+      v.object({ headSha: v.string(), mergeBaseSha: v.optional(v.string()) }),
+    ),
     // When Gitdog last posted a status comment for a failed automatic
     // review, so a pull request that keeps failing hears it once a day.
     pullRequestLimitNoticeAt: v.optional(v.number()),

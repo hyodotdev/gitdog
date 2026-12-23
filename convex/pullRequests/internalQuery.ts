@@ -58,6 +58,10 @@ export const reviewedNumbers = internalQuery({
         )
         .first();
       if (!ticket || ticket.ticketType !== "pull_request") continue;
+      if (ticket.pullRequestReviewed !== undefined) {
+        reviewed.push(number);
+        continue;
+      }
       const review = await ctx.db
         .query("ticketActions")
         .withIndex("by_ticket", (q) => q.eq("ticketId", ticket._id))

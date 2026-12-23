@@ -214,6 +214,37 @@ describe("review commands", () => {
       actionId: null,
     });
   });
+  // The nightly job deletes a finished review 12 months later.
+  async function forgotten() {
+    const f = await reviewed();
+    vi.setSystemTime(Date.now() + 400 * 24 * 60 * 60_000);
+    await f.t.mutation(internal.tickets.retention.deleteExpiredHistory, {
+      step: "actions",
+    });
+    expect(await f.t.run((ctx) => ctx.db.get(f.first))).toBeNull();
+    return f;
+  }
+  it("starts no review by itself once the first one is deleted for its age", async () => {
+    const f = await forgotten();
+    expect(await f.observe({ ...source, title: "Edited" })).toBeNull();
+    expect(await f.observe(next)).toBeNull();
+    // Converted to a draft or closed, then back.
+    expect(await f.observe(next, false)).toBeNull();
+    expect(await f.observe(next)).toBeNull();
+    expect(
+      await f.t.query(internal.pullRequests.internalQuery.reviewedNumbers, {
+        repositoryId: f.repositoryId,
+        numbers: [12],
+      }),
+    ).toEqual([12]);
+  });
+  it("still reviews only what changed since a review deleted for its age", async () => {
+    const f = await forgotten();
+    const result = await requestStatus(f, next);
+    expect(await f.t.run((ctx) => ctx.db.get(result.actionId!))).toMatchObject({
+      reviewSince: { headSha: source.headSha, mergeBaseSha: source.baseSha },
+    });
+  });
   it("reviews the whole PR again on a full review", async () => {
     const f = await reviewed();
     const result = await requestStatus(f, source, true);

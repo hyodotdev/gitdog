@@ -83,6 +83,34 @@ function isBatchCursor(
   return batch?.page === args.page && (batch?.group ?? 0) === (args.group ?? 0);
 }
 
+/** An automatic review that ran to its end, posted or with nothing to post. */
+function isFinishedReview(action: Doc<"ticketActions">) {
+  return (
+    action.actionType === "review" &&
+    action.reviewVerificationOnly !== true &&
+    action.status === "completed" &&
+    (action.executionResult?.published === true ||
+      action.executionResult?.reason === "no_new_changes")
+  );
+}
+
+/**
+ * The commit a finished review covered. Older reviews do not record the merge
+ * base or their coverage counts, so the next push reviews the whole PR.
+ */
+export function reviewedCommit(
+  action: Doc<"ticketActions">,
+): Doc<"tickets">["pullRequestReviewed"] {
+  const proposal = action.proposedChanges;
+  const headSha = proposal?.source?.headSha;
+  if (!isFinishedReview(action) || typeof headSha !== "string")
+    return undefined;
+  return typeof proposal.mergeBaseSha === "string" &&
+    typeof proposal.uncoveredFiles === "number"
+    ? { headSha, mergeBaseSha: proposal.mergeBaseSha }
+    : { headSha };
+}
+
 /**
  * The newest automatic review that finished, which a later push can build on
  * instead of reviewing the whole PR again.
@@ -94,11 +122,7 @@ function latestFinishedReview(
   let latest: Doc<"ticketActions"> | undefined;
   for (const action of actions) {
     if (
-      action.actionType !== "review" ||
-      action.reviewVerificationOnly === true ||
-      action.status !== "completed" ||
-      (action.executionResult?.published !== true &&
-        action.executionResult?.reason !== "no_new_changes") ||
+      !isFinishedReview(action) ||
       (headSha !== undefined &&
         action.proposedChanges?.source?.headSha !== headSha)
     )
@@ -108,7 +132,11 @@ function latestFinishedReview(
   return latest;
 }
 
-function lastReviewed(actions: Doc<"ticketActions">[], headSha: string) {
+function lastReviewed(
+  actions: Doc<"ticketActions">[],
+  ticket: Doc<"tickets">,
+  headSha: string,
+) {
   // A rerun on the same head scopes from the review before it, never from a
   // review of this head, which would make it review the whole PR.
   const latest = latestFinishedReview(
@@ -116,23 +144,13 @@ function lastReviewed(actions: Doc<"ticketActions">[], headSha: string) {
       (action) => action.proposedChanges?.source?.headSha !== headSha,
     ),
   );
-  const proposal = latest?.proposedChanges;
-  const source = proposal?.source;
-  // Older reviews do not record the merge base or their coverage counts, so
-  // the next push reviews the whole PR. By design, files a review could not
-  // cover, for whatever reason, are not offered again unless a later push
-  // changes them, so a small push never pays to resend them.
-  if (
-    typeof source?.headSha !== "string" ||
-    typeof proposal.mergeBaseSha !== "string" ||
-    source.headSha === headSha ||
-    typeof proposal.uncoveredFiles !== "number"
-  )
-    return undefined;
-  return {
-    headSha: source.headSha as string,
-    mergeBaseSha: proposal.mergeBaseSha as string,
-  };
+  const reviewed = latest ? reviewedCommit(latest) : ticket.pullRequestReviewed;
+  // By design, files a review could not cover, for whatever reason, are not
+  // offered again unless a later push changes them, so a small push never pays
+  // to resend them.
+  return reviewed?.mergeBaseSha !== undefined && reviewed.headSha !== headSha
+    ? { headSha: reviewed.headSha, mergeBaseSha: reviewed.mergeBaseSha }
+    : undefined;
 }
 
 /** A review whose model request or GitHub post may be in flight. */
@@ -200,7 +218,10 @@ async function observeDroppedPush(ctx: MutationCtx, ticketId: Id<"tickets">) {
 }
 
 /** Bring a review's status comment on the pull request up to date. */
-async function settleStatus(ctx: MutationCtx, actionId: Id<"ticketActions">) {
+export async function settleStatus(
+  ctx: MutationCtx,
+  actionId: Id<"ticketActions">,
+) {
   await ctx.scheduler.runAfter(
     0,
     internal.pullRequests.internalAction.settleStatusComment,
@@ -547,14 +568,8 @@ async function observePullRequest(
   // Without a command, only a pull request's first review runs. A first
   // review that failed does not count, so the next push tries again, unless
   // it failed on the pull request's size and the file count is still too high.
-  const reviewedBefore = actions.some(
-    (action) =>
-      action.actionType === "review" &&
-      action.reviewVerificationOnly !== true &&
-      action.status === "completed" &&
-      (action.executionResult?.published === true ||
-        action.executionResult?.reason === "no_new_changes"),
-  );
+  const reviewedBefore =
+    ticket.pullRequestReviewed !== undefined || actions.some(isFinishedReview);
   const stillOversized =
     args.oversized === true &&
     actions.some((action) => action.reviewFailureKind === "too_large");
@@ -671,7 +686,9 @@ async function observePullRequest(
   )
     return UNAVAILABLE;
   const since =
-    request === "full" ? undefined : lastReviewed(actions, source.headSha);
+    request === "full"
+      ? undefined
+      : lastReviewed(actions, ticket, source.headSha);
   const actionId = await ctx.db.insert("ticketActions", {
     ticketId: ticket._id,
     actionType: "review",
