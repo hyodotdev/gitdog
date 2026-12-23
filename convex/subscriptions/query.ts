@@ -181,6 +181,7 @@ export const canPerformAction = query({
       userId,
       periodStart,
       periodEndExclusive: periodEnd,
+      proSubscriptionId: plan === "pro" ? subscription?._id : undefined,
     });
     if (!usage.verified) {
       return { allowed: false, reason: "usage_history_too_large" };
@@ -257,6 +258,7 @@ export const calculateOverage = query({
       userId,
       periodStart,
       periodEndExclusive: periodEnd,
+      proSubscriptionId: plan === "pro" ? subscription?._id : undefined,
     });
     if (!usage.verified) userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
     const {

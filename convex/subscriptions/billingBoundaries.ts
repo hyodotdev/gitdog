@@ -81,6 +81,7 @@ export async function readCurrentTrustedProPurchasedTokenLiability(
     userId: subscription.userId,
     periodStart: subscription.periodStart,
     periodEndExclusive: subscription.periodEnd,
+    proSubscriptionId: subscription._id,
   });
   if (!usage.verified) return usage;
 

@@ -5,6 +5,7 @@ import { PRICING } from "../../../convex/_ai/config";
 import { api, internal } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import schema from "../../../convex/schema";
+import { readCurrentTrustedProPurchasedTokenLiability } from "../../../convex/subscriptions/billingBoundaries";
 import { reconcileChatUsageInTransaction } from "../../../convex/tokenUsage/internalMutation";
 import { asUser } from "../../helpers/auth";
 import {
@@ -298,6 +299,76 @@ describe("a paid renewal whose old period was already settled", () => {
       tokensUsed: PRICING.PRO_INCLUDED_TOKENS,
     });
   });
+
+  it.each(["before", "after"] as const)(
+    "charges overage once when the payment recovers %s its span is settled",
+    async (recovery) => {
+      const t = convexTest(schema, modules);
+      const { userId, subscriptionId } = await startPro(t, 1_000_000);
+      vi.setSystemTime(RENEWAL + MINUTE_MS);
+      await settleEnded(t, subscriptionId);
+      vi.setSystemTime(RENEWAL + 2 * MINUTE_MS);
+      await syncNow(t, { periodEnd: NEXT_RENEWAL });
+      const tokensUsed = PRICING.PRO_INCLUDED_TOKENS + 600_000;
+      await useTokens(t, userId, tokensUsed);
+
+      const failedAt = RENEWAL + 60 * MINUTE_MS;
+      vi.setSystemTime(failedAt);
+      await syncNow(t, {
+        status: "canceled",
+        providerPastDue: true,
+        periodEnd: failedAt,
+      });
+      if (recovery === "before") await payRenewal(t, "7131", RENEWAL);
+      await settleEnded(t, subscriptionId);
+      if (recovery === "after") await payRenewal(t, "7131", RENEWAL);
+      vi.setSystemTime(failedAt + MINUTE_MS);
+      await syncNow(t, { periodEnd: NEXT_RENEWAL });
+
+      expect(await readSubscription(t, subscriptionId)).toMatchObject({
+        periodStart: RENEWAL,
+        purchasedTokens: 400_000,
+      });
+      const covered = { allowed: true, tokensUsed };
+      await expect(allowance(t, userId)).resolves.toMatchObject(covered);
+      const owner = await asUser(t, userId);
+      await expect(
+        owner.query(api.subscriptions.query.canPerformAction, {}),
+      ).resolves.toMatchObject({
+        ...covered,
+        tokenLimit: tokensUsed + 400_000,
+      });
+      await expect(
+        owner.query(api.subscriptions.query.calculateOverage, {}),
+      ).resolves.toMatchObject({
+        purchasedTokensDebited: 600_000,
+        usedFromPurchased: 0,
+        overageTokens: 0,
+      });
+      await expect(
+        t.run(async (ctx) =>
+          readCurrentTrustedProPurchasedTokenLiability(
+            ctx,
+            (await ctx.db.get(subscriptionId))!,
+            Date.now(),
+          ),
+        ),
+      ).resolves.toEqual({ verified: true, outstandingTokens: 0 });
+
+      // The next renewal does not charge it again either.
+      vi.setSystemTime(NEXT_RENEWAL + MINUTE_MS);
+      await syncNow(t, { periodEnd: NEXT_RENEWAL + 31 * DAY_MS });
+      await payRenewal(t, "7132", NEXT_RENEWAL);
+      expect(await readSubscription(t, subscriptionId)).toMatchObject({
+        periodStart: NEXT_RENEWAL,
+        purchasedTokens: 400_000,
+      });
+      await expect(allowance(t, userId)).resolves.toMatchObject({
+        allowed: true,
+        tokensUsed: 0,
+      });
+    },
+  );
 
   it.each([
     { nextEndQueuedBeforeFailure: true, updateBeforeNextRenewal: true },

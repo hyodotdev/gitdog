@@ -82,6 +82,7 @@ export async function checkAccountTokenAllowance(
     userId: userId,
     periodStart,
     periodEndExclusive: periodEnd,
+    proSubscriptionId: plan === "pro" ? subscription?._id : undefined,
   });
   if (!usage.verified) {
     return {
