@@ -15,6 +15,8 @@ type QuotaPeriodArgs = {
   userId: Id<"users">;
   periodStart: number;
   periodEndExclusive?: number;
+  /** The live Pro period: also count what its settled parts already debited. */
+  proSubscriptionId?: Id<"subscriptions">;
 };
 // "auto" reads the period aggregate when one is complete, then hourly
 // totals, then rows.
@@ -37,6 +39,11 @@ export function getSafeQuotaTokenLimit(
   return Number.isSafeInteger(total) ? total : null;
 }
 
+/**
+ * Free usage debits the wallet as it is recorded, so debits never exceed the
+ * usage beyond the allowance. This does not hold for a Pro period: it can
+ * include Free usage debited just before the upgrade reached Gitdog.
+ */
 export function hasValidPurchasedTokenDebitCoverage(
   tokensUsed: number,
   includedTokens: number,
@@ -195,6 +202,31 @@ async function readPeriodUsage(
   };
 }
 
+/**
+ * A payment that fails after its renewal ends the period early, and that part
+ * is settled from the wallet. Once the payment recovers, the live period covers
+ * it again, so its debit is on the boundary and not on the usage.
+ */
+async function readSettledPartDebits(
+  ctx: QuotaReaderContext,
+  args: QuotaPeriodArgs,
+): Promise<number> {
+  const subscriptionId = args.proSubscriptionId;
+  if (!subscriptionId) return 0;
+  const settled = await ctx.db
+    .query("subscriptionBillingBoundaries")
+    .withIndex("by_subscription_status_and_period_end", (q) =>
+      q
+        .eq("subscriptionId", subscriptionId)
+        .eq("status", "settled")
+        .gt("periodEnd", args.periodStart),
+    )
+    .take(100);
+  return settled
+    .filter((part) => part.periodStart >= args.periodStart)
+    .reduce((total, part) => total + (part.purchasedTokensDebited ?? 0), 0);
+}
+
 /** Sum quota-bearing usage without exceeding the database read ceiling. */
 export async function readQuotaTokenUsage(
   ctx: QuotaReaderContext,
@@ -215,7 +247,8 @@ export async function readQuotaTokenUsage(
   return {
     verified: true,
     tokensUsed: usage.tokensUsed,
-    purchasedTokensDebited: usage.purchasedTokensDebited,
+    purchasedTokensDebited:
+      usage.purchasedTokensDebited + (await readSettledPartDebits(ctx, args)),
   };
 }
 
@@ -241,7 +274,8 @@ export async function readBillingPeriodUsage(
   return {
     verified: true,
     tokensUsed: usage.tokensUsed,
-    purchasedTokensDebited: usage.purchasedTokensDebited,
+    purchasedTokensDebited:
+      usage.purchasedTokensDebited + (await readSettledPartDebits(ctx, args)),
     ...usage.costs,
   };
 }

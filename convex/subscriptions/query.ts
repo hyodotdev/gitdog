@@ -174,19 +174,21 @@ export const canPerformAction = query({
       };
     }
     const entitlement = quota.entitlement;
-    const { includedTokens, purchasedTokens, periodStart, periodEnd } =
+    const { plan, includedTokens, purchasedTokens, periodStart, periodEnd } =
       entitlement;
 
     const usage = await readQuotaTokenUsage(ctx, {
       userId,
       periodStart,
       periodEndExclusive: periodEnd,
+      proSubscriptionId: plan === "pro" ? subscription?._id : undefined,
     });
     if (!usage.verified) {
       return { allowed: false, reason: "usage_history_too_large" };
     }
     const tokensUsed = usage.tokensUsed;
     if (
+      plan === "free" &&
       !hasValidPurchasedTokenDebitCoverage(
         tokensUsed,
         includedTokens,
@@ -256,6 +258,7 @@ export const calculateOverage = query({
       userId,
       periodStart,
       periodEndExclusive: periodEnd,
+      proSubscriptionId: plan === "pro" ? subscription?._id : undefined,
     });
     if (!usage.verified) userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
     const {
@@ -274,12 +277,10 @@ export const calculateOverage = query({
     ) {
       userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
     }
-    const debitedPurchasedCoverage =
-      plan === "free" ? purchasedTokensDebited : 0;
     const totalCoveredTokens = getSafeQuotaTokenLimit(
       includedTokens,
       purchasedTokens,
-      debitedPurchasedCoverage,
+      purchasedTokensDebited,
     );
     if (totalCoveredTokens === null)
       userError("USAGE_UNVERIFIED", INVALID_USAGE_MESSAGE);
@@ -295,7 +296,7 @@ export const calculateOverage = query({
         plan,
         includedTokens,
         purchasedTokens,
-        purchasedTokensDebited: debitedPurchasedCoverage,
+        purchasedTokensDebited,
         tokensUsed: 0,
         heldTokens,
         usedFromPurchased: 0,
@@ -316,7 +317,13 @@ export const calculateOverage = query({
     const usedFromPurchased =
       plan === "free"
         ? purchasedTokensDebited
-        : Math.max(0, Math.min(purchasedTokens, tokensUsed - includedTokens));
+        : Math.max(
+            0,
+            Math.min(
+              purchasedTokens,
+              tokensUsed - includedTokens - purchasedTokensDebited,
+            ),
+          );
 
     // Preserve cost attribution for settled usage. This is not exposed as a
     // new automatic postpaid charge.
@@ -331,7 +338,7 @@ export const calculateOverage = query({
       plan,
       includedTokens,
       purchasedTokens,
-      purchasedTokensDebited: debitedPurchasedCoverage,
+      purchasedTokensDebited,
       tokensUsed,
       heldTokens,
       usedFromPurchased,

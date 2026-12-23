@@ -15,17 +15,24 @@ export const TOKEN_LIMITS = {
   TOKEN_PACK_LARGE_SIZE: 7_500_000, // 7.5M tokens per large pack
 } as const;
 
+/**
+ * The period's token limit, and the purchased tokens still unspent. Free usage
+ * is debited from the wallet as it happens; Pro usage beyond the allowance is
+ * debited when the period ends and stays pending until then.
+ */
 export function calculateTokenAvailability(args: {
   includedTokens: number;
-  remainingPurchasedTokens: number;
+  purchasedTokens: number;
   purchasedTokensDebited: number;
+  pendingPurchasedTokens: number;
 }): { remainingPurchasedTokens: number; totalAvailableTokens: number } {
   return {
-    remainingPurchasedTokens: args.remainingPurchasedTokens,
+    remainingPurchasedTokens: Math.max(
+      0,
+      args.purchasedTokens - args.pendingPurchasedTokens,
+    ),
     totalAvailableTokens:
-      args.includedTokens +
-      args.remainingPurchasedTokens +
-      args.purchasedTokensDebited,
+      args.includedTokens + args.purchasedTokens + args.purchasedTokensDebited,
   };
 }
 

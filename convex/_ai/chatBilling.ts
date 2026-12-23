@@ -565,11 +565,14 @@ async function checkChatQuota(
     userId: args.userId,
     periodStart: entitlement.periodStart,
     periodEndExclusive: entitlement.periodEnd,
+    proSubscriptionId:
+      entitlement.plan === "pro" ? subscription?._id : undefined,
   });
   if (!usage.verified) {
     return { allowed: false, reason: "usage_history_too_large" };
   }
   if (
+    entitlement.plan === "free" &&
     !hasValidPurchasedTokenDebitCoverage(
       usage.tokensUsed,
       entitlement.includedTokens,

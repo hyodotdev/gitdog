@@ -81,6 +81,7 @@ export async function readCurrentTrustedProPurchasedTokenLiability(
     userId: subscription.userId,
     periodStart: subscription.periodStart,
     periodEndExclusive: subscription.periodEnd,
+    proSubscriptionId: subscription._id,
   });
   if (!usage.verified) return usage;
 
@@ -88,12 +89,12 @@ export async function readCurrentTrustedProPurchasedTokenLiability(
     0,
     usage.tokensUsed - subscription.includedTokens,
   );
-  if (usage.purchasedTokensDebited > purchasedTokensRequired) {
-    return { verified: false, reason: "invalid_billing_period" };
-  }
   return {
     verified: true,
-    outstandingTokens: purchasedTokensRequired - usage.purchasedTokensDebited,
+    outstandingTokens: Math.max(
+      0,
+      purchasedTokensRequired - usage.purchasedTokensDebited,
+    ),
   };
 }
 
@@ -168,6 +169,32 @@ export async function getEarliestPendingBillingBoundary(
     .first();
 }
 
+/**
+ * The settled period a late renewal invoice pays to follow. A period can be
+ * settled before its invoice arrives when the account is used right after it
+ * ends, or when the first payment attempt fails.
+ */
+export async function getSettledBoundaryAwaitingInvoice(
+  ctx: BoundaryReadCtx,
+  subscriptionId: Id<"subscriptions">,
+  invoiceCreatedAt: number,
+): Promise<Doc<"subscriptionBillingBoundaries"> | null> {
+  const nearby = await ctx.db
+    .query("subscriptionBillingBoundaries")
+    .withIndex("by_subscription_status_and_period_end", (q) =>
+      q
+        .eq("subscriptionId", subscriptionId)
+        .eq("status", "settled")
+        .gte("periodEnd", invoiceCreatedAt - INVOICE_BOUNDARY_TOLERANCE_MS)
+        .lte("periodEnd", invoiceCreatedAt + INVOICE_BOUNDARY_TOLERANCE_MS),
+    )
+    .take(MAX_TERMINAL_BOUNDARIES);
+  return (
+    nearby.find((boundary) => boundary.settledInvoiceCreatedAt === undefined) ??
+    null
+  );
+}
+
 export async function synchronizeBillingBoundaryQueue(
   ctx: MutationCtx,
   subscription: Doc<"subscriptions">,
@@ -176,6 +203,7 @@ export async function synchronizeBillingBoundaryQueue(
     providerCreatedAt: number;
     providerUpdatedAt: number;
     periodEnd: number;
+    providerPastDue?: boolean;
   },
   now: number,
 ): Promise<boolean> {
@@ -215,9 +243,13 @@ export async function synchronizeBillingBoundaryQueue(
     return false;
   }
 
+  // Only an admin ends an open review; a later period must not hide it.
+  const reviewOpen =
+    subscription.billingBoundaryReconciliationRequired ?? false;
   if (args.periodEnd < latest.periodEnd) {
+    // A renewal payment can fail after the next period end was already queued.
     if (
-      args.status === "expired" &&
+      (args.status === "expired" || args.providerPastDue) &&
       latest.status === "pending" &&
       args.periodEnd > latest.periodStart
     ) {
@@ -226,13 +258,10 @@ export async function synchronizeBillingBoundaryQueue(
         providerUpdatedAt: args.providerUpdatedAt,
         updatedAt: now,
       });
-      return subscription.billingBoundaryReconciliationRequired ?? false;
     }
-    return subscription.billingBoundaryReconciliationRequired ?? false;
+    return reviewOpen;
   }
-  if (args.periodEnd === latest.periodEnd) {
-    return subscription.billingBoundaryReconciliationRequired ?? false;
-  }
+  if (args.periodEnd === latest.periodEnd) return reviewOpen;
   if (args.periodEnd - latest.periodEnd > MAX_MONTHLY_BOUNDARY_SPAN_MS) {
     return true;
   }
@@ -243,7 +272,7 @@ export async function synchronizeBillingBoundaryQueue(
     providerUpdatedAt: args.providerUpdatedAt,
     now,
   });
-  return false;
+  return reviewOpen;
 }
 
 async function getExactBoundary(
@@ -294,7 +323,10 @@ async function hasUnsettledBoundary(
     manualReview ||
     !exact ||
     exact.status !== "settled" ||
-    exact.periodStart < subscription.periodStart,
+    // A paid renewal moves periodStart to the settled end before the provider
+    // sends the next period end, so an equal end is not a mismatch.
+    (exact.periodStart < subscription.periodStart &&
+      exact.periodEnd > subscription.periodStart),
   );
 }
 
@@ -484,16 +516,22 @@ export async function settleEndedTrustedProSubscriptionQuota(
   ) {
     return { status: "settled", boundariesSettled: 0 };
   }
-  if (
-    hasTrustedProEntitlement(subscription, now) ||
-    subscription.periodEnd > now
-  ) {
-    return { status: "not_due", retryAt: subscription.periodEnd };
-  }
-  if (
+  const needsReconciliation =
     subscription.billingBoundaryReconciliationRequired ||
-    subscription.billingBoundaryManualReviewReason !== undefined
-  ) {
+    subscription.billingBoundaryManualReviewReason !== undefined;
+  const notDue =
+    hasTrustedProEntitlement(subscription, now) || subscription.periodEnd > now;
+  if (notDue) {
+    // A failed payment that recovered leaves its short period to settle here.
+    const pending = await getEarliestPendingBillingBoundary(
+      ctx,
+      subscription._id,
+    );
+    if (needsReconciliation || !pending || pending.periodEnd > now) {
+      return { status: "not_due", retryAt: subscription.periodEnd };
+    }
+  }
+  if (needsReconciliation) {
     const reason =
       subscription.billingBoundaryManualReviewReason ??
       "Subscription billing boundary history requires reconciliation.";
@@ -502,7 +540,7 @@ export async function settleEndedTrustedProSubscriptionQuota(
   }
 
   let exact = await getExactBoundary(ctx, subscription);
-  if (!exact) {
+  if (!exact && !notDue) {
     if (
       subscription.periodEnd <= subscription.periodStart ||
       subscription.periodEnd - subscription.periodStart >
@@ -522,9 +560,9 @@ export async function settleEndedTrustedProSubscriptionQuota(
       now,
     });
     exact = await getExactBoundary(ctx, subscription);
-  }
-  if (!exact) {
-    throw new Error("Failed to create exact terminal billing boundary");
+    if (!exact) {
+      throw new Error("Failed to create exact terminal billing boundary");
+    }
   }
 
   let boundariesSettled = 0;
@@ -578,6 +616,10 @@ export async function settleEndedTrustedProSubscriptionQuota(
       subscription.userId,
     );
     if (walletBalance < purchasedTokensRequired) {
+      // The recovered invoice opens the review an admin can requeue.
+      if (notDue) {
+        return { status: "not_due", retryAt: subscription.periodEnd };
+      }
       const reason =
         "Purchased-token wallet cannot cover the exact terminal settlement.";
       await markBoundaryManualReview(ctx, subscription, boundary, reason, now);
@@ -612,6 +654,7 @@ export async function settleEndedTrustedProSubscriptionQuota(
       return { status: "manual_review", reason };
     }
   }
+  if (notDue) return { status: "not_due", retryAt: subscription.periodEnd };
   if (await hasUnsettledBoundary(ctx, subscription)) {
     const reason = "Exact terminal subscription settlement is incomplete.";
     await markBoundaryManualReview(ctx, subscription, exact, reason, now);

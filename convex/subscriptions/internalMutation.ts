@@ -5,12 +5,16 @@ import type { MutationCtx } from "../_generated/server";
 import { v } from "convex/values";
 import { createPaymentLogInTransaction } from "../paymentLogs/internalMutation";
 import { assertAndPinSettlementConfiguration } from "../paymentLogs/settlementConfiguration";
-import { hasOpenUsageReservation } from "../_ai/chatBilling";
+import {
+  AMBIGUOUS_USAGE_RELEASE_MS,
+  hasOpenUsageReservation,
+} from "../_ai/chatBilling";
 import { readQuotaTokenUsage } from "../tokenUsage/quota";
 import {
   checkBillingBoundaryProviderHolds,
   ensureBillingBoundary,
   getEarliestPendingBillingBoundary,
+  getSettledBoundaryAwaitingInvoice,
   INVOICE_BOUNDARY_TOLERANCE_MS,
   MAX_MONTHLY_BOUNDARY_SPAN_MS,
   readCurrentTrustedProPurchasedTokenLiability,
@@ -58,6 +62,11 @@ type SubscriptionStateEvent =
   | "subscription_unpaused";
 type TokenPackProductType = "token_pack_small" | "token_pack_large";
 const TERMINAL_SETTLEMENT_RETRY_MS = 60 * 1_000;
+const ACTIVE_SETTLEMENT_RETRY_MS = 60 * 60 * 1_000;
+const REFUND_RETRY_MS = 15 * 60 * 1_000;
+// One day past the point where unresolved provider usage is released.
+const REFUND_RETRY_WINDOW_MS =
+  AMBIGUOUS_USAGE_RELEASE_MS + 24 * 60 * 60 * 1_000;
 
 type LemonSubscriptionState = {
   eventName: SubscriptionStateEvent;
@@ -718,20 +727,25 @@ export const settleEndedProSubscription = internalMutation({
   handler: async (ctx, args) => {
     const subscription = await ctx.db.get(args.subscriptionId);
     if (!subscription) return { status: "missing" as const };
+    const now = Date.now();
     const result = await settleEndedTrustedProSubscriptionQuota(
       ctx,
       subscription,
-      Date.now(),
+      now,
     );
     if (result.status === "not_due") {
       await ctx.scheduler.runAfter(
-        Math.max(0, result.retryAt - Date.now()),
+        Math.max(0, result.retryAt - now),
         internal.subscriptions.internalMutation.settleEndedProSubscription,
         args,
       );
     } else if (result.status === "in_progress") {
+      // While the subscription is active nobody waits for this settlement.
+      const untilPeriodEnd = subscription.periodEnd - now;
       await ctx.scheduler.runAfter(
-        TERMINAL_SETTLEMENT_RETRY_MS,
+        untilPeriodEnd > 0
+          ? Math.min(ACTIVE_SETTLEMENT_RETRY_MS, untilPeriodEnd)
+          : TERMINAL_SETTLEMENT_RETRY_MS,
         internal.subscriptions.internalMutation.settleEndedProSubscription,
         args,
       );
@@ -858,8 +872,16 @@ export const processTokenPackRefund = internalMutation({
     originalIdentityFingerprint: v.string(),
     settlementKeyFingerprint: v.string(),
     identityFingerprint: v.string(),
+    // Set only by this mutation's own retries.
+    retryUntil: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args,
+  ): Promise<
+    | { outcome: "duplicate" | "manual_review" }
+    | { outcome: "applied"; tokensClawedBack: number }
+  > => {
     await assertAndPinSettlementConfiguration(ctx, args);
     for (const [value, label] of [
       [
@@ -898,7 +920,9 @@ export const processTokenPackRefund = internalMutation({
           "Token-pack refund replay does not match manual review",
         );
       }
-      return { outcome: "manual_review" as const };
+      if (args.retryUntil === undefined || existingReview.status !== "open") {
+        return { outcome: "manual_review" as const };
+      }
     }
 
     assertPositiveProviderId(args.orderId, "Lemon Squeezy order ID");
@@ -934,6 +958,10 @@ export const processTokenPackRefund = internalMutation({
 
     const now = Date.now();
     const recordManualReview = async (reason: string) => {
+      if (existingReview) {
+        await ctx.db.patch(existingReview._id, { reason, updatedAt: now });
+        return { outcome: "manual_review" as const };
+      }
       await createSettlementManualReview(ctx, {
         settlementKeyFingerprint: args.settlementKeyFingerprint,
         identityFingerprint: args.identityFingerprint,
@@ -985,6 +1013,14 @@ export const processTokenPackRefund = internalMutation({
       );
     }
     if (await hasOpenUsageReservation(ctx, userId)) {
+      const retryUntil = args.retryUntil ?? now + REFUND_RETRY_WINDOW_MS;
+      if (now < retryUntil) {
+        await ctx.scheduler.runAfter(
+          REFUND_RETRY_MS,
+          internal.subscriptions.internalMutation.processTokenPackRefund,
+          { ...args, retryUntil },
+        );
+      }
       return await recordManualReview(
         "Token-pack refund is blocked by in-flight or unresolved provider usage.",
       );
@@ -1073,6 +1109,14 @@ export const processTokenPackRefund = internalMutation({
       settlementReceiptVerified: true,
       createdAt: now,
     });
+    if (existingReview) {
+      await ctx.db.patch(existingReview._id, {
+        status: "resolved",
+        resolutionNote: "Applied automatically after provider usage finished.",
+        resolvedAt: now,
+        updatedAt: now,
+      });
+    }
     return { outcome: "applied" as const, tokensClawedBack: tokensToClawBack };
   },
 });
@@ -1387,7 +1431,15 @@ export const settleSubscriptionInvoice = internalMutation({
     let tokensUsed: number | undefined;
     let usedFromPurchased: number | undefined;
     let stale = false;
-    if (args.billingReason === "renewal") {
+    const renewedBoundary =
+      args.billingReason === "renewal"
+        ? await getSettledBoundaryAwaitingInvoice(
+            ctx,
+            subscription._id,
+            args.invoiceCreatedAt,
+          )
+        : null;
+    if (args.billingReason === "renewal" && !renewedBoundary) {
       let boundary = await getEarliestPendingBillingBoundary(
         ctx,
         subscription._id,
@@ -1528,8 +1580,19 @@ export const settleSubscriptionInvoice = internalMutation({
         });
       }
     }
-    if (args.billingReason !== "renewal" || stale) {
+    if (renewedBoundary) {
+      // One paid invoice starts one period.
+      await ctx.db.patch(renewedBoundary._id, {
+        settledInvoiceCreatedAt: args.invoiceCreatedAt,
+        updatedAt: now,
+      });
+    }
+    if (args.billingReason !== "renewal" || stale || renewedBoundary) {
       await ctx.db.patch(subscription._id, {
+        periodStart: Math.max(
+          subscription.periodStart,
+          renewedBoundary?.periodEnd ?? 0,
+        ),
         proEntitlementProvenance: {
           source: "lemon_squeezy_webhook",
           verifiedAt: now,

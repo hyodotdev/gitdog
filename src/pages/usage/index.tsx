@@ -76,24 +76,16 @@ export function UsagePage() {
     (subscription && "purchasedTokens" in subscription
       ? subscription.purchasedTokens
       : 0) || 0;
-  const purchasedTokensDebited =
-    (subscription && "purchasedTokensDebited" in subscription
-      ? subscription.purchasedTokensDebited
-      : 0) || 0;
   const isPro = subscription?.plan === "pro";
-  const usedFromPurchased = isPro
-    ? (billingEstimate?.usedFromPurchased ?? 0)
-    : purchasedTokensDebited;
-  const remainingPurchasedTokens = isPro
-    ? Math.max(0, purchasedTokens - usedFromPurchased)
-    : purchasedTokens;
-
-  // Reconstruct the period limit from the durable remaining wallet and tokens
-  // already debited during the same period.
+  const purchasedTokensDebited =
+    (isPro ? billingEstimate : subscription)?.purchasedTokensDebited ?? 0;
   const availability = calculateTokenAvailability({
     includedTokens,
-    remainingPurchasedTokens,
-    purchasedTokensDebited: usedFromPurchased,
+    purchasedTokens,
+    purchasedTokensDebited,
+    pendingPurchasedTokens: isPro
+      ? (billingEstimate?.usedFromPurchased ?? 0)
+      : 0,
   });
   const remainingPurchased = availability.remainingPurchasedTokens;
   const totalAvailable = availability.totalAvailableTokens;
