@@ -14,6 +14,7 @@ import {
   CURRENT_TERMS_VERSION,
   CURRENT_PRIVACY_POLICY_VERSION,
 } from "../../../convex/users/legal";
+import { CONTINUATION } from "../../../convex/pullRequests/continuation";
 import { drainScheduledFunctions } from "../scheduling";
 import { reviewBatchTokenEstimate } from "../../../convex/pullRequests/github";
 import {
@@ -469,7 +470,9 @@ describe("review commands", () => {
   it("lets a request pass a review whose post never started", async () => {
     const f = await fixture();
     const first = (await f.observe())!;
-    await f.t.run((ctx) => ctx.db.patch(first, { status: "approved" }));
+    await f.t.run((ctx) =>
+      ctx.db.patch(first, { status: "approved", approvedAt: Date.now() }),
+    );
     expect((await requestStatus(f)).status).toBe("running");
     vi.advanceTimersByTime(16 * 60_000);
     expect((await requestStatus(f)).status).toBe("started");
@@ -1485,31 +1488,47 @@ describe("PR review durable lifecycle", () => {
       await f.t.run((ctx) => ctx.db.query("ticketActions").collect()),
     ).toHaveLength(1);
   });
-  it("does not let an unclaimed approved review hold back later pushes", async () => {
-    const f = await fixture();
-    const actionId = (await f.observe())!;
-    await f.t.mutation(internal.pullRequests.internalMutation.claimGeneration, {
-      actionId,
-    });
-    await f.t.mutation(internal.pullRequests.internalMutation.propose, {
-      actionId,
-      source,
-      findings: [],
-      excludedPaths: [],
-      filesRead: [],
-    });
-    expect((await f.t.run((ctx) => ctx.db.get(actionId)))?.status).toBe(
-      "approved",
-    );
-    // Nothing is in flight until publication claims it, so a push still
-    // supersedes it; that review never posted, so the push reviews again.
-    expect(
-      await f.observe({ ...source, headSha: "c".repeat(40) }),
-    ).toBeTruthy();
-    expect((await f.t.run((ctx) => ctx.db.get(actionId)))?.status).toBe(
-      "failed",
-    );
-  });
+  it.each(["never ran", "gave up"])(
+    "does not let an approved review whose post %s hold back later pushes",
+    async (post) => {
+      const f = await fixture();
+      const actionId = (await f.observe())!;
+      await f.t.mutation(
+        internal.pullRequests.internalMutation.claimGeneration,
+        {
+          actionId,
+        },
+      );
+      await f.t.mutation(internal.pullRequests.internalMutation.propose, {
+        actionId,
+        source,
+        findings: [],
+        excludedPaths: [],
+        filesRead: [],
+      });
+      expect((await f.t.run((ctx) => ctx.db.get(actionId)))?.status).toBe(
+        "approved",
+      );
+      const next = { ...source, headSha: "c".repeat(40) };
+      // The post is due any moment, so a push waits for it.
+      expect(await f.observe(next)).toBeNull();
+      if (post === "gave up")
+        await f.t.mutation(
+          internal.pullRequests.internalMutation
+            .observeAfterUnclaimedPublication,
+          { actionId },
+        );
+      else
+        await f.t.run((ctx) =>
+          ctx.db.patch(actionId, { approvedAt: Date.now() - 5 * 60_000 }),
+        );
+      // That review never posted, so the push reviews again.
+      expect(await f.observe(next)).toBeTruthy();
+      expect((await f.t.run((ctx) => ctx.db.get(actionId)))?.status).toBe(
+        "failed",
+      );
+    },
+  );
   it("closing or converting to draft prevents approval", async () => {
     const f = await fixture();
     const actionId = (await f.observe())!;
@@ -4530,6 +4549,25 @@ describe("batched PR reviews", () => {
     });
   });
 
+  it("posts a finished review although a push lands before its post claims it", async () => {
+    const f = await batchFixture();
+    for (const page of [undefined, 2, 3, 4]) await f.generate(page);
+    expect(await f.getAction()).toMatchObject({ status: "approved" });
+    const next = { ...source, headSha: "c".repeat(40) };
+    f.live.head = { sha: next.headSha };
+    expect(await f.observe(next)).toBeNull();
+    await drainScheduledFunctions(f.t);
+    expect(await f.getAction()).toMatchObject({
+      status: "completed",
+      executionResult: { published: true },
+    });
+    // The next review builds on the posted one instead of starting over.
+    const nextId = (await f.request(next))!;
+    expect((await f.t.run((ctx) => ctx.db.get(nextId)))?.reviewSince).toEqual({
+      headSha: source.headSha,
+      mergeBaseSha: source.baseSha,
+    });
+  });
   it("reviews only the files a later push changed", async () => {
     const f = await batchFixture(undefined, 0, 10_000_000, [], 61);
     await f.generate();
@@ -4992,6 +5030,39 @@ describe("batched PR reviews", () => {
       refusalCategory: "general_harms",
     });
   });
+  it("keeps a large review when most of its batches were not declined", async () => {
+    const { ChatProviderRequestError } =
+      await import("../../../convex/_ai/providerErrors");
+    const f = await batchFixture(
+      [8, 9, 10, 11, 12, 13],
+      0,
+      10_000_000,
+      [],
+      14 * 16,
+      () =>
+        new ChatProviderRequestError("Claude declined the request", "billed", {
+          refusal: "general_harms",
+        }),
+    );
+    for (let page = 1; page <= 14; page++)
+      await f.generate(page === 1 ? undefined : page);
+    await drainScheduledFunctions(f.t);
+    expect(await f.getAction()).toMatchObject({
+      status: "completed",
+      executionResult: { published: true },
+      proposedChanges: { batchCount: 14, coverageComplete: false },
+    });
+    // Why the fallback model did not take a declined batch is kept.
+    const records = await f.t.run((ctx) =>
+      ctx.db
+        .query("reviewRecords")
+        .withIndex("by_action", (q) => q.eq("actionId", f.actionId))
+        .collect(),
+    );
+    expect(records.find((r) => r.page === 8)?.trace?.at(-1)?.step).toBe(
+      "openai failed: billed",
+    );
+  });
   it("names the category when every batch was declined and the review fails", async () => {
     const { ChatProviderRequestError } =
       await import("../../../convex/_ai/providerErrors");
@@ -5095,6 +5166,90 @@ describe("batched PR reviews", () => {
     expect(f.fetch).not.toHaveBeenCalled();
     // Only the first failed group is asked again; a recurring failure is not.
     expect(f.batches.filter((key) => key.endsWith("/retry"))).toHaveLength(1);
+  });
+  it("reviews a batch the busy account kept out in the continuation", async () => {
+    const { ChatBillingError } =
+      await import("../../../convex/_ai/chatBilling");
+    const f = await batchFixture(
+      3,
+      0,
+      10_000_000,
+      [],
+      61,
+      () => new ChatBillingError("Busy", "provider_attempt_in_progress"),
+    );
+    for (const page of [undefined, 2, 3, 4]) await f.generate(page);
+    expect((await f.getAction())?.reviewBatch).toMatchObject({
+      page: CONTINUATION.page,
+      result: { failedGroups: 1, uncoveredFiles: 16 },
+    });
+    expect((await f.getAction())?.reviewBatch?.result.leftoverPaths).toContain(
+      "src/file-33.ts",
+    );
+  });
+  it("never reopens a batch whose finding the busy account left unverified", async () => {
+    const { ChatBillingError } =
+      await import("../../../convex/_ai/chatBilling");
+    const f = await batchFixture(undefined, 0, 10_000_000, [], 61);
+    const review = reviewWorkflow.reviewWithContext;
+    vi.spyOn(reviewWorkflow, "reviewWithContext").mockImplementation(
+      async (args) => {
+        if (args.files[0].filename !== "src/file-33.ts")
+          return await review(args);
+        args.trace?.({
+          stage: "proposed",
+          step: "main/0",
+          candidates: [
+            {
+              path: "src/file-33.ts",
+              priority: "P1",
+              confidence: 1,
+              title: "",
+            },
+          ],
+        });
+        throw new ChatBillingError("Busy", "provider_attempt_in_progress");
+      },
+    );
+    for (const page of [undefined, 2, 3, 4]) await f.generate(page);
+    await drainScheduledFunctions(f.t);
+    expect(await f.getAction()).toMatchObject({
+      status: "completed",
+      proposedChanges: { uncoveredFiles: 16, coverageComplete: false },
+    });
+  });
+  it("observes a held push again when the post never runs", async () => {
+    const f = await fixture();
+    const actionId = (await f.observe())!;
+    await f.t.mutation(internal.pullRequests.internalMutation.claimGeneration, {
+      actionId,
+    });
+    // Approved as late as an action allows, and its post was lost.
+    vi.advanceTimersByTime(10 * 60_000);
+    await f.t.run((ctx) =>
+      ctx.db.patch(actionId, { status: "approved", approvedAt: Date.now() }),
+    );
+    const next = { ...source, headSha: "c".repeat(40) };
+    expect(await f.observe(next)).toBeNull();
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(await f.observe(next)).toBeTruthy();
+  });
+  it("fails a review the busy account kept from starting", async () => {
+    const { ChatBillingError } =
+      await import("../../../convex/_ai/chatBilling");
+    const f = await batchFixture(
+      1,
+      0,
+      10_000_000,
+      [],
+      61,
+      () => new ChatBillingError("Busy", "provider_attempt_in_progress"),
+    );
+    await f.generate();
+    expect(await f.getAction()).toMatchObject({
+      status: "failed",
+      reviewFailureKind: "account_busy",
+    });
   });
   it("keeps a group failed when its retry cannot run", async () => {
     const { ChatProviderRequestError } =

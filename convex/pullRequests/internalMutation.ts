@@ -144,6 +144,26 @@ function isRunningReview(action: Doc<"ticketActions">) {
   );
 }
 
+// How long an approved review may wait for its scheduled post to claim it. A
+// run's expiry comes 15 minutes after it was scheduled and an action ends
+// within 10, so the expiry finds this window closed and observes a push the
+// review held back even when the post never ran.
+const POST_CLAIM_WINDOW_MS = 5 * 60_000;
+
+/**
+ * A finished review whose post is scheduled but has not claimed it yet. One
+ * that never claimed within the window is stuck and holds nothing back.
+ */
+function isAwaitingPost(action: Doc<"ticketActions">, now: number) {
+  return (
+    action.actionType === "review" &&
+    action.status === "approved" &&
+    action.executionClaimedAt === undefined &&
+    action.approvedAt !== undefined &&
+    action.approvedAt > now - POST_CLAIM_WINDOW_MS
+  );
+}
+
 /**
  * Once a review stops running, observe the PR again if a push was dropped
  * meanwhile, so the newest head is reviewed from the commit just reviewed.
@@ -436,10 +456,16 @@ async function observePullRequest(
         staleSha: ticket.pullRequestApprovedSha,
       },
     );
-  // A push while a review is running is dropped: the review finishes on
-  // the commit it started on, and the ticket keeps that commit so a later
-  // push is reviewed from there.
-  if (args.open && commitChanged && actions.some(isRunningReview)) {
+  // A push while a review is running or about to be posted is dropped: the
+  // review finishes on the commit it started on, and the ticket keeps that
+  // commit so a later push is reviewed from there.
+  if (
+    args.open &&
+    commitChanged &&
+    actions.some(
+      (action) => isRunningReview(action) || isAwaitingPost(action, now),
+    )
+  ) {
     const edited =
       ticket.githubTitle !== source.title || ticket.githubBody !== source.body;
     await ctx.db.patch(ticket._id, {
@@ -565,11 +591,7 @@ async function observePullRequest(
         (action) =>
           (action.status === "pending" &&
             action.reviewGenerationToken === undefined) ||
-          // Publication is scheduled; one that never claimed within the
-          // expiry window is stuck and no longer holds the commit.
-          (action.status === "approved" &&
-            action.executionClaimedAt === undefined &&
-            (action.approvedAt ?? action.createdAt) > now - 15 * 60_000),
+          isAwaitingPost(action, now),
       )
     )
       return RUNNING;
@@ -1226,8 +1248,12 @@ export const observeAfterUnclaimedPublication = internalMutation({
       action &&
       !isRunningReview(action) &&
       action.status !== "pending_approval"
-    )
+    ) {
+      // Its post gave up, so it no longer holds back a push.
+      if (action.approvedAt !== undefined && action.status === "approved")
+        await ctx.db.patch(action._id, { approvedAt: undefined });
       await observeDroppedPush(ctx, action.ticketId);
+    }
   },
 });
 

@@ -14,6 +14,9 @@ export const ANTHROPIC_WORKLOAD_AUDIENCE = "https://api.anthropic.com";
 export const WORKLOAD_JWKS_PATH = "/ai/workload/jwks.json";
 const ASSERTION_LIFETIME_SECONDS = 300;
 const EXCHANGE_TIMEOUT_MS = 15_000;
+// The exchange is free, and a failed one would discard a review already paid
+// for, so a passing failure is tried again.
+const EXCHANGE_RETRY_DELAYS_MS = [500, 2_000];
 
 type FederationEnvironment = {
   CONVEX_SITE_URL?: string;
@@ -169,6 +172,41 @@ export async function createWorkloadAssertion(
   }
 }
 
+/**
+ * Exchanges a fresh assertion for each attempt, trying again after a network
+ * failure, a rate limit or a server error.
+ */
+async function exchangeWithRetry(
+  createBody: () => Promise<Record<string, string>>,
+): Promise<{ response: Response; startedAt: number }> {
+  for (let attempt = 0; ; attempt++) {
+    const body = JSON.stringify(await createBody());
+    requireBeforeDeadline(Date.now());
+    const startedAt = Date.now();
+    const response = await fetch("https://api.anthropic.com/v1/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
+    }).catch(() => undefined);
+    if (response?.ok) return { response, startedAt };
+    await response?.body?.cancel().catch(() => undefined);
+    const passing =
+      response === undefined ||
+      response.status === 429 ||
+      response.status >= 500;
+    if (!passing || attempt >= EXCHANGE_RETRY_DELAYS_MS.length)
+      throw federationError(
+        response
+          ? `Claude identity exchange failed with HTTP ${response.status}`
+          : "Claude identity exchange could not complete",
+      );
+    await new Promise((resolve) =>
+      setTimeout(resolve, EXCHANGE_RETRY_DELAYS_MS[attempt]),
+    );
+  }
+}
+
 /** No static Claude credential, token file, or browser/session token is used. */
 export function createAnthropicFederationAuthorizer(
   environment: FederationEnvironment = process.env,
@@ -212,28 +250,15 @@ export function createAnthropicFederationAuthorizer(
           "Claude federation scope must be an approved workspace scope",
         );
       }
-      const assertion = await createWorkloadAssertion(environment);
-      requireBeforeDeadline(Date.now());
-      const exchangeStartedAt = Date.now();
-      const response = await fetch("https://api.anthropic.com/v1/oauth/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const { response, startedAt: exchangeStartedAt } =
+        await exchangeWithRetry(async () => ({
           grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-          assertion,
+          assertion: await createWorkloadAssertion(environment),
           organization_id: organizationId,
           federation_rule_id: ruleId,
           service_account_id: serviceId,
           workspace_id: workspaceId,
-        }),
-        signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
-      });
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        throw federationError(
-          `Claude identity exchange failed with HTTP ${response.status}`,
-        );
-      }
+        }));
       const body: unknown = await response.json();
       if (
         !isRecord(body) ||

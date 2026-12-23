@@ -134,6 +134,15 @@ describe("Convex workload identity", () => {
 });
 
 describe("Anthropic federation exchange", () => {
+  // The waits between exchange attempts pass at once.
+  beforeEach(() => {
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+    ) => {
+      queueMicrotask(run);
+      return 0;
+    }) as never);
+  });
   it("accepts the explicitly approved workspace developer scope", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       Response.json({
@@ -228,24 +237,48 @@ describe("Anthropic federation exchange", () => {
     );
   });
 
-  it.each([401, 503])(
-    "keeps auth HTTP %s failures non-billed",
-    async (status) => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        new Response("Rejected", { status }),
-      );
-      await expect(
-        createAnthropicFederationAuthorizer(environment)(),
-      ).rejects.toMatchObject({
-        billingOutcome: "not_billed",
-        canFallback: false,
-      });
-    },
-  );
+  it.each([
+    ["HTTP 503", () => new Response("Busy", { status: 503 })],
+    ["HTTP 429", () => new Response("Slow down", { status: 429 })],
+    ["a network failure", () => Promise.reject(new Error("network"))],
+  ])("tries the exchange again after %s", async (_name, failure) => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(async () => await failure())
+      .mockImplementation(async () => credentials());
+    expect(await createAnthropicFederationAuthorizer(environment)()).toEqual({
+      Authorization: "Bearer sk-ant-oat01-test",
+    });
+    // Each attempt signs its own assertion.
+    const [first, second] = fetch.mock.calls.map(
+      ([, init]) =>
+        decodeJwt(JSON.parse(init!.body as string).assertion as string).jti,
+    );
+    expect(second).toBeTruthy();
+    expect(second).not.toBe(first);
+  });
+
+  it.each([
+    [401, 1],
+    [503, 3],
+  ])("keeps auth HTTP %s failures non-billed", async (status, attempts) => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("Rejected", { status }));
+    await expect(
+      createAnthropicFederationAuthorizer(environment)(),
+    ).rejects.toMatchObject({
+      billingOutcome: "not_billed",
+      canFallback: false,
+    });
+    expect(fetch).toHaveBeenCalledTimes(attempts);
+  });
 
   it("keeps network or malformed credential errors non-billed", async () => {
     const fetch = vi
       .spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new Error("network secret"))
+      .mockRejectedValueOnce(new Error("network secret"))
       .mockRejectedValueOnce(new Error("network secret"))
       .mockResolvedValueOnce(
         Response.json({
@@ -262,7 +295,7 @@ describe("Anthropic federation exchange", () => {
     await expect(authorize()).rejects.toMatchObject({
       billingOutcome: "not_billed",
     });
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it("counts exchange delay against credential lifetime", async () => {

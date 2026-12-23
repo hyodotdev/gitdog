@@ -1,10 +1,13 @@
 import type { AiProvider } from "../_ai/model";
 import { declineFallback } from "../_ai/providerResolution";
+import { continuableFiles } from "./coverage";
 import {
+  isAccountBusy,
   isAmbiguousProviderOutcome,
   isLifecycleChange,
   isReviewGroupModelFailure,
   isReviewRefusal,
+  providerFailure,
   reviewRefusalCategory,
 } from "./errors";
 import type { ChangedFile } from "./review";
@@ -21,6 +24,7 @@ const MAX_FAILED_REVIEW_GROUPS = 2;
 // A batch group whose model answer could not be used, or a review Claude
 // declined, runs again once, only when it failed this early in the action.
 const RETRY_START_MS = 3 * 60_000;
+// More groups than this may be declined only while most groups are reviewed.
 const MAX_REFUSED_REVIEW_GROUPS = 5;
 
 // What a run tells its review record, which measures review quality.
@@ -94,7 +98,10 @@ async function reviewWithRecovery(
     )
       throw answer.error;
     record.provider = declined.provider;
-    record.trace.splice(0, record.trace.length, ...declined.trace);
+    record.trace.splice(0, record.trace.length, ...declined.trace, {
+      stage: "failed",
+      step: `openai failed: ${providerFailure(answer.error)}`,
+    });
     throw error;
   }
   // A batch group's unusable model answer is asked again once, while there
@@ -122,6 +129,32 @@ async function reviewWithRecovery(
 }
 
 /**
+ * Whether the review goes on without a group that failed. A failure that
+ * keeps recurring is not one bad response; the review stops instead of paying
+ * for every remaining batch.
+ */
+function continuesWithout(group: GroupReview, error: unknown): boolean {
+  const { tally, batched } = group;
+  if (isLifecycleChange(error) || isAmbiguousProviderOutcome(error))
+    return false;
+  if (group.continuation) return true;
+  // Safety declines are about content, so they have their own, larger limit,
+  // and a single review reports declined files instead of failing.
+  if (isReviewRefusal(error))
+    return (
+      tally.refusedGroups < MAX_REFUSED_REVIEW_GROUPS ||
+      tally.refusedGroups * 2 < (tally.previous?.batchCount ?? 0)
+    );
+  // An account that stayed busy costs this group, not the batches before it.
+  return (
+    batched &&
+    tally.failedGroups < MAX_FAILED_REVIEW_GROUPS &&
+    (isReviewGroupModelFailure(error) ||
+      (isAccountBusy(error) && tally.inspectedFiles > 0))
+  );
+}
+
+/**
  * Reviews the group, or reports it as not reviewed when its model output
  * could not be used, so the batches already paid for are kept.
  */
@@ -132,23 +165,8 @@ export async function reviewGroup(
   try {
     return await reviewWithRecovery(group);
   } catch (error) {
-    // A failure that keeps recurring is not one bad response; stop instead
-    // of paying for every remaining batch. Safety declines are about
-    // content, so they have their own, larger limit, and a single review
-    // reports declined files instead of failing.
+    if (!continuesWithout(group, error)) throw error;
     const refused = isReviewRefusal(error);
-    const leftOnly =
-      group.continuation === true &&
-      !isLifecycleChange(error) &&
-      !isAmbiguousProviderOutcome(error);
-    if (
-      !leftOnly &&
-      (!isReviewGroupModelFailure(error) ||
-        (!group.batched && !refused) ||
-        (!refused && tally.failedGroups >= MAX_FAILED_REVIEW_GROUPS) ||
-        (refused && tally.refusedGroups >= MAX_REFUSED_REVIEW_GROUPS))
-    )
-      throw error;
     record.outcome = refused ? "refused" : "group_failed";
     if (refused) {
       tally.refusedGroups++;
@@ -166,7 +184,16 @@ export async function reviewGroup(
         excludedPaths: files.map((file) => file.filename),
         openRequests: [],
         unreadablePaths: [],
-        leftoverPaths: [],
+        // The continuation may review what a busy account kept out, but not
+        // once a finding was raised: its file must not later read as clean.
+        leftoverPaths:
+          isAccountBusy(error) &&
+          !record.trace.some(
+            (event) =>
+              event.stage === "proposed" && event.candidates.length > 0,
+          )
+            ? continuableFiles(files)
+            : [],
         declinedPaths: [],
       },
       recovered: false,
