@@ -221,7 +221,7 @@ describe("work that starts over without a counted request", () => {
       }
       expect(runs).toBe(4);
       expect(await f.pending()).toEqual([]);
-      expect(visibleReasons(await f.actions())).toContain("changed too often");
+      expect(visibleReasons(await f.actions())).toContain("too many changes");
     },
   );
 
@@ -245,9 +245,28 @@ describe("work that starts over without a counted request", () => {
     expect(actions.every((action) => action.status === "failed")).toBe(true);
     expect(
       actions.filter((action) =>
-        action.errorMessage?.includes("changed too often"),
+        action.errorMessage?.includes("too many changes"),
       ),
     ).toHaveLength(1);
+  });
+
+  it("shares one limit between the tickets of a repository", async () => {
+    const f = await fixture();
+    for (let restart = 0; restart < 10; restart++)
+      await f.t.run((ctx) =>
+        ctx.db.insert("assistantTriggers", {
+          repositoryId: f.repositoryId,
+          githubUserId: 0,
+          source: "restart",
+          outcome: "accepted",
+          createdAt: Date.now(),
+        }),
+      );
+    await f.flip();
+    await f.settleCheck({ githubBody: "Edited" });
+    expect((await f.ticket()).githubBody).toBe("Edited");
+    expect(await f.jobs("processNewTicket")).toEqual([]);
+    expect(visibleReasons(await f.actions())).toContain("too many changes");
   });
 
   it("starts over again a day later", async () => {
@@ -339,6 +358,31 @@ describe("a first answer cut short", () => {
     expect(await f.jobs("processNewTicket")).toEqual([]);
   });
 
+  it("does not start again beside its own answer when the format fails", async () => {
+    const f = await fixture();
+    await f.setAnswer({ status: "pending" });
+    const formatId = await f.addAction({
+      actionType: "format",
+      status: "pending_approval",
+    });
+    await f.setState("closed");
+    await f.t.mutation(
+      internal.ticketActions.internalMutation.failExecutionAttempt,
+      {
+        actionId: formatId,
+        mode: "manual_approval",
+        errorMessage: "Ticket is closed",
+        ticketClosed: true,
+      },
+    );
+    await f.setState("reopened");
+    expect(await f.jobs("processNewTicket")).toEqual([]);
+    await f.setState("closed");
+    await f.endRun();
+    await f.setState("reopened");
+    expect(await f.jobs("processNewTicket")).toHaveLength(1);
+  });
+
   it("does not start again when it may already be posted", async () => {
     const f = await fixture();
     await f.setAnswer({ status: "approved", executionClaimedAt: 1 });
@@ -371,7 +415,7 @@ describe("a first answer cut short", () => {
       }
     }
     expect(runs).toBe(3);
-    expect(visibleReasons(await f.actions())).toContain("changed too often");
+    expect(visibleReasons(await f.actions())).toContain("too many changes");
   });
 
   it("counts one closure once, however much it ended", async () => {

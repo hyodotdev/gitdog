@@ -324,13 +324,12 @@ export const processNewTicket = internalAction({
     const autoFormatEnabled = isDiscussion
       ? settings.autoFormatDiscussion
       : settings.autoFormatIssue;
-    // A later run, after an edit or a check of GitHub's state, keeps a format
-    // that is still waiting or being redone with the owner's feedback.
+    // A run that starts over, such as after an edit or on a reopened ticket,
+    // keeps a format that is still waiting or being redone with feedback.
     const shouldAutoFormat =
       autoFormatEnabled &&
       (processingStage !== "start" ||
         args.formatActionId !== undefined ||
-        (ticket.aiInputVersion === 1 && initialProcessingGeneration === 1) ||
         !(await ctx.runQuery(
           internal.ticketActions.internalQuery.hasOpenFormat,
           { ticketId: args.ticketId },

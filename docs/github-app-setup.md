@@ -90,7 +90,9 @@ than 10 answers an hour, or 40 a day, on one repository (new issues,
 discussions, edits and follow-up mentions counted together, with the same
 limits as pull request commands) is paused there and accepted again within 24
 hours. An edit that only replaces an answer that has not started yet is not
-counted again. The repository owner and authors GitHub reports as the owner,
+counted again. Work that starts over without such a request, for example after
+an issue was closed and quickly reopened, does so at most 3 times a day per
+ticket and within the same limits per repository. The repository owner and authors GitHub reports as the owner,
 an organization member or a collaborator are not limited. When the connected
 account runs out of tokens, Gitdog posts at most one notice a day per
 repository saying so.

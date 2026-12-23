@@ -13,7 +13,8 @@ export const ASSISTANT_TRIGGER_RETENTION_MS = 2 * COMMAND_PAUSE_MS;
 export const ASSISTANT_TRIGGER_PAUSED_MESSAGE =
   "Skipped: this GitHub user asked Gitdog for too much work on this repository. Requests are accepted again within 24 hours.";
 
-export type AssistantTriggerSource = "issue" | "discussion" | "follow_up";
+export type AssistantTriggerSource =
+  "issue" | "discussion" | "follow_up" | "restart";
 
 export type TriggerLimitOutcome = "accepted" | "pause_now" | "paused";
 

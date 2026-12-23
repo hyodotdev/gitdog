@@ -1699,6 +1699,8 @@ const applicationTables = {
       v.literal("issue"),
       v.literal("discussion"),
       v.literal("follow_up"),
+      // Work that started over without a known user (see restarts.ts).
+      v.literal("restart"),
     ),
     // "paused" marks the request that paused this user.
     outcome: v.union(v.literal("accepted"), v.literal("paused")),

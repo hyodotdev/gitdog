@@ -340,6 +340,33 @@ describe("new ticket processing", () => {
     expect(ticket?.githubInitialProcessingPending).toBeUndefined();
   });
 
+  it("keeps a waiting format when the first run starts over", async () => {
+    const t = convexTest(schema, modules);
+    await insertRepository(t, {
+      autoFormatIssue: true,
+      autoAnswerQuestions: false,
+    });
+    const format = mockFormatting({ success: true, errors: [] });
+
+    const { ticket, actions } = await openTicket(t, "issue", () =>
+      t.run(async (ctx) => {
+        const { _id } = (await ctx.db.query("tickets").first())!;
+        await ctx.db.insert("ticketActions", {
+          ticketId: _id,
+          actionType: "format",
+          chatHistory: [],
+          proposalVersion: 0,
+          status: "pending_approval",
+          createdAt: 1,
+        });
+      }),
+    );
+
+    expect(ticket?.aiInputVersion).toBe(1);
+    expect(format).not.toHaveBeenCalled();
+    expect(actions).toHaveLength(1);
+  });
+
   it("completes a format action that needs no change", async () => {
     const t = convexTest(schema, modules);
     await insertRepository(t, {
