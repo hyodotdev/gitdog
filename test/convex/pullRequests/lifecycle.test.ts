@@ -215,8 +215,9 @@ describe("review commands", () => {
     });
   });
   // The nightly job deletes a finished review 12 months later.
-  async function forgotten() {
+  async function forgotten(changes: Partial<Doc<"ticketActions">> = {}) {
     const f = await reviewed();
+    await f.t.run((ctx) => ctx.db.patch(f.first, changes));
     vi.setSystemTime(Date.now() + 400 * 24 * 60 * 60_000);
     await f.t.mutation(internal.tickets.retention.deleteExpiredHistory, {
       step: "actions",
@@ -237,6 +238,47 @@ describe("review commands", () => {
         numbers: [12],
       }),
     ).toEqual([12]);
+  });
+  it("does not retry a commit whose unposted review was deleted", async () => {
+    for (const changes of [
+      { status: "rejected" as const },
+      {
+        status: "failed" as const,
+        reviewFailureKind: "publication_unconfirmed" as const,
+      },
+    ]) {
+      const f = await forgotten({ ...changes, executionResult: undefined });
+      expect(await f.observe({ ...source, title: "Edited" })).toBeNull();
+      // Nothing finished, so the next push tries again as before.
+      expect(await f.observe(next)).not.toBeNull();
+    }
+  });
+  it("answers a command on a commit whose review was deleted as up to date", async () => {
+    const f = await forgotten();
+    expect((await requestStatus(f)).status).toBe("up_to_date");
+    expect((await requestStatus(f, source, true)).status).toBe("started");
+  });
+  it("still learns from answers to findings whose review was deleted", async () => {
+    const lessonJobs = async (proposed: unknown[]) => {
+      const f = await forgotten({
+        proposedChanges: { source, findings: proposed },
+      });
+      await f.t.mutation(internal.pullRequests.internalMutation.observe, {
+        repositoryId: f.repositoryId,
+        number: 12,
+        author: "author",
+        open: false,
+        closed: true,
+        snapshot: source,
+      });
+      return await f.t.run(async (ctx) =>
+        (await ctx.db.system.query("_scheduled_functions").collect()).filter(
+          (job) => job.name.endsWith("recordLessons"),
+        ),
+      );
+    };
+    expect(await lessonJobs(findings)).toHaveLength(1);
+    expect(await lessonJobs([])).toHaveLength(0);
   });
   it("still reviews only what changed since a review deleted for its age", async () => {
     const f = await forgotten();

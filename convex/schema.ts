@@ -836,8 +836,11 @@ const applicationTables = {
     pullRequestDroppedAt: v.optional(v.number()),
     // The commit Gitdog last approved; a push past it withdraws the approval.
     pullRequestApprovedSha: v.optional(v.string()),
-    // The commit the last finished review covered, kept once that review is
-    // deleted for its age, so the pull request still counts as reviewed.
+    // What is kept of reviews deleted for their age, so no review runs again:
+    // the commit of the last automatic one that was tried, and of the last
+    // one that finished. Posted findings may still get answers to learn from.
+    pullRequestAttemptedSha: v.optional(v.string()),
+    pullRequestHadFindings: v.optional(v.boolean()),
     pullRequestReviewed: v.optional(
       v.object({ headSha: v.string(), mergeBaseSha: v.optional(v.string()) }),
     ),
@@ -1047,6 +1050,7 @@ const applicationTables = {
 
     // Timestamps
     createdAt: v.number(),
+    proposedAt: v.optional(v.number()), // When the AI last finished a proposal
     approvedAt: v.optional(v.number()),
     completedAt: v.optional(v.number()),
   })

@@ -3,7 +3,10 @@ import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import { internalMutation, type MutationCtx } from "../_generated/server";
-import { reviewedCommit, settleStatus } from "../pullRequests/internalMutation";
+import {
+  rememberDeletedReview,
+  settleStatus,
+} from "../pullRequests/internalMutation";
 
 // The privacy policy promises action history for 12 months.
 const HISTORY_RETENTION_MONTHS = 12;
@@ -16,10 +19,11 @@ function getHistoryCutoff(now: number): number {
   return cutoff.getTime();
 }
 
-/** When an action last ran, was approved or was talked to. */
+/** When an action was last proposed, approved, finished or talked to. */
 function lastUsedAt(action: Doc<"ticketActions">): number {
   return Math.max(
     action.createdAt,
+    action.proposedAt ?? 0,
     action.approvedAt ?? 0,
     action.completedAt ?? 0,
     action.chatHistory.at(-1)?.timestamp ?? 0,
@@ -38,23 +42,18 @@ async function expireAction(
     case "pending":
     case "approved":
       return false;
-    // End it first, so its comment on GitHub stops offering an approval. It
-    // keeps its old times, and the next daily run deletes it.
+    // Reject it first, so its comment on GitHub stops offering an approval.
+    // It keeps its old times, and the next daily run deletes it. A push it
+    // held back waits for the next event, so this job starts no paid review.
     case "pending_approval":
-      await ctx.db.patch(action._id, {
-        status: "failed",
-        errorMessage: "Not approved within 12 months",
-      });
+      await ctx.db.patch(action._id, { status: "rejected" });
       if (action.statusCommentId !== undefined)
         await settleStatus(ctx, action._id);
       return false;
-    default: {
-      const reviewed = reviewedCommit(action);
-      if (reviewed && (await ctx.db.get(action.ticketId)))
-        await ctx.db.patch(action.ticketId, { pullRequestReviewed: reviewed });
+    default:
+      await rememberDeletedReview(ctx, action);
       await ctx.db.delete(action._id);
       return true;
-    }
   }
 }
 

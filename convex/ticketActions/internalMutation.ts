@@ -1703,6 +1703,7 @@ export const updateProposedChanges = internalMutation({
       proposedChanges,
       proposalVersion: action.proposalVersion + 1,
       status: "pending_approval",
+      proposedAt: Date.now(),
       ...clearedResultRecovery(),
     });
     return true;
@@ -1954,6 +1955,7 @@ async function completeActionWithResultsInTransaction(
     proposalVersion: action.proposalVersion + 1,
     chatHistory: args.chatHistory ?? [],
     status: shouldAutoExecute ? "approved" : "pending_approval",
+    proposedAt: Date.now(),
     ...(shouldAutoExecute ? { approvedAt: Date.now() } : {}),
     ...clearedResultRecovery(),
   });

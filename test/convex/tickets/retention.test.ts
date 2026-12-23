@@ -110,6 +110,7 @@ describe("history retention", () => {
     const kept = [
       await addAction(ticket, { completedAt: KEPT }),
       await addAction(ticket, { approvedAt: KEPT }),
+      await addAction(ticket, { status: "pending_approval", proposedAt: KEPT }),
       await addAction(ticket, {
         status: "pending_approval",
         chatHistory: [{ role: "user", content: "Shorter", timestamp: KEPT }],
@@ -123,7 +124,7 @@ describe("history retention", () => {
     for (const id of kept) expect(await exists(id)).toBe(true);
   });
 
-  it("ends a proposal nobody approved before deleting it a day later", async () => {
+  it("rejects a proposal nobody approved before deleting it a day later", async () => {
     const ticket = await addTicket({ ticketType: "pull_request" });
     const proposal = await addAction(ticket, {
       actionType: "review",
@@ -137,10 +138,7 @@ describe("history retention", () => {
     });
     expect(
       await fixture.t.run(async (ctx) => await ctx.db.get(proposal)),
-    ).toMatchObject({
-      status: "failed",
-      errorMessage: "Not approved within 12 months",
-    });
+    ).toMatchObject({ status: "rejected" });
     expect(
       (await fixture.pendingJobs()).filter((job) =>
         job.name.endsWith("settleStatusComment"),

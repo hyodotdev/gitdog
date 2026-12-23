@@ -98,7 +98,7 @@ function isFinishedReview(action: Doc<"ticketActions">) {
  * The commit a finished review covered. Older reviews do not record the merge
  * base or their coverage counts, so the next push reviews the whole PR.
  */
-export function reviewedCommit(
+function reviewedCommit(
   action: Doc<"ticketActions">,
 ): Doc<"tickets">["pullRequestReviewed"] {
   const proposal = action.proposedChanges;
@@ -236,6 +236,34 @@ function hasAttemptedReview(action: Doc<"ticketActions">) {
     action.status !== "pending" &&
     !(action.status === "failed" && action.errorMessage === SUPERSEDED_REVIEW)
   );
+}
+
+function hasPostedFindings(action: Doc<"ticketActions">) {
+  return (
+    action.actionType === "review" &&
+    action.executionResult?.published === true &&
+    (action.proposedChanges?.findings?.length ?? 0) > 0
+  );
+}
+
+/** Keep on the ticket what later events need of a review being deleted. */
+export async function rememberDeletedReview(
+  ctx: MutationCtx,
+  action: Doc<"ticketActions">,
+) {
+  const headSha = action.proposedChanges?.source?.headSha;
+  const attempted =
+    typeof headSha === "string" &&
+    isAutomaticReviewForHead(action, headSha) &&
+    hasAttemptedReview(action);
+  const reviewed = reviewedCommit(action);
+  const kept = {
+    ...(attempted ? { pullRequestAttemptedSha: headSha } : {}),
+    ...(reviewed ? { pullRequestReviewed: reviewed } : {}),
+    ...(hasPostedFindings(action) ? { pullRequestHadFindings: true } : {}),
+  };
+  if (Object.keys(kept).length > 0 && (await ctx.db.get(action.ticketId)))
+    await ctx.db.patch(action.ticketId, kept);
 }
 
 export const queueVerification = internalMutation({
@@ -560,7 +588,9 @@ async function observePullRequest(
   const sameHeadReviews = actions.filter((action) =>
     isAutomaticReviewForHead(action, source.headSha),
   );
-  const attempted = sameHeadReviews.some(hasAttemptedReview);
+  const attempted =
+    ticket.pullRequestAttemptedSha === source.headSha ||
+    sameHeadReviews.some(hasAttemptedReview);
   const queued =
     args.open && !sameHeadReviews.some(hasAttemptedReview)
       ? sameHeadReviews.find((action) => action.status === "pending")
@@ -606,12 +636,7 @@ async function observePullRequest(
   // request, such as an edit, records again; recording is idempotent.
   if (
     args.closed === true &&
-    actions.some(
-      (action) =>
-        action.actionType === "review" &&
-        action.executionResult?.published === true &&
-        (action.proposedChanges?.findings?.length ?? 0) > 0,
-    )
+    (ticket.pullRequestHadFindings === true || actions.some(hasPostedFindings))
   )
     await ctx.scheduler.runAfter(
       0,
@@ -656,18 +681,19 @@ async function observePullRequest(
     // confirmed may already be on GitHub, so it is not posted again.
     if (
       request === "review" &&
-      sameHeadReviews.some(
-        (action) =>
-          (action.status === "completed" &&
-            (action.executionResult?.published === true ||
-              // Asking again may restore an approval, for no model call.
-              (action.executionResult?.reason === "no_new_changes" &&
-                ticket.pullRequestApprovedSha === source.headSha))) ||
-          (action.status === "failed" &&
-            action.errorMessage?.startsWith(
-              "GitHub publication outcome requires inspection",
-            ) === true),
-      )
+      (ticket.pullRequestReviewed?.headSha === source.headSha ||
+        sameHeadReviews.some(
+          (action) =>
+            (action.status === "completed" &&
+              (action.executionResult?.published === true ||
+                // Asking again may restore an approval, for no model call.
+                (action.executionResult?.reason === "no_new_changes" &&
+                  ticket.pullRequestApprovedSha === source.headSha))) ||
+            (action.status === "failed" &&
+              action.errorMessage?.startsWith(
+                "GitHub publication outcome requires inspection",
+              ) === true),
+        ))
     )
       return UP_TO_DATE;
   } else {

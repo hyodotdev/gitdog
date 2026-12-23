@@ -309,7 +309,7 @@ export function reviewStatusBody(
     case "approved":
       return `**Posting the review** for ${sha}`;
     case "rejected":
-      return `**Review not posted** for ${sha}\n\nThe repository owner chose not to post this review.`;
+      return `**Review not posted** for ${sha}\n\nThe repository owner did not approve this review.`;
     case "completed":
       if (action.executionResult?.published)
         return `**Reviewed** ${sha}${
