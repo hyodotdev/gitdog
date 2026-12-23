@@ -110,6 +110,11 @@ async function minutesToNextSettlement(t: TestBackend) {
   return Math.round((latest.scheduledTime - Date.now()) / MINUTE_MS);
 }
 
+async function runDueJobs(t: TestBackend) {
+  vi.advanceTimersByTime(1);
+  await t.finishInProgressScheduledFunctions();
+}
+
 async function payRenewal(t: TestBackend, invoiceId: string, at: number) {
   return await t.mutation(
     internal.subscriptions.internalMutation.settleSubscriptionInvoice,
@@ -536,6 +541,49 @@ describe("a paid renewal whose old period was already settled", () => {
     await syncNow(t, { periodEnd: NEXT_RENEWAL + 31 * DAY_MS });
     await requeue(subscriptionId);
     await expect(processInvoice()).resolves.toEqual({ outcome: "applied" });
+    await expect(allowance(t, userId)).resolves.toMatchObject({
+      allowed: true,
+      tokensUsed: 0,
+    });
+  });
+
+  it("renews after a requeue although the next payment had failed meanwhile", async () => {
+    const t = convexTest(schema, modules);
+    const { userId, subscriptionId } = await startPro(t, 100_000);
+    await useTokens(t, userId, PRICING.PRO_INCLUDED_TOKENS + 200_000);
+    vi.setSystemTime(RENEWAL + MINUTE_MS);
+    await syncNow(t, { periodEnd: NEXT_RENEWAL });
+    const { processInvoice, requeue } = await sendUnderfundedInvoice(
+      t,
+      "7141",
+      RENEWAL,
+    );
+
+    const thirdRenewal = NEXT_RENEWAL + 31 * DAY_MS;
+    vi.setSystemTime(NEXT_RENEWAL + MINUTE_MS);
+    await syncNow(t, { periodEnd: thirdRenewal });
+    const failedAt = NEXT_RENEWAL + 60 * MINUTE_MS;
+    vi.setSystemTime(failedAt);
+    await syncNow(t, {
+      status: "canceled",
+      providerPastDue: true,
+      periodEnd: failedAt,
+    });
+    // The settlement job meets the open review and stops.
+    await runDueJobs(t);
+    vi.setSystemTime(failedAt + 60 * MINUTE_MS);
+    await syncNow(t, { periodEnd: thirdRenewal });
+
+    await requeue(subscriptionId);
+    await runDueJobs(t);
+    await processInvoice();
+    await useTokens(t, userId, 1_000_000);
+
+    vi.setSystemTime(thirdRenewal + MINUTE_MS);
+    await syncNow(t, { periodEnd: thirdRenewal + 30 * DAY_MS });
+    await expect(payRenewal(t, "7143", thirdRenewal)).resolves.toMatchObject({
+      outcome: "applied",
+    });
     await expect(allowance(t, userId)).resolves.toMatchObject({
       allowed: true,
       tokensUsed: 0,

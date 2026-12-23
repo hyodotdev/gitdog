@@ -147,14 +147,14 @@ async function getExactUnderfundedRenewalBoundary(
 async function reopenExactUnderfundedRenewalBoundary(
   ctx: MutationCtx,
   inbox: Doc<"lemonSqueezyInvoiceInbox">,
-): Promise<boolean> {
+): Promise<void> {
   const subscription = await getTrustedLemonSubscriptionForInvoiceRecovery(
     ctx,
     inbox.subscriptionId,
   );
-  if (!subscription) return false;
+  if (!subscription) return;
   const boundary = await getExactUnderfundedRenewalBoundary(ctx, subscription);
-  if (!boundary) return false;
+  if (!boundary) return;
   if (
     inbox.billingReason !== "renewal" ||
     subscription.lemonSqueezyCustomerId !== inbox.customerId ||
@@ -231,7 +231,13 @@ async function reopenExactUnderfundedRenewalBoundary(
     billingBoundaryManualReviewReason: undefined,
     updatedAt: now,
   });
-  return true;
+  // The settlement job stops at an open review, and a later failed payment may
+  // have left a short period for it.
+  await ctx.scheduler.runAfter(
+    0,
+    internal.subscriptions.internalMutation.settleEndedProSubscription,
+    { subscriptionId: subscription._id },
+  );
 }
 
 /** Admin: resolve one ambiguous AI attempt from provider evidence. */
