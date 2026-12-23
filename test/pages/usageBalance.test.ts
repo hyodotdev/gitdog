@@ -14,12 +14,28 @@ describe("usage token availability", () => {
     expect(
       calculateTokenAvailability({
         includedTokens: 100_000,
-        remainingPurchasedTokens: 40,
+        purchasedTokens: 40,
         purchasedTokensDebited: 60,
+        pendingPurchasedTokens: 0,
       }),
     ).toEqual({
       remainingPurchasedTokens: 40,
       totalAvailableTokens: 100_100,
+    });
+  });
+
+  it("counts Pro tokens debited before a recovered payment in the limit", () => {
+    // 1M used as Free during the payment gap, then 0.1M beyond the allowance.
+    expect(
+      calculateTokenAvailability({
+        includedTokens: 2_400_000,
+        purchasedTokens: 4_000_000,
+        purchasedTokensDebited: 1_000_000,
+        pendingPurchasedTokens: 100_000,
+      }),
+    ).toEqual({
+      remainingPurchasedTokens: 3_900_000,
+      totalAvailableTokens: 7_400_000,
     });
   });
 

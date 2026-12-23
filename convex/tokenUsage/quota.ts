@@ -37,6 +37,11 @@ export function getSafeQuotaTokenLimit(
   return Number.isSafeInteger(total) ? total : null;
 }
 
+/**
+ * Free usage debits the wallet as it is recorded, so debits never exceed the
+ * usage beyond the allowance. This does not hold for a Pro period: it can
+ * include Free usage debited just before the upgrade reached Gitdog.
+ */
 export function hasValidPurchasedTokenDebitCoverage(
   tokensUsed: number,
   includedTokens: number,

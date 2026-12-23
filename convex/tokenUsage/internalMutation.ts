@@ -111,9 +111,13 @@ async function applyQuotaUsageAccountingInTransaction(
     if (!Number.isSafeInteger(tokensUsedAfter)) {
       throw new Error("Total token usage exceeds the supported range");
     }
-    const tokensToDebit =
+    // The Free period can also hold Pro usage recorded after an upgrade, which
+    // is settled at the Pro boundary and is not this call's to pay.
+    const tokensToDebit = Math.min(
+      args.totalTokens,
       Math.max(0, tokensUsedAfter - snapshot.includedTokens) -
-      usage.purchasedTokensDebited;
+        usage.purchasedTokensDebited,
+    );
     if (tokensToDebit <= 0) {
       return { entitlement, purchasedTokensDebited: 0 };
     }

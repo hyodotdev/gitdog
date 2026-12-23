@@ -1,5 +1,5 @@
 import { convexTest } from "convex-test";
-import { mutationWithTime } from "../scheduling";
+import { mutationWithTime, runNextScheduledFunctions } from "../scheduling";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, internal } from "../../../convex/_generated/api";
@@ -22,6 +22,7 @@ import {
 } from "../../../convex/lemonSqueezy/webhook";
 import schema from "../../../convex/schema";
 import { asUser } from "../../helpers/auth";
+import { insertChatReservation, insertTicketScope } from "../billingFixture";
 
 const modules = {
   "../../../convex/_generated/api.ts": () =>
@@ -1388,6 +1389,102 @@ describe("refund settlement", () => {
       expect(state.reservation?.status).toBe(status);
     },
   );
+
+  async function refundDuringReview(t: ReturnType<typeof convexTest>) {
+    vi.useFakeTimers();
+    const userId = await t.run(async (ctx) => {
+      const userId = await ctx.db.insert("users", {});
+      await ctx.db.insert("trialCreditGrants", {
+        userId,
+        tokens: 100_000,
+        grantedAt: 1,
+      });
+      return userId;
+    });
+    const order = await tokenOrderArgs(userId, "8186");
+    await t.mutation(
+      internal.subscriptions.internalMutation.fulfillTokenPackOrder,
+      order,
+    );
+    const reservationId = await insertChatReservation(
+      t,
+      await insertTicketScope(t, userId),
+      "refund-during-review",
+      { status: "ambiguous", createdAt: Date.now() },
+    );
+    const refund = await tokenRefundArgs(userId, order.orderId);
+    const requestRefund = async () =>
+      await t.mutation(
+        internal.subscriptions.internalMutation.processTokenPackRefund,
+        refund,
+      );
+    const readState = async () =>
+      await t.run(async (ctx) => ({
+        subscription: await ctx.db
+          .query("subscriptions")
+          .withIndex("by_user", (q) => q.eq("userId", userId))
+          .unique(),
+        reviews: await ctx.db.query("paymentSettlementManualReviews").collect(),
+        refundLogs: (await ctx.db.query("paymentLogs").collect()).filter(
+          (log) => log.eventType === "order_refunded",
+        ),
+        waiting: (
+          await ctx.db.system.query("_scheduled_functions").collect()
+        ).filter((job) => job.state.kind === "pending"),
+      }));
+    return { refund, reservationId, requestRefund, readState };
+  }
+
+  it("applies a blocked refund once the open request is finalized", async () => {
+    const t = convexTest(schema, modules);
+    const { reservationId, requestRefund, readState } =
+      await refundDuringReview(t);
+    await expect(requestRefund()).resolves.toEqual({
+      outcome: "manual_review",
+    });
+    // A replayed webhook neither applies the refund nor adds another retry.
+    await expect(requestRefund()).resolves.toEqual({
+      outcome: "manual_review",
+    });
+    expect((await readState()).waiting).toHaveLength(1);
+
+    await runNextScheduledFunctions(t);
+    expect(await readState()).toMatchObject({
+      subscription: { purchasedTokens: SMALL_PACK_TOKENS },
+      reviews: [{ status: "open" }],
+      waiting: [{}],
+    });
+
+    await t.run(async (ctx) =>
+      ctx.db.patch(reservationId, { status: "released" }),
+    );
+    await runNextScheduledFunctions(t);
+    expect(await readState()).toMatchObject({
+      subscription: { purchasedTokens: 0 },
+      reviews: [{ status: "resolved" }],
+      refundLogs: [{ tokensAdded: -SMALL_PACK_TOKENS }],
+      waiting: [],
+    });
+    await expect(requestRefund()).resolves.toEqual({ outcome: "duplicate" });
+  });
+
+  it("stops retrying a refund that stays blocked and keeps its review", async () => {
+    const t = convexTest(schema, modules);
+    const { refund, requestRefund, readState } = await refundDuringReview(t);
+    await requestRefund();
+    await expect(
+      t.mutation(
+        internal.subscriptions.internalMutation.processTokenPackRefund,
+        { ...refund, retryUntil: Date.now() },
+      ),
+    ).resolves.toEqual({ outcome: "manual_review" });
+    expect(await readState()).toMatchObject({
+      subscription: { purchasedTokens: SMALL_PACK_TOKENS },
+      reviews: [{ status: "open" }],
+      // Only the retry the first request scheduled.
+      waiting: [{}],
+    });
+  });
 
   it("routes partial or fully consumed token-pack refunds to durable review", async () => {
     const t = convexTest(schema, modules);

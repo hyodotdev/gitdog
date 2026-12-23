@@ -71,17 +71,16 @@ export function ProfilePage() {
 
   const includedTokens = subscription?.includedTokens ?? 0;
   const purchasedTokens = subscription?.purchasedTokens ?? 0;
-  const purchasedTokensDebited = subscription?.purchasedTokensDebited ?? 0;
   const isPro = subscription?.plan === "pro";
-  const usedFromPurchased = isPro
-    ? (billingEstimate?.usedFromPurchased ?? 0)
-    : purchasedTokensDebited;
+  const purchasedTokensDebited =
+    (isPro ? billingEstimate : subscription)?.purchasedTokensDebited ?? 0;
   const availability = calculateTokenAvailability({
     includedTokens,
-    remainingPurchasedTokens: isPro
-      ? Math.max(0, purchasedTokens - usedFromPurchased)
-      : purchasedTokens,
-    purchasedTokensDebited: usedFromPurchased,
+    purchasedTokens,
+    purchasedTokensDebited,
+    pendingPurchasedTokens: isPro
+      ? (billingEstimate?.usedFromPurchased ?? 0)
+      : 0,
   });
 
   // Free accounts spend the monthly allowance (only until it is retired)

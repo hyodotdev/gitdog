@@ -570,6 +570,7 @@ async function checkChatQuota(
     return { allowed: false, reason: "usage_history_too_large" };
   }
   if (
+    entitlement.plan === "free" &&
     !hasValidPurchasedTokenDebitCoverage(
       usage.tokensUsed,
       entitlement.includedTokens,

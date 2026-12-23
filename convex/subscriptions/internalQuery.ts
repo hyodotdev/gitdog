@@ -94,6 +94,7 @@ export async function checkAccountTokenAllowance(
 
   const tokensUsed = usage.tokensUsed;
   if (
+    plan === "free" &&
     !hasValidPurchasedTokenDebitCoverage(
       tokensUsed,
       includedTokens,
