@@ -134,6 +134,25 @@ export function isAmbiguousProviderOutcome(error: unknown): boolean {
   );
 }
 
+/** Whether other AI work on the account kept a request from starting. */
+export function isAccountBusy(error: unknown): boolean {
+  const cause = reviewFailureCause(error);
+  return (
+    cause instanceof ChatBillingError &&
+    cause.reason === "provider_attempt_in_progress"
+  );
+}
+
+/** Why a provider refused a request, safe to record. */
+export function providerFailure(error: unknown): string {
+  const cause = reviewFailureCause(error);
+  if (!(cause instanceof ChatProviderRequestError)) return "not completed";
+  if (cause.options.creditExhausted) return "out of credit";
+  return cause.httpStatus === undefined
+    ? cause.billingOutcome
+    : `HTTP ${cause.httpStatus}`;
+}
+
 /** The safety filter's category for a declined review request. */
 export function reviewRefusalCategory(error: unknown): string | undefined {
   const cause = reviewFailureCause(error);

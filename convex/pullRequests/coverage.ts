@@ -68,6 +68,14 @@ function coverageRank(path: string): number {
 const continuable = (f: ChangedFile) =>
   hasReviewablePatch(f) && !isLockfileOrGenerated(f.filename);
 
+/** The files a continuation may review, the most important first. */
+export function continuableFiles(files: ChangedFile[]): string[] {
+  return files
+    .filter(continuable)
+    .sort((a, b) => coverageRank(a.filename) - coverageRank(b.filename))
+    .map((f) => f.filename);
+}
+
 /**
  * Changed files with a reviewable diff that no pass reached, the most
  * important first, which a continuation can still review. Never files a pass

@@ -59,6 +59,8 @@ export function summarizeReviewTrace(events: ReviewTraceEvent[]): {
           title: text(c.title, MAX_TITLE_LENGTH),
         })),
       });
+    } else if (event.stage === "failed") {
+      trace.push({ step: text(event.step, MAX_PATH_LENGTH) });
     } else {
       discarded += event.discarded.length;
       trace.push({

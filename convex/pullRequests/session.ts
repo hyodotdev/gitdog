@@ -53,7 +53,8 @@ export type ReviewTraceEvent =
         title: unknown;
       }>;
     }
-  | { stage: "verified"; step: string; kept: string[]; discarded: string[] };
+  | { stage: "verified"; step: string; kept: string[]; discarded: string[] }
+  | { stage: "failed"; step: string };
 
 export type ReviewArgs = {
   provider: AiProvider;

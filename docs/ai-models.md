@@ -22,7 +22,9 @@ and CLI never store provider keys.
   applies when OpenAI is the second route: Gitdog's keys, or an owner with
   both keys and Anthropic first. The run has its own billing key, the review
   says how many files OpenAI reviewed, and if the OpenAI run fails the group
-  stays reported as declined. A recovered run's `reviewRecords` row has
+  stays reported as declined and its record's last trace step says why. More
+  than five declined groups end the review unless most of its groups were
+  reviewed. A recovered run's `reviewRecords` row has
   `providerId: "openai"`, `outcome: "proposed"` and the decline's
   `refusalCategory`.
 - Each logical call holds one durable usage reservation, and a billed result

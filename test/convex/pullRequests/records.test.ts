@@ -35,6 +35,13 @@ describe("review trace summary", () => {
     });
   });
 
+  it("keeps why a fallback failed without counting it as a review step", () => {
+    const step = "openai failed: HTTP 429";
+    expect(
+      summarizeReviewTrace([proposed("main/0"), { stage: "failed", step }]),
+    ).toMatchObject({ steps: 1, trace: [{ step: "main/0" }, { step }] });
+  });
+
   it("bounds entries and text, and never stores non-text values", () => {
     const [step] = summarizeReviewTrace([
       {
