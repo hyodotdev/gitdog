@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { internal } from "../../../convex/_generated/api";
 import * as repositoryIdentity from "../../../convex/github/repositoryIdentity";
+import { buildExecutionMarker } from "../../../convex/ticketActions/executionRecovery";
 import { createTicketFixture, ORIGINAL } from "../ticketFixture";
 
 const COMMENTS_URL =
@@ -51,6 +52,9 @@ async function reconcile(
   ticketType: "issue" | "discussion",
   answer: (method: string, url: string, body: string) => Reply,
   followUp?: { actionType: "follow_up"; commentNodeId: string },
+  beforeRecovery?: (
+    fixture: Awaited<ReturnType<typeof createTicketFixture>>,
+  ) => Promise<void>,
 ) {
   const fixture = await createTicketFixture(ticketType);
   if (followUp) {
@@ -74,6 +78,7 @@ async function reconcile(
     },
   );
   if (!claim.claimed) throw new Error(claim.reason);
+  await beforeRecovery?.(fixture);
   vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
     const reply = answer(
       init?.method ?? "GET",
@@ -225,4 +230,114 @@ describe("a claimed answer GitHub refuses", () => {
       errorMessage: UNVERIFIED,
     });
   });
+});
+
+describe("a claimed answer whose ticket or repository changed meanwhile", () => {
+  type Fixture = Awaited<ReturnType<typeof createTicketFixture>>;
+  const remove = ({ t, ticketId }: Fixture) =>
+    t.run((ctx) => ctx.db.patch(ticketId, { deletedAt: 1 }));
+  const format = {
+    originalTitle: ORIGINAL.title,
+    originalBody: ORIGINAL.body,
+    suggestedTitle: "Formatted title",
+    suggestedBody: "Formatted body",
+  };
+
+  it("posts nothing on a deleted ticket", async () => {
+    const written = vi.fn();
+    const action = await reconcile(
+      "issue",
+      (method, url) => {
+        if (method !== "GET") written();
+        return url.startsWith(COMMENTS_URL) ? ok([]) : liveIssue;
+      },
+      undefined,
+      remove,
+    );
+    expect(written).not.toHaveBeenCalled();
+    expect(action).toMatchObject({
+      status: "failed",
+      errorMessage: "Ticket was deleted",
+    });
+  });
+
+  it("formats nothing on a deleted ticket", async () => {
+    const written = vi.fn();
+    const action = await reconcile(
+      "issue",
+      (method) => {
+        if (method !== "GET") written();
+        return liveIssue;
+      },
+      undefined,
+      async (fixture) => {
+        await fixture.t.run((ctx) =>
+          ctx.db.patch(fixture.answerId, {
+            actionType: "format",
+            proposedChanges: format,
+          }),
+        );
+        await remove(fixture);
+      },
+    );
+    expect(written).not.toHaveBeenCalled();
+    expect(action).toMatchObject({ status: "failed" });
+  });
+
+  it("still records a reply that was posted before the deletion", async () => {
+    let marker = "";
+    const action = await reconcile(
+      "issue",
+      () =>
+        ok([
+          {
+            id: 5,
+            body: marker,
+            user: { login: "gitdogbot[bot]", type: "Bot" },
+          },
+        ]),
+      undefined,
+      async (fixture) => {
+        const claimed = await fixture.t.run((ctx) =>
+          ctx.db.get(fixture.answerId),
+        );
+        marker = buildExecutionMarker(claimed!.executionIdempotencyKey!);
+        await remove(fixture);
+      },
+    );
+    expect(action).toMatchObject({
+      status: "completed",
+      executionResult: { commentId: 5 },
+    });
+  });
+
+  it.each([{ isActive: false }, { githubAccessRevokedAt: 1 }])(
+    "waits while the repository has %o",
+    async (change) => {
+      let paused: (() => Promise<void>) | undefined;
+      const written = vi.fn();
+      // The change lands after access was verified, before the write.
+      const access = vi.mocked(
+        repositoryIdentity.resolveVerifiedRepositoryAccess,
+      );
+      access.mockImplementation(async () => {
+        await paused?.();
+        return { owner: "owner", repo: "repo", token: "token" } as never;
+      });
+      const action = await reconcile(
+        "issue",
+        (method, url) => {
+          if (method !== "GET") written();
+          return url.startsWith(COMMENTS_URL) ? ok([]) : liveIssue;
+        },
+        undefined,
+        async ({ t, repositoryId }) => {
+          paused = () => t.run((ctx) => ctx.db.patch(repositoryId, change));
+        },
+      );
+      expect(written).not.toHaveBeenCalled();
+      expect(action).toMatchObject({ status: "approved" });
+      expect(action?.executionRecoveryScheduleId).toBeDefined();
+    },
+  );
 });

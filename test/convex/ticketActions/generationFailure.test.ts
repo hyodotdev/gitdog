@@ -6,6 +6,7 @@ import {
   isPermanentGenerationFailure,
   REPLAY_MISMATCH_MESSAGE,
 } from "../../../convex/_ai/chatRecovery";
+import * as agenticWorkflow from "../../../convex/_ai/issueAnalysis/agenticWorkflow";
 import { ChatProviderRequestError } from "../../../convex/_ai/providerErrors";
 import {
   CURRENT_PRIVACY_POLICY_VERSION,
@@ -338,5 +339,49 @@ it.each(["follow_up", "answer"] as const)(
     await run();
     expect(fetch).not.toHaveBeenCalled();
     expect((await read()).status).toBe("failed");
+  },
+);
+
+it.each(["follow_up", "answer"] as const)(
+  "replaces a %s whose ticket changed while it was generated",
+  async (kind) => {
+    vi.useFakeTimers();
+    try {
+      const { t, run, read, actionId } = await setup(kind);
+      const { ticketId } = await read();
+      await t.run((ctx) =>
+        ctx.db.patch(actionId, {
+          pendingGenerationTarget: {
+            kind: kind === "answer" ? "regenerate" : "follow_up",
+            expectedAiInputVersion: 1,
+            expectedIndexVersion: 1,
+          },
+        }),
+      );
+      vi.spyOn(agenticWorkflow, "analyzeIssueWithTools").mockImplementation(
+        async () => {
+          await t.run((ctx) =>
+            ctx.db.patch(ticketId, {
+              githubTitle: "Edited",
+              aiInputVersion: 2,
+            }),
+          );
+          return { success: false, errors: ["unused"] } as never;
+        },
+      );
+      await run();
+      expect((await read()).status).toBe("failed");
+      const actions = await t.run((ctx) =>
+        ctx.db.query("ticketActions").collect(),
+      );
+      expect(
+        actions.filter((action) => action.status === "pending"),
+      ).toMatchObject([
+        { pendingGenerationTarget: { expectedAiInputVersion: 2 } },
+      ]);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
   },
 );

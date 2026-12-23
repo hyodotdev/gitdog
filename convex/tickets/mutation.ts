@@ -2,6 +2,7 @@ import { mutation } from "../_generated/server";
 import { v } from "convex/values";
 import { getAuthUserId } from "../_utils/auth";
 import { userError } from "../_utils/userError";
+import { resumeInitialProcessing } from "./internalMutation";
 
 /**
  * Soft delete a ticket
@@ -66,6 +67,13 @@ export const restore = mutation({
     await ctx.db.patch(args.id, {
       deletedAt: undefined,
     });
+    const repository = ticket.repositoryId
+      ? await ctx.db.get(ticket.repositoryId)
+      : null;
+    if (repository && repository.disconnectCleanupPending !== true)
+      await resumeInitialProcessing(ctx, repository, ticket._id, {
+        requestedByOwner: true,
+      });
 
     return { success: true };
   },

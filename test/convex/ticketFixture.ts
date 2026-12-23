@@ -5,12 +5,17 @@ import schema from "../../convex/schema";
 
 const modules = {
   "../../convex/_generated/api.ts": () => import("../../convex/_generated/api"),
+  "../../convex/_ai/chatBilling.ts": () =>
+    import("../../convex/_ai/chatBilling"),
+  "../../convex/github/action.ts": () => import("../../convex/github/action"),
   "../../convex/github/deferredEvents.ts": () =>
     import("../../convex/github/deferredEvents"),
   "../../convex/github/internalQuery.ts": () =>
     import("../../convex/github/internalQuery"),
   "../../convex/repositories/internalQuery.ts": () =>
     import("../../convex/repositories/internalQuery"),
+  "../../convex/repositories/mutation.ts": () =>
+    import("../../convex/repositories/mutation"),
   "../../convex/ticketActions/action.ts": () =>
     import("../../convex/ticketActions/action"),
   "../../convex/ticketActions/internalAction.ts": () =>
@@ -27,6 +32,8 @@ const modules = {
     import("../../convex/tickets/internalMutation"),
   "../../convex/tickets/internalQuery.ts": () =>
     import("../../convex/tickets/internalQuery"),
+  "../../convex/tickets/mutation.ts": () =>
+    import("../../convex/tickets/mutation"),
 };
 
 /** A connected repository, with the given fields of its rows changed. */

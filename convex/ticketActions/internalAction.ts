@@ -182,20 +182,32 @@ export const reconcileClaimedExecution = internalAction({
       if (!ticket?.repositoryId) {
         throw new Error("Claimed execution ticket is unavailable");
       }
-      const repository = await ctx.runQuery(
-        action.executionRecoveryReconcileOnly
-          ? internal.repositories.internalQuery.getByIdIncludingDisconnecting
-          : internal.repositories.internalQuery.getById,
-        { repositoryId: ticket.repositoryId },
-      );
-      if (!repository) {
-        throw new Error("Claimed execution repository is unavailable");
-      }
+      const { repositoryId } = ticket;
 
       if (ticket.ticketType === "pull_request")
         throw new Error("PR reviews use the dedicated review executor");
       const isDiscussion = ticket.ticketType === "discussion";
+      // Read right before each write, because the lookups on GitHub take time.
       const publicationStillEnabled = async (): Promise<boolean> => {
+        const [currentTicket, repository] = await Promise.all([
+          ctx.runQuery(internal.tickets.internalQuery.getById, {
+            ticketId: ticket._id,
+          }),
+          ctx.runQuery(internal.repositories.internalQuery.getById, {
+            repositoryId,
+          }),
+        ]);
+        if (currentTicket?.deletedAt !== undefined) {
+          await failOwnedClaim("Ticket was deleted");
+          return false;
+        }
+        // Access can come back, so this waits like the access lookup does.
+        if (
+          repository?.isActive !== true ||
+          repository.githubAccessRevokedAt !== undefined
+        ) {
+          throw new Error("Repository is paused or its access was revoked");
+        }
         const assistantEnabled = isDiscussion
           ? repository.settings.discussionAssistantEnabled
           : repository.settings.issueAssistantEnabled;
@@ -230,11 +242,8 @@ export const reconcileClaimedExecution = internalAction({
       };
 
       const { owner, repo, token } = action.executionRecoveryReconcileOnly
-        ? await resolveDisconnectingRepositoryReadAccess(
-            ctx,
-            ticket.repositoryId,
-          )
-        : await resolveVerifiedRepositoryAccess(ctx, ticket.repositoryId);
+        ? await resolveDisconnectingRepositoryReadAccess(ctx, repositoryId)
+        : await resolveVerifiedRepositoryAccess(ctx, repositoryId);
       const ticketNumber = ticket.githubNumber;
       const marker = buildExecutionMarker(action.executionIdempotencyKey);
       const proposedChanges = action.proposedChanges;
@@ -382,7 +391,6 @@ export const reconcileClaimedExecution = internalAction({
           "Claimed response write has not been observed during disconnect reconciliation",
         );
       }
-      if (!(await publicationStillEnabled())) return;
 
       const liveTicket = isDiscussion
         ? await getDiscussion(owner, repo, ticketNumber, token)
@@ -396,28 +404,6 @@ export const reconcileClaimedExecution = internalAction({
           "Ticket changed while the response execution was being reconciled",
         );
         return;
-      }
-      if (action.actionType === "answer" || action.actionType === "follow_up") {
-        const groundedIndexVersion = proposedChanges?.groundedIndexVersion;
-        if (typeof groundedIndexVersion !== "number") {
-          await failOwnedClaim(
-            "Response action is missing its repository index snapshot",
-          );
-          return;
-        }
-        const indexSnapshot = await ctx.runQuery(
-          internal.repositories.internalQuery.getAiAccessSnapshot,
-          {
-            repositoryId: ticket.repositoryId,
-            expectedIndexVersion: groundedIndexVersion,
-          },
-        );
-        if (!indexSnapshot) {
-          await failOwnedClaim(
-            "Repository index changed while the response execution was being reconciled",
-          );
-          return;
-        }
       }
       if (action.actionType === "follow_up") {
         const sourceCommentRawBody = proposedChanges?.sourceCommentRawBody;
@@ -440,6 +426,29 @@ export const reconcileClaimedExecution = internalAction({
         ) {
           await failOwnedClaim(
             "The follow-up comment changed or was deleted during recovery",
+          );
+          return;
+        }
+      }
+      if (!(await publicationStillEnabled())) return;
+      if (action.actionType === "answer" || action.actionType === "follow_up") {
+        const groundedIndexVersion = proposedChanges?.groundedIndexVersion;
+        if (typeof groundedIndexVersion !== "number") {
+          await failOwnedClaim(
+            "Response action is missing its repository index snapshot",
+          );
+          return;
+        }
+        const indexSnapshot = await ctx.runQuery(
+          internal.repositories.internalQuery.getAiAccessSnapshot,
+          {
+            repositoryId: ticket.repositoryId,
+            expectedIndexVersion: groundedIndexVersion,
+          },
+        );
+        if (!indexSnapshot) {
+          await failOwnedClaim(
+            "Repository index changed while the response execution was being reconciled",
           );
           return;
         }
@@ -1160,8 +1169,8 @@ export const regenerateWithFeedback = internalAction({
                   "repository disappeared during regeneration"
                 : "repository index version changed during regeneration";
           if (
-            !ticketChanged &&
-            readinessAfterAnalysis?.indexVersion !== stableIndexVersion &&
+            (ticketChanged ||
+              readinessAfterAnalysis?.indexVersion !== stableIndexVersion) &&
             (await replaceStaleGeneration())
           ) {
             return;
@@ -2030,8 +2039,8 @@ This is a follow-up in an ongoing conversation. Before responding:
               : "repository index version changed during follow-up analysis";
 
         if (
-          !ticketChanged &&
-          readinessAfterAnalysis?.indexVersion !== stableIndexVersion &&
+          (ticketChanged ||
+            readinessAfterAnalysis?.indexVersion !== stableIndexVersion) &&
           (await replaceStaleGeneration())
         ) {
           return;

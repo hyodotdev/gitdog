@@ -65,6 +65,7 @@ import {
 } from "../ticketActions/executionRecovery";
 import { hasTicketContentChanged } from "../ticketActions/ownFormat";
 import { postTokenLimitNotice } from "../ticketActions/limitNotice";
+import { scheduleOutdatedTicketCheck } from "../ticketActions/restarts";
 
 function getProviderRetryAttempt(attempt?: number): number {
   return attempt !== undefined && Number.isSafeInteger(attempt) && attempt >= 0
@@ -1484,13 +1485,14 @@ export const executeAutoApprovedAction = internalAction({
       ) {
         const message =
           "Ticket content changed after this suggestion was generated. Regenerate it before execution.";
-        // An edit whose webhook has not arrived yet ends this action there and
-        // keeps its question, so only look again later.
+        // Storing an edit ends this action and keeps its question, so until
+        // then only look again later.
         const awaitsEditWebhook =
           liveTicket.state === "open" &&
           ticket.githubTitle === originalTitle &&
           (ticket.githubBody ?? "") === originalBody;
         if (!awaitsEditWebhook) await failTerminalPreflight(message);
+        await scheduleOutdatedTicketCheck(ctx, ticket, liveTicket);
         throw new Error(message);
       }
 
@@ -1558,6 +1560,17 @@ export const executeAutoApprovedAction = internalAction({
         ticket.repositoryId,
       );
       ({ owner, repo, token } = verifiedAccess);
+
+      // The ticket can change during the access lookup above.
+      const publication = await ctx.runMutation(
+        internal.ticketActions.internalMutation.checkClaimedResponseBeforeWrite,
+        {
+          actionId: args.actionId,
+          expectedClaimedAt: executionClaim.claimedAt,
+          expectedProposalVersion: ticketAction.proposalVersion,
+        },
+      );
+      if (!publication.ready) return;
 
       // Execute action based on type
       if (
@@ -1648,19 +1661,6 @@ export const executeAutoApprovedAction = internalAction({
             ticketAction.proposedChanges,
           ),
         );
-
-        if (ticketAction.actionType !== "tag_maintainers") {
-          const publication = await ctx.runMutation(
-            internal.ticketActions.internalMutation
-              .checkClaimedResponseBeforeWrite,
-            {
-              actionId: args.actionId,
-              expectedClaimedAt: executionClaim.claimedAt,
-              expectedProposalVersion: ticketAction.proposalVersion,
-            },
-          );
-          if (!publication.ready) return;
-        }
 
         // Use appropriate API based on ticket type
         let commentId: string | number;

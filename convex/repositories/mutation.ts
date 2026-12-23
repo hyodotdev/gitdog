@@ -871,6 +871,20 @@ export const continueRepositoryDisconnectCleanup = internalMutation({
         )
         .first();
       if (!ticket) {
+        const stateChecks = await ctx.db
+          .query("ticketStateAttestationJobs")
+          .withIndex("by_target", (q) =>
+            q
+              .eq("installationId", repository.installationId)
+              .eq("githubRepositoryId", repository.githubRepositoryId),
+          )
+          .take(DISCONNECT_CLEANUP_BATCH_SIZE);
+        for (const check of stateChecks) await ctx.db.delete(check._id);
+        if (stateChecks.length === DISCONNECT_CLEANUP_BATCH_SIZE) {
+          await ctx.db.patch(args.repositoryId, { updatedAt: Date.now() });
+          await scheduleDisconnectCleanup(ctx, args.repositoryId);
+          return { completed: false, processed: stateChecks.length };
+        }
         await advanceDisconnectCleanup(ctx, args.repositoryId, "history");
         return { completed: false, processed: 0 };
       }

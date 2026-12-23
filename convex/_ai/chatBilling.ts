@@ -23,6 +23,7 @@ import {
 } from "../subscriptions/billingBoundaries";
 import { getSubscriptionForEntitlement } from "../subscriptions/entitlement";
 import { readEffectiveSubscriptionQuota } from "../subscriptions/quotaEntitlement";
+import { canRestartWork } from "../ticketActions/restarts";
 import { recordChatUsageInTransaction } from "../tokenUsage/internalMutation";
 import {
   getGenerationOutputReservationLimit,
@@ -1618,12 +1619,19 @@ async function replaceStaleGenerationInTransaction(
     );
     return;
   }
+  // An accepted edit ends this action itself, so new text here means an edit
+  // that no request limit counted.
+  const startsOver =
+    target.expectedAiInputVersion === ticket.aiInputVersion ||
+    (await canRestartWork(ctx, ticket._id));
   const now = Date.now();
   await ctx.db.patch(action._id, {
     status: "failed",
     errorMessage: reason,
     completedAt: now,
-    ...(target.kind === "follow_up" ? { sourceCommentId: undefined } : {}),
+    ...(startsOver && target.kind === "follow_up"
+      ? { sourceCommentId: undefined }
+      : {}),
     resultCheckpointKey: undefined,
     resultCheckpointExpiresAt: undefined,
     resultRecoveryLeaseUntil: undefined,
@@ -1634,6 +1642,7 @@ async function replaceStaleGenerationInTransaction(
     pendingGenerationLeaseUntil: undefined,
     providerRetryStartedAt: undefined,
   });
+  if (!startsOver) return;
 
   if (target.kind === "initial_ticket") {
     const replacementTarget: ChatRecoveryTarget = {

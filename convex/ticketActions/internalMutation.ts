@@ -33,9 +33,13 @@ import {
   responseMentionAllowList,
   stripExecutionMarkers,
 } from "./executionRecovery";
-import { restartConversationAfterEdit } from "../tickets/internalMutation";
+import {
+  restartConversationAfterEdit,
+  scheduleTicketStateAttestation,
+} from "../tickets/internalMutation";
 import { hasAnswerForCurrentContent, isConversation } from "./internalQuery";
 import { applyOwnFormat, moveProposalToOwnFormat } from "./ownFormat";
+import { canRestartWork } from "./restarts";
 
 type FollowUpActionCandidate = {
   _id: string;
@@ -48,6 +52,7 @@ export const AUTO_EXECUTION_RECOVERY_TTL_MS = 24 * 60 * 60 * 1_000;
 const AUTO_EXECUTION_RECOVERY_LIMIT = 50;
 const CLAIMED_EXECUTION_RECOVERY_LIMIT = 50;
 const MAX_PUBLICATION_REFRESHES = 3;
+const STATE_CHECK_WAIT_MS = 30 * 1_000;
 
 export function findFollowUpActionByCommentId<
   T extends FollowUpActionCandidate,
@@ -232,18 +237,24 @@ async function armPendingGeneration(
 async function getActiveTicketWorkflow(
   ctx: MutationCtx,
   ticketId: Id<"tickets">,
+  { duringStateCheck = false } = {},
 ): Promise<
   | { active: true; workflow: ActiveTicketWorkflow }
   | { active: false; reason: string }
 > {
   const ticket = await ctx.db.get(ticketId);
-  if (!ticket || ticket.status !== "open") {
+  const stateCheckPending = ticket?.githubStateAttestationPending === true;
+  // Until the check ends, the stored state may be wrong.
+  if (
+    !ticket ||
+    (ticket.status !== "open" && !(duringStateCheck && stateCheckPending))
+  ) {
     return { active: false, reason: "Ticket is no longer open" };
   }
   if (ticket.deletedAt !== undefined) {
     return { active: false, reason: "Ticket was deleted" };
   }
-  if (ticket.githubStateAttestationPending === true) {
+  if (stateCheckPending && !duringStateCheck) {
     return {
       active: false,
       reason: "Ticket is awaiting authoritative GitHub state attestation",
@@ -903,7 +914,7 @@ export const claimForExecution = internalMutation({
   },
 });
 
-/** Check freshness after the final GitHub access lookup, before the first POST. */
+/** Check freshness after the final GitHub access lookup, before the first write. */
 export const checkClaimedResponseBeforeWrite = internalMutation({
   args: {
     actionId: v.id("ticketActions"),
@@ -2130,6 +2141,33 @@ export const completeClaimedExecution = internalMutation({
   },
 });
 
+/** Read a ticket from GitHub again when the webhook of an edit never came. */
+export const checkOutdatedTicket = internalMutation({
+  args: {
+    ticketId: v.id("tickets"),
+    expectedAiInputVersion: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const access = await getActiveTicketWorkflow(ctx, args.ticketId);
+    if (!access.active) return;
+    const { ticket, repository } = access.workflow;
+    if (
+      ticket.ticketType === "pull_request" ||
+      ticket.aiInputVersion !== args.expectedAiInputVersion ||
+      !(await canRestartWork(ctx, ticket._id))
+    )
+      return;
+    await scheduleTicketStateAttestation(ctx, {
+      installationId: repository.installationId,
+      githubRepositoryId: repository.githubRepositoryId,
+      repositoryFullName: repository.githubRepo,
+      githubNumber: ticket.githubNumber,
+      ticketType: ticket.ticketType,
+      keepsWork: true,
+    });
+  },
+});
+
 /**
  * Create a follow-up action from a comment (triggered by webhook)
  * Now includes previous comments as chat history context
@@ -2162,7 +2200,9 @@ export const createFollowUp = internalMutation({
     console.log("Creating follow-up action for ticket:", args.ticketId);
     console.log("Previous comments count:", args.previousComments?.length ?? 0);
 
-    const access = await getActiveTicketWorkflow(ctx, args.ticketId);
+    const access = await getActiveTicketWorkflow(ctx, args.ticketId, {
+      duringStateCheck: true,
+    });
     if (
       !access.active ||
       !isAssistantEnabled(access.workflow.repository, access.workflow.ticket)
@@ -2252,8 +2292,12 @@ export const createFollowUp = internalMutation({
     // Scheduling inside the mutation keeps delivery deduplication and work
     // creation atomic. If scheduling fails, the insert is rolled back and a
     // GitHub redelivery can retry the whole operation safely.
+    // A run that meets a check of GitHub's state waits for the watchdog, so
+    // give the check time to finish.
     await ctx.scheduler.runAfter(
-      0,
+      access.workflow.ticket.githubStateAttestationPending === true
+        ? STATE_CHECK_WAIT_MS
+        : 0,
       internal.ticketActions.internalAction.processFollowUp,
       { actionId },
     );

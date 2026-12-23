@@ -11,6 +11,7 @@ import {
   getDiscussion,
   getIssue,
   readInstallerWriteAccess,
+  GitHubRefusalError,
 } from "./helpers";
 import { normalizeGitHubRepositoryEmbeddingMetadata } from "../repositories/embeddingPolicy";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -290,6 +291,28 @@ export const reconcileTicketWebhookState = internalAction({
       }
     } catch (error) {
       if (!job) return;
+      // A deleted or transferred issue whose own event was missed. A new one
+      // can also be missing for a moment, so this counts after the retries.
+      if (
+        error instanceof GitHubRefusalError &&
+        error.isGone &&
+        job.retryCount >= TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT
+      ) {
+        const now = Date.now();
+        await ctx.runMutation(
+          internal.tickets.internalMutation.closeByGithubNumber,
+          {
+            installationId: job.installationId,
+            githubRepositoryId: job.githubRepositoryId,
+            repositoryFullName: job.repositoryFullName,
+            githubNumber: job.githubNumber,
+            ticketType: job.ticketType,
+            githubStateUpdatedAt: now,
+            githubStateAttestedAt: now,
+          },
+        );
+        return;
+      }
       const retryCount = Math.min(
         Math.max(0, job.retryCount),
         TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT,

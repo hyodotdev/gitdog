@@ -1,5 +1,5 @@
 import { convexTest } from "convex-test";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, internal } from "../../../convex/_generated/api";
 import type { Doc } from "../../../convex/_generated/dataModel";
@@ -98,3 +98,160 @@ it.each(["approved", "pending_approval"] as const)(
     expect((await f.action()).status).toBe("failed");
   },
 );
+
+describe("an edit whose webhook never arrives", () => {
+  const checkGitHub = async (f: Awaited<ReturnType<typeof draft>>) => {
+    const { aiInputVersion } = (await f.t.run((ctx) =>
+      ctx.db.get(f.ticketId),
+    ))!;
+    await f.t.mutation(
+      internal.ticketActions.internalMutation.checkOutdatedTicket,
+      {
+        ticketId: f.ticketId,
+        expectedAiInputVersion: aiInputVersion,
+      },
+    );
+    return await f.t.run((ctx) =>
+      ctx.db.query("ticketStateAttestationJobs").first(),
+    );
+  };
+  const scheduledChecks = async (f: Awaited<ReturnType<typeof draft>>) =>
+    (await f.pendingJobs()).filter((job) =>
+      job.name.endsWith("checkOutdatedTicket"),
+    );
+
+  it.each(["approved", "pending_approval"] as const)(
+    "is read from GitHub when a reply that is %s finds it",
+    async (status) => {
+      const f = await draft(status, { body: "Edited" });
+      vi.mocked(
+        repositoryIdentity.resolveVerifiedRepositoryAccess,
+      ).mockResolvedValue({
+        installation: { installationId: 123 },
+        githubRepositoryId: 456,
+        owner: "owner",
+        repo: "repo",
+        token: "token",
+      } as never);
+      vi.mocked(helpers.getIssue).mockResolvedValue({
+        title: ORIGINAL.title,
+        body: "Edited",
+        state: "open",
+        html_url: "",
+        updatedAt: "2026-12-01T00:00:00Z",
+      });
+      await (status === "approved" ? f.execute() : f.approve()).catch(
+        () => undefined,
+      );
+      // A webhook that is only late comes first.
+      const [scheduled] = await scheduledChecks(f);
+      expect(scheduled.scheduledTime).toBeGreaterThanOrEqual(
+        Date.now() + 60_000,
+      );
+      expect(scheduled.args).toEqual([
+        { ticketId: f.ticketId, expectedAiInputVersion: 1 },
+      ]);
+
+      const job = (await checkGitHub(f))!;
+      await f.t.action(internal.github.action.reconcileTicketWebhookState, {
+        jobId: job._id,
+        expectedGeneration: job.generation,
+      });
+      expect(await f.t.run((ctx) => ctx.db.get(f.ticketId))).toMatchObject({
+        githubBody: "Edited",
+        aiInputVersion: 2,
+        githubInitialProcessingPending: true,
+      });
+      expect((await f.action()).status).toBe("failed");
+      expect(f.post).not.toHaveBeenCalled();
+    },
+  );
+
+  it("is not looked for when the stored text matches GitHub", async () => {
+    for (const status of ["approved", "pending_approval"] as const) {
+      const f = await draft(status, { body: "Edited" });
+      await f.t.run((ctx) =>
+        ctx.db.patch(f.ticketId, { githubBody: "Edited", aiInputVersion: 2 }),
+      );
+      await (status === "approved" ? f.execute() : f.approve()).catch(
+        () => undefined,
+      );
+      expect(await scheduledChecks(f)).toEqual([]);
+    }
+  });
+
+  it("is not looked for once the webhook arrived", async () => {
+    const f = await draft("pending_approval", { body: "Edited" });
+    await f.t.run((ctx) => ctx.db.patch(f.ticketId, { aiInputVersion: 2 }));
+    await f.t.mutation(
+      internal.ticketActions.internalMutation.checkOutdatedTicket,
+      {
+        ticketId: f.ticketId,
+        expectedAiInputVersion: 1,
+      },
+    );
+    expect(
+      await f.t.run((ctx) =>
+        ctx.db.query("ticketStateAttestationJobs").collect(),
+      ),
+    ).toEqual([]);
+  });
+
+  it("is looked for only a few times a day", async () => {
+    const f = await draft("pending_approval", { body: "Edited" });
+    await f.t.run(async (ctx) => {
+      for (let run = 0; run < 3; run++)
+        await ctx.db.insert("ticketActions", {
+          ticketId: f.ticketId,
+          actionType: "follow_up",
+          chatHistory: [],
+          proposalVersion: 0,
+          status: "failed",
+          errorMessage: "Ticket content was updated from GitHub",
+          completedAt: run,
+          createdAt: Date.now(),
+        });
+    });
+    expect(await checkGitHub(f)).toBeNull();
+  });
+});
+
+describe("a format write", () => {
+  it.each([
+    ["approved", { githubBody: "Newer edit" }],
+    ["approved", { status: "closed" }],
+    ["approved", { deletedAt: 1 }],
+    ["pending_approval", { githubBody: "Newer edit" }],
+    ["pending_approval", { status: "closed" }],
+    ["pending_approval", { deletedAt: 1 }],
+  ] as const)(
+    "that is %s stops when the ticket changes after the claim: %o",
+    async (status, change) => {
+      const f = await draft(status, {});
+      const write = vi.spyOn(helpers, "updateIssue").mockResolvedValue();
+      await f.t.run((ctx) =>
+        ctx.db.patch(f.answerId, {
+          actionType: "format",
+          proposedChanges: {
+            originalTitle: ORIGINAL.title,
+            originalBody: ORIGINAL.body,
+            suggestedTitle: "Formatted title",
+            suggestedBody: "Formatted body",
+          },
+        }),
+      );
+      const access = vi.mocked(
+        repositoryIdentity.resolveVerifiedRepositoryAccess,
+      );
+      access.mockImplementation(async () => {
+        const action = await f.action();
+        if (action.executionClaimedAt !== undefined)
+          await f.t.run((ctx) => ctx.db.patch(f.ticketId, change));
+        return { owner: "owner", repo: "repo", token: "token" } as never;
+      });
+      await (status === "approved" ? f.execute() : f.approve());
+      expect(write).not.toHaveBeenCalled();
+      expect((await f.action()).status).toBe("failed");
+    },
+  );
+});
