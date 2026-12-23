@@ -4,7 +4,7 @@ import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import { internalMutation, type MutationCtx } from "../_generated/server";
 import {
-  rememberDeletedReview,
+  deleteReviewContent,
   settleStatus,
 } from "../pullRequests/internalMutation";
 
@@ -30,7 +30,7 @@ function lastUsedAt(action: Doc<"ticketActions">): number {
   );
 }
 
-/** Delete an action unless it is still in use; returns whether it did. */
+/** Delete an action, or what a review says, unless it is still in use. */
 async function expireAction(
   ctx: MutationCtx,
   action: Doc<"ticketActions">,
@@ -51,24 +51,27 @@ async function expireAction(
         await settleStatus(ctx, action._id);
       return false;
     default:
-      await rememberDeletedReview(ctx, action);
-      await ctx.db.delete(action._id);
+      if (action.actionType === "review")
+        await deleteReviewContent(ctx, action);
+      else await ctx.db.delete(action._id);
       return true;
   }
 }
 
-/** Delete a disconnected repository's ticket once its actions are gone. */
+/** Delete a disconnected repository's ticket once its history is gone. */
 async function expireUnlinkedTicket(
   ctx: MutationCtx,
   ticket: Doc<"tickets">,
   cutoff: number,
 ): Promise<boolean> {
   if ((ticket.closedAt ?? 0) >= cutoff) return false;
-  const action = await ctx.db
+  const actions = ctx.db
     .query("ticketActions")
-    .withIndex("by_ticket", (q) => q.eq("ticketId", ticket._id))
-    .first();
-  if (action) return false;
+    .withIndex("by_ticket", (q) => q.eq("ticketId", ticket._id));
+  for await (const action of actions) {
+    if (action.contentDeletedAt === undefined) return false;
+    await ctx.db.delete(action._id);
+  }
   await ctx.db.delete(ticket._id);
   return true;
 }
@@ -110,7 +113,9 @@ export const deleteExpiredHistory = internalMutation({
         case "actions": {
           const actions = await ctx.db
             .query("ticketActions")
-            .withIndex("by_creation_time", (q) => q.lt("_creationTime", cutoff))
+            .withIndex("by_content_deleted", (q) =>
+              q.eq("contentDeletedAt", undefined).lt("_creationTime", cutoff),
+            )
             .paginate(options);
           for (const action of actions.page)
             if (await expireAction(ctx, action, cutoff)) deleted += 1;

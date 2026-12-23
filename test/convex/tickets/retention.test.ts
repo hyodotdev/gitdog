@@ -148,7 +148,12 @@ describe("history retention", () => {
     await fixture.t.mutation(internal.tickets.retention.deleteExpiredHistory, {
       step: "actions",
     });
-    expect(await exists(proposal)).toBe(false);
+    expect(
+      await fixture.t.run(async (ctx) => await ctx.db.get(proposal)),
+    ).toMatchObject({
+      status: "rejected",
+      contentDeletedAt: expect.any(Number),
+    });
   });
 
   it("keeps a connected repository's closed ticket without its history", async () => {
@@ -165,6 +170,7 @@ describe("history retention", () => {
     const disconnected = { repositoryId: undefined };
     const old = await addTicket(disconnected);
     await addAction(old);
+    const oldReview = await addAction(old, { actionType: "review" });
     const used = await addTicket(disconnected);
     await addAction(used, { completedAt: KEPT });
     const closedLater = await addTicket({
@@ -178,6 +184,7 @@ describe("history retention", () => {
     await runCleanup();
 
     expect(await exists(old)).toBe(false);
+    expect(await exists(oldReview)).toBe(false);
     expect(await exists(used)).toBe(true);
     expect(await exists(closedLater)).toBe(true);
     expect(await exists(recent)).toBe(true);

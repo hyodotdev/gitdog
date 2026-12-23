@@ -14,7 +14,7 @@ import {
   listTicketPage,
   toPublicTicket,
 } from "../tickets/query";
-import { toPublicTicketAction } from "../ticketActions/query";
+import { hasContent, toPublicTicketAction } from "../ticketActions/query";
 import {
   getIncrementalIndexStaleAt,
   indexDeferredPushes,
@@ -146,7 +146,7 @@ async function ticketActions(
         "BAD_REQUEST",
         "This ticket has too many actions for a single API response.",
       );
-    actions.push(toPublicTicketAction(action));
+    if (hasContent(action)) actions.push(toPublicTicketAction(action));
   }
   return actions;
 }
@@ -396,7 +396,8 @@ export const execute = internalMutation({
         only(args, ["id"]);
         const id = ctx.db.normalizeId("ticketActions", string(args.id));
         const action = id ? await ctx.db.get(id) : null;
-        if (!action) apiError("NOT_FOUND", "Action not found in this project.");
+        if (!action || !hasContent(action))
+          apiError("NOT_FOUND", "Action not found in this project.");
         await ticketById(ctx, action.ticketId, repo);
         return toPublicTicketAction(action);
       }

@@ -836,14 +836,6 @@ const applicationTables = {
     pullRequestDroppedAt: v.optional(v.number()),
     // The commit Gitdog last approved; a push past it withdraws the approval.
     pullRequestApprovedSha: v.optional(v.string()),
-    // What is kept of reviews deleted for their age, so no review runs again:
-    // the commit of the last automatic one that was tried, and of the last
-    // one that finished. Posted findings may still get answers to learn from.
-    pullRequestAttemptedSha: v.optional(v.string()),
-    pullRequestHadFindings: v.optional(v.boolean()),
-    pullRequestReviewed: v.optional(
-      v.object({ headSha: v.string(), mergeBaseSha: v.optional(v.string()) }),
-    ),
     // When Gitdog last posted a status comment for a failed automatic
     // review, so a pull request that keeps failing hears it once a day.
     pullRequestLimitNoticeAt: v.optional(v.number()),
@@ -1053,7 +1045,11 @@ const applicationTables = {
     proposedAt: v.optional(v.number()), // When the AI last finished a proposal
     approvedAt: v.optional(v.number()),
     completedAt: v.optional(v.number()),
+    // Set on a review whose content was deleted for its age. The row keeps
+    // only which commit was reviewed and how it ended, and is never shown.
+    contentDeletedAt: v.optional(v.number()),
   })
+    .index("by_content_deleted", ["contentDeletedAt"])
     .index("by_ticket", ["ticketId"])
     .index("by_ticket_and_source_comment", ["ticketId", "sourceCommentId"])
     .index("by_review_quota_user", ["reviewQuotaUserId"])
