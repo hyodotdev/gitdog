@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { internal } from "../../../convex/_generated/api";
 import * as repositoryIdentity from "../../../convex/github/repositoryIdentity";
 import { buildExecutionMarker } from "../../../convex/ticketActions/executionRecovery";
-import { createTicketFixture, ORIGINAL } from "../ticketFixture";
+import {
+  closeAndReopen,
+  createTicketFixture,
+  ORIGINAL,
+} from "../ticketFixture";
 
 const COMMENTS_URL =
   "https://api.github.com/repos/owner/repo/issues/42/comments";
@@ -309,6 +313,53 @@ describe("a claimed answer whose ticket or repository changed meanwhile", () => 
       status: "completed",
       executionResult: { commentId: 5 },
     });
+  });
+
+  it.each(["answer", "format"] as const)(
+    "waits with the %s while GitHub's state is checked",
+    async (actionType) => {
+      const written = vi.fn();
+      const action = await reconcile(
+        "issue",
+        (method, url) => {
+          if (method !== "GET") written();
+          return url.startsWith(COMMENTS_URL) ? ok([]) : liveIssue;
+        },
+        undefined,
+        ({ t, ticketId, answerId }) =>
+          t.run(async (ctx) => {
+            await ctx.db.patch(ticketId, {
+              status: "closed",
+              githubStateAttestationPending: true,
+            });
+            if (actionType === "format")
+              await ctx.db.patch(answerId, {
+                actionType,
+                proposedChanges: format,
+              });
+          }),
+      );
+      expect(written).not.toHaveBeenCalled();
+      expect(action).toMatchObject({ status: "approved" });
+      expect(action?.executionRecoveryScheduleId).toBeDefined();
+    },
+  );
+
+  it("starts an unposted answer over once the closed issue reopens", async () => {
+    let fixture!: Fixture;
+    const action = await reconcile(
+      "issue",
+      (_, url) =>
+        url.startsWith(COMMENTS_URL)
+          ? ok([])
+          : ok({ ...ORIGINAL, state: "closed", html_url: "" }),
+      undefined,
+      async (created) => {
+        fixture = created;
+      },
+    );
+    expect(action).toMatchObject({ status: "failed" });
+    expect(await closeAndReopen(fixture)).toHaveLength(1);
   });
 
   it.each([{ isActive: false }, { githubAccessRevokedAt: 1 }])(

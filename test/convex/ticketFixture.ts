@@ -1,5 +1,6 @@
 import { convexTest } from "convex-test";
 
+import { internal } from "../../convex/_generated/api";
 import type { Doc } from "../../convex/_generated/dataModel";
 import schema from "../../convex/schema";
 
@@ -143,4 +144,28 @@ export async function createTicketFixture(
     return { ticketId, answerId };
   });
   return { ...repository, ...ids };
+}
+
+/** Close and reopen the ticket's issue; returns the first runs it started. */
+export async function closeAndReopen(
+  fixture: Awaited<ReturnType<typeof createTicketFixture>>,
+) {
+  const event = {
+    installationId: 123,
+    githubRepositoryId: 456,
+    repositoryFullName: "owner/repo",
+    githubNumber: 42,
+    ticketType: "issue" as const,
+  };
+  await fixture.t.mutation(
+    internal.tickets.internalMutation.closeByGithubNumber,
+    { ...event, githubStateUpdatedAt: 1_000 },
+  );
+  await fixture.t.mutation(
+    internal.tickets.internalMutation.reopenByGithubNumber,
+    { ...event, githubStateUpdatedAt: 2_000 },
+  );
+  return (await fixture.pendingJobs()).filter((job) =>
+    job.name.endsWith("processNewTicket"),
+  );
 }

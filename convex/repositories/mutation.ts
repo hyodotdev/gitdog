@@ -36,6 +36,7 @@ import {
   CLAIMED_EXECUTION_RECOVERY_TTL_MS,
   DISCONNECT_EXECUTION_RECONCILIATION_TTL_MS,
 } from "../ticketActions/executionRecovery";
+import { resumeTicketStateAttestations } from "../tickets/internalMutation";
 import { userError } from "../_utils/userError";
 
 async function reactivateInstallationReconnect(
@@ -148,6 +149,7 @@ async function reactivateInstallationReconnect(
     indexProgressAt: now,
     updatedAt: now,
   });
+  if (shouldReactivate) await resumeTicketStateAttestations(ctx, repository);
   await ctx.db.insert("repoIndexingLogs", {
     repositoryId: repository._id,
     indexVersion,
@@ -597,6 +599,7 @@ export const toggleActive = mutation({
           expectedIndexVersion: activationVersion,
         },
       );
+      await resumeTicketStateAttestations(ctx, repo);
       if (repo.settings.pullRequestReviewsEnabled === true)
         await reviewOpenPullRequests(ctx, repo);
     }

@@ -15,6 +15,8 @@ export function toPublicTicket(ticket: Doc<"tickets">) {
     githubInitialProcessingLeaseUntil,
     githubInitialProcessingScheduleId,
     githubStateAttestationPending,
+    firstRunCutShort,
+    uncountedRestarts,
     ...publicTicket
   } = ticket;
   void githubLifecycleOnly;
@@ -25,6 +27,8 @@ export function toPublicTicket(ticket: Doc<"tickets">) {
   void githubInitialProcessingLeaseUntil;
   void githubInitialProcessingScheduleId;
   void githubStateAttestationPending;
+  void firstRunCutShort;
+  void uncountedRestarts;
   return publicTicket;
 }
 

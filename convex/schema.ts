@@ -872,6 +872,11 @@ const applicationTables = {
     githubInitialProcessingLeaseUntil: v.optional(v.number()),
     githubInitialProcessingScheduleId: v.optional(v.id("_scheduled_functions")),
     githubStateAttestationPending: v.optional(v.boolean()),
+    // Closing or deleting the ticket ended its first run before anything was
+    // posted, so reopening or restoring it starts the run over.
+    firstRunCutShort: v.optional(v.boolean()),
+    // When work started over today that no user's request limit counted.
+    uncountedRestarts: v.optional(v.array(v.number())),
     // Timestamps
     createdAt: v.number(),
     closedAt: v.optional(v.number()),

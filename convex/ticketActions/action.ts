@@ -77,7 +77,10 @@ export const approve = action({
       userError("REPOSITORY_UNAVAILABLE", "Ticket has no repository linked");
     }
 
-    const failTerminalPreflight = async (message: string): Promise<void> => {
+    const failTerminalPreflight = async (
+      message: string,
+      ticketClosed = false,
+    ): Promise<void> => {
       await ctx.runMutation(
         internal.ticketActions.internalMutation.failExecutionAttempt,
         {
@@ -85,6 +88,7 @@ export const approve = action({
           mode: "manual_approval",
           expectedProposalVersion: ticketAction.proposalVersion,
           errorMessage: message,
+          ticketClosed,
         },
       );
     };
@@ -122,7 +126,8 @@ export const approve = action({
           "Ticket content changed after this suggestion was generated. Regenerate it before approval.";
         // After an edit the draft stays: storing the new text ends it and
         // keeps the question.
-        if (liveTicket.state !== "open") await failTerminalPreflight(message);
+        if (liveTicket.state !== "open")
+          await failTerminalPreflight(message, true);
         await scheduleOutdatedTicketCheck(ctx, ticket, liveTicket);
         userError("ACTION_STALE", message);
       }

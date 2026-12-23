@@ -39,7 +39,7 @@ import {
 } from "../tickets/internalMutation";
 import { hasAnswerForCurrentContent, isConversation } from "./internalQuery";
 import { applyOwnFormat, moveProposalToOwnFormat } from "./ownFormat";
-import { canRestartWork } from "./restarts";
+import { claimRestart, rememberCutShortRun } from "./restarts";
 
 type FollowUpActionCandidate = {
   _id: string;
@@ -240,7 +240,7 @@ async function getActiveTicketWorkflow(
   { duringStateCheck = false } = {},
 ): Promise<
   | { active: true; workflow: ActiveTicketWorkflow }
-  | { active: false; reason: string }
+  | { active: false; reason: string; ticketClosed?: true }
 > {
   const ticket = await ctx.db.get(ticketId);
   const stateCheckPending = ticket?.githubStateAttestationPending === true;
@@ -249,10 +249,14 @@ async function getActiveTicketWorkflow(
     !ticket ||
     (ticket.status !== "open" && !(duringStateCheck && stateCheckPending))
   ) {
-    return { active: false, reason: "Ticket is no longer open" };
+    return {
+      active: false,
+      reason: "Ticket is no longer open",
+      ticketClosed: true,
+    };
   }
   if (ticket.deletedAt !== undefined) {
-    return { active: false, reason: "Ticket was deleted" };
+    return { active: false, reason: "Ticket was deleted", ticketClosed: true };
   }
   if (stateCheckPending && !duringStateCheck) {
     return {
@@ -299,6 +303,7 @@ async function failNonterminalAction(
   ctx: MutationCtx,
   action: Doc<"ticketActions">,
   errorMessage: string,
+  unpostedOnClosedTicket?: boolean,
 ): Promise<void> {
   if (
     action.status !== "pending" &&
@@ -314,6 +319,7 @@ async function failNonterminalAction(
     completedAt: Date.now(),
     ...clearedResultRecovery(),
   });
+  await rememberCutShortRun(ctx, action, unpostedOnClosedTicket);
 }
 
 function proposalMatchesCurrentIndex(
@@ -363,6 +369,16 @@ function getProposalStalenessReason(
     return "Repository index changed during analysis";
   }
   return undefined;
+}
+
+/**
+ * How long to hold back a new run. One that meets a check of GitHub's state
+ * waits for the watchdog, so this gives the check time to finish.
+ */
+function stateCheckDelay(ticket: Doc<"tickets">): number {
+  return ticket.githubStateAttestationPending === true
+    ? STATE_CHECK_WAIT_MS
+    : 0;
 }
 
 /**
@@ -706,6 +722,15 @@ async function checkResponseIndexForPublication(
   };
 }
 
+/** Refuse by throwing, so that the reply waits instead of failing. */
+function refuseWritesDuringStateCheck(ticket: Doc<"tickets"> | null): void {
+  if (ticket?.githubStateAttestationPending === true)
+    userError(
+      "TICKET_STATE_PENDING",
+      "Gitdog is checking this ticket's state on GitHub. Try again in a minute.",
+    );
+}
+
 /**
  * Atomically claims the one external GitHub write associated with an action.
  * Manual approval also transitions pending_approval -> approved in the same
@@ -736,13 +761,7 @@ export const claimForExecution = internalMutation({
     if (ticket.deletedAt !== undefined) {
       return { claimed: false as const, reason: "Ticket was deleted" };
     }
-    // Refused by throwing, so the draft waits instead of failing.
-    if (ticket.githubStateAttestationPending === true) {
-      userError(
-        "TICKET_STATE_PENDING",
-        "Gitdog is checking this ticket's state on GitHub. Try again in a minute.",
-      );
-    }
+    refuseWritesDuringStateCheck(ticket);
 
     const decision = evaluateExecutionClaim(action, ticket.status, args.mode);
     if (!decision.eligible) {
@@ -938,9 +957,15 @@ export const checkClaimedResponseBeforeWrite = internalMutation({
         reason: "Action no longer owns the initial publication attempt",
       };
     }
+    refuseWritesDuringStateCheck(await ctx.db.get(action.ticketId));
     const access = await getActiveTicketWorkflow(ctx, action.ticketId);
     if (!access.active) {
-      await failNonterminalAction(ctx, action, access.reason);
+      await failNonterminalAction(
+        ctx,
+        action,
+        access.reason,
+        access.ticketClosed,
+      );
       return { ready: false, reason: access.reason };
     }
     const { ticket, repository } = access.workflow;
@@ -961,7 +986,11 @@ export const checkClaimedResponseBeforeWrite = internalMutation({
           q.eq("ticketId", ticket._id).eq("status", "pending"),
         )
         .take(20);
-      if (isConversation(action) && !pending.some(isConversation))
+      if (
+        isConversation(action) &&
+        !pending.some(isConversation) &&
+        (await claimRestart(ctx, ticket._id))
+      )
         await restartConversationAfterEdit(ctx, action, ticket, repository);
       return { ready: false, reason };
     }
@@ -990,6 +1019,8 @@ export const failExecutionAttempt = internalMutation({
     claimedAt: v.optional(v.number()),
     expectedProposalVersion: v.optional(v.number()),
     errorMessage: v.string(),
+    // GitHub says the ticket is closed and nothing was posted.
+    ticketClosed: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const action = await ctx.db.get(args.actionId);
@@ -1026,6 +1057,7 @@ export const failExecutionAttempt = internalMutation({
       completedAt: Date.now(),
       ...clearedResultRecovery(),
     });
+    await rememberCutShortRun(ctx, action, args.ticketClosed);
     return true;
   },
 });
@@ -1056,6 +1088,7 @@ export const failPendingAction = internalMutation({
       completedAt: Date.now(),
       ...clearedResultRecovery(),
     });
+    await rememberCutShortRun(ctx, action);
     return true;
   },
 });
@@ -1644,7 +1677,9 @@ export const updateProposedChanges = internalMutation({
     ) {
       return false;
     }
-    const access = await getActiveTicketWorkflow(ctx, action.ticketId);
+    const access = await getActiveTicketWorkflow(ctx, action.ticketId, {
+      duringStateCheck: true,
+    });
     const proposedChanges = access.active
       ? await moveProposalToOwnFormat(
           ctx,
@@ -1877,7 +1912,9 @@ async function completeActionWithResultsInTransaction(
   ) {
     return { accepted: false, shouldAutoExecute: false };
   }
-  const access = await getActiveTicketWorkflow(ctx, action.ticketId);
+  const access = await getActiveTicketWorkflow(ctx, action.ticketId, {
+    duringStateCheck: true,
+  });
   const proposedChanges = access.active
     ? await moveProposalToOwnFormat(
         ctx,
@@ -1957,7 +1994,7 @@ async function scheduleInitialAnswerInTransaction(
     now,
   );
   await ctx.scheduler.runAfter(
-    0,
+    stateCheckDelay(workflow.ticket),
     internal.tickets.internalAction.processNewTicket,
     {
       ticketId: workflow.ticket._id,
@@ -2052,7 +2089,9 @@ export const completeInitialFormatAndScheduleAnswer = internalMutation({
       ) {
         return { accepted: false as const, shouldAutoExecute: false };
       }
-      const access = await getActiveTicketWorkflow(ctx, action.ticketId);
+      const access = await getActiveTicketWorkflow(ctx, action.ticketId, {
+        duringStateCheck: true,
+      });
       if (!access.active) {
         await failNonterminalAction(ctx, action, access.reason);
         return { accepted: false as const, shouldAutoExecute: false };
@@ -2153,8 +2192,7 @@ export const checkOutdatedTicket = internalMutation({
     const { ticket, repository } = access.workflow;
     if (
       ticket.ticketType === "pull_request" ||
-      ticket.aiInputVersion !== args.expectedAiInputVersion ||
-      !(await canRestartWork(ctx, ticket._id))
+      ticket.aiInputVersion !== args.expectedAiInputVersion
     )
       return;
     await scheduleTicketStateAttestation(ctx, {
@@ -2163,7 +2201,6 @@ export const checkOutdatedTicket = internalMutation({
       repositoryFullName: repository.githubRepo,
       githubNumber: ticket.githubNumber,
       ticketType: ticket.ticketType,
-      keepsWork: true,
     });
   },
 });
@@ -2292,12 +2329,8 @@ export const createFollowUp = internalMutation({
     // Scheduling inside the mutation keeps delivery deduplication and work
     // creation atomic. If scheduling fails, the insert is rolled back and a
     // GitHub redelivery can retry the whole operation safely.
-    // A run that meets a check of GitHub's state waits for the watchdog, so
-    // give the check time to finish.
     await ctx.scheduler.runAfter(
-      access.workflow.ticket.githubStateAttestationPending === true
-        ? STATE_CHECK_WAIT_MS
-        : 0,
+      stateCheckDelay(access.workflow.ticket),
       internal.ticketActions.internalAction.processFollowUp,
       { actionId },
     );

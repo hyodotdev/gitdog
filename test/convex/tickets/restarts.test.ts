@@ -27,6 +27,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function mockAccess() {
+  vi.spyOn(
+    repositoryIdentity,
+    "resolveVerifiedRepositoryAccess",
+  ).mockResolvedValue({
+    installation: { installationId: 123 },
+    githubRepositoryId: 456,
+    owner: "owner",
+    repo: "repo",
+    token: "token",
+  } as never);
+}
+
 async function fixture() {
   const f = await createTicketFixture();
   const addAction = (fields: Partial<Doc<"ticketActions">>) =>
@@ -69,7 +82,9 @@ async function fixture() {
     await setState("closed", at);
     await setState("reopened", at);
   };
-  const settleCheck = async () => {
+  const settleCheck = async (
+    live: { githubState?: "open" | "closed"; githubBody?: string } = {},
+  ) => {
     const [job] = await checks();
     const { githubTitle, githubBody } = await ticket();
     await f.t.mutation(tickets.applyTicketStateAttestation, {
@@ -80,6 +95,57 @@ async function fixture() {
       githubStateAttestedAt: Date.now(),
       githubTitle,
       githubBody,
+      ...live,
+    });
+  };
+  const edit = (body: string, fields: { githubUserId?: number } = {}) =>
+    f.t.mutation(tickets.createFromGithubIssue, {
+      installationId: 123,
+      githubRepositoryId: 456,
+      repositoryFullName: "owner/repo",
+      issueNumber: 42,
+      issueTitle: ORIGINAL.title,
+      issueBody: body,
+      issueUrl: "https://github.com/owner/repo/issues/42",
+      action: "edited",
+      githubState: "open",
+      githubStateUpdatedAt: (revision += 1_000),
+      authorAssociation: "NONE",
+      ...fields,
+    });
+  const pauseUser = () =>
+    f.t.run((ctx) =>
+      ctx.db.insert("assistantTriggers", {
+        repositoryId: f.repositoryId,
+        githubUserId: PAUSED_USER,
+        source: "issue",
+        outcome: "paused",
+        createdAt: Date.now(),
+      }),
+    );
+  /** What a run does when it finds its ticket closed or deleted. */
+  const endRun = (actionId = f.answerId, errorMessage = "Ticket closed") =>
+    f.t.mutation(internal.ticketActions.internalMutation.failPendingAction, {
+      actionId,
+      expectedProposalVersion: 0,
+      errorMessage,
+    });
+  const complete = (actionId = f.answerId) =>
+    f.t.mutation(internal.ticketActions.internalMutation.completeWithResults, {
+      actionId,
+      proposedChanges: {
+        originalTitle: ORIGINAL.title,
+        originalBody: ORIGINAL.body,
+        suggestedResponse: "Grounded response",
+        groundedIndexVersion: 7,
+      },
+      requireApproval: true,
+    });
+  const reconcile = async () => {
+    const [job] = await checks();
+    await f.t.action(internal.github.action.reconcileTicketWebhookState, {
+      jobId: job._id,
+      expectedGeneration: job.generation,
     });
   };
   /** A started run claims the ticket and creates its own action. */
@@ -109,10 +175,18 @@ async function fixture() {
     setState,
     flip,
     settleCheck,
+    edit,
+    pauseUser,
+    endRun,
+    complete,
+    reconcile,
     remove,
     restore,
   };
 }
+
+const visibleReasons = (actions: Doc<"ticketActions">[]) =>
+  actions.map((action) => action.errorMessage).join();
 
 describe("work that starts over without a counted request", () => {
   it.each([
@@ -122,15 +196,7 @@ describe("work that starts over without a counted request", () => {
     "stops redoing the %s when a paused user keeps editing",
     async (actionType, target) => {
       const f = await fixture();
-      await f.t.run((ctx) =>
-        ctx.db.insert("assistantTriggers", {
-          repositoryId: f.repositoryId,
-          githubUserId: PAUSED_USER,
-          source: "issue",
-          outcome: "paused",
-          createdAt: Date.now(),
-        }),
-      );
+      await f.pauseUser();
       await f.setAnswer({
         actionType,
         status: "pending",
@@ -143,20 +209,7 @@ describe("work that starts over without a counted request", () => {
       });
       let runs = 1;
       for (let edit = 1; edit <= 8; edit++) {
-        await f.t.mutation(tickets.createFromGithubIssue, {
-          installationId: 123,
-          githubRepositoryId: 456,
-          repositoryFullName: "owner/repo",
-          issueNumber: 42,
-          issueTitle: ORIGINAL.title,
-          issueBody: `Edit ${edit}`,
-          issueUrl: "https://github.com/owner/repo/issues/42",
-          action: "edited",
-          githubState: "open",
-          githubStateUpdatedAt: 1_000 * edit,
-          githubUserId: PAUSED_USER,
-          authorAssociation: "NONE",
-        });
+        await f.edit(`Edit ${edit}`, { githubUserId: PAUSED_USER });
         const [running] = await f.pending();
         if (!running) break;
         f.passTime();
@@ -168,69 +221,107 @@ describe("work that starts over without a counted request", () => {
       }
       expect(runs).toBe(4);
       expect(await f.pending()).toEqual([]);
+      expect(visibleReasons(await f.actions())).toContain("changed too often");
     },
   );
 
-  it("stops resuming the answer when the issue keeps flipping", async () => {
+  it("stops when checks keep reading edits before their webhook", async () => {
     const f = await fixture();
-    await f.setAnswer({ status: "pending" });
-    let resumed = 0;
-    for (let round = 0; round < 8; round++) {
+    await f.pauseUser();
+    let runs = 0;
+    for (let round = 1; round <= 8; round++) {
       f.passTime();
       await f.flip();
-      await f.settleCheck();
-      const jobs = await f.jobs("processNewTicket");
-      if (jobs.length === 0) break;
-      resumed += jobs.length;
-      await f.startRun(jobs[0]._id);
-      await f.addAction({});
+      await f.settleCheck({ githubBody: `Edit ${round}` });
+      await f.edit(`Edit ${round}`, { githubUserId: PAUSED_USER });
+      for (const job of await f.jobs("processNewTicket")) {
+        runs += 1;
+        await f.startRun(job._id);
+      }
     }
-    expect(resumed).toBe(3);
+    expect(runs).toBe(3);
+    expect((await f.ticket()).githubBody).toBe("Edit 8");
+    const actions = await f.actions();
+    expect(actions.every((action) => action.status === "failed")).toBe(true);
+    expect(
+      actions.filter((action) =>
+        action.errorMessage?.includes("changed too often"),
+      ),
+    ).toHaveLength(1);
   });
 
-  it("counts work that ended together once", async () => {
+  it("starts over again a day later", async () => {
     const f = await fixture();
-    for (let round = 0; round < 2; round++) {
-      for (const actionType of ["format", "answer", "follow_up"] as const)
-        await f.addAction({ actionType });
-      f.passTime();
+    for (let round = 0; round < 4; round++) {
       await f.flip();
-      await f.settleCheck();
+      await f.settleCheck({ githubBody: `Edit ${round}` });
+      for (const job of await f.jobs("processNewTicket"))
+        await f.startRun(job._id);
+    }
+    vi.setSystemTime(Date.now() + 24 * 60 * 60_000 + 1);
+    await f.flip();
+    await f.settleCheck({ githubBody: "Next day" });
+    expect(await f.jobs("processNewTicket")).toHaveLength(1);
+  });
+
+  it("counts an edit once when it restarts an answer and a question", async () => {
+    const f = await fixture();
+    for (let round = 1; round <= 3; round++) {
+      await f.addAction({ actionType: "follow_up", sourceCommentId: round });
+      await f.flip();
+      await f.settleCheck({ githubBody: `Edit ${round}` });
+      const jobs = await f.jobs("processNewTicket");
+      expect(jobs).toHaveLength(1);
+      await f.startRun(jobs[0]._id);
+      expect(await f.pending()).toHaveLength(1);
+    }
+  });
+
+  it("does not count a run that an accepted edit already started", async () => {
+    const f = await fixture();
+    for (let round = 0; round < 6; round++) {
+      await f.edit(`Edit ${round}`);
+      await f.flip();
+      await f.settleCheck({ githubBody: `Newer edit ${round}` });
       const jobs = await f.jobs("processNewTicket");
       expect(jobs).toHaveLength(1);
       await f.startRun(jobs[0]._id);
     }
   });
 
-  it("does not count answers that a counted edit ended", async () => {
+  it("keeps running work when the issue only flips", async () => {
     const f = await fixture();
-    for (let edit = 0; edit < 5; edit++)
-      await f.addAction({
-        status: "failed",
-        errorMessage: "Superseded by newer ticket content",
-      });
     await f.setAnswer({ status: "pending" });
-    await f.flip();
-    await f.settleCheck();
-    expect(await f.jobs("processNewTicket")).toHaveLength(1);
+    await f.addAction({ actionType: "follow_up", sourceCommentId: 9 });
+    for (let round = 0; round < 8; round++) {
+      await f.flip();
+      await f.settleCheck();
+    }
+    expect(await f.pending()).toHaveLength(2);
+    expect(await f.jobs("processNewTicket")).toEqual([]);
   });
 });
 
 describe("a first answer cut short", () => {
-  const CLOSED = "Ticket closed before AI generation completed";
+  const cutShort = async (f: Awaited<ReturnType<typeof fixture>>) => {
+    await f.setAnswer({ status: "pending" });
+    await f.setState("closed");
+    await f.endRun();
+  };
 
-  it.each([CLOSED, "Ticket is no longer open"])(
-    "starts again once the issue reopens (%s)",
-    async (errorMessage) => {
-      const f = await fixture();
-      await f.setAnswer({ status: "failed", errorMessage });
-      await f.setState("closed");
-      expect(await f.jobs("processNewTicket")).toEqual([]);
-      await f.setState("reopened");
-      await f.setState("reopened");
-      expect(await f.jobs("processNewTicket")).toHaveLength(1);
-    },
-  );
+  it("starts again once the issue reopens", async () => {
+    const f = await fixture();
+    await cutShort(f);
+    expect(await f.jobs("processNewTicket")).toEqual([]);
+    await f.setState("reopened");
+    await f.setState("reopened");
+    const jobs = await f.jobs("processNewTicket");
+    expect(jobs).toHaveLength(1);
+    await f.startRun(jobs[0]._id);
+    await f.setState("closed");
+    await f.setState("reopened");
+    expect(await f.jobs("processNewTicket")).toEqual([]);
+  });
 
   it.each<[string, Partial<Doc<"ticketActions">>]>([
     ["is still running", { status: "pending" }],
@@ -248,64 +339,98 @@ describe("a first answer cut short", () => {
     expect(await f.jobs("processNewTicket")).toEqual([]);
   });
 
-  it("stops starting again when the issue keeps closing", async () => {
+  it("does not start again when it may already be posted", async () => {
     const f = await fixture();
-    await f.setAnswer({ status: "failed", errorMessage: CLOSED });
-    for (const completedAt of [1, 2])
-      await f.addAction({
-        status: "failed",
-        errorMessage: CLOSED,
-        completedAt,
-      });
+    await f.setAnswer({ status: "approved", executionClaimedAt: 1 });
     await f.setState("closed");
+    await f.t.mutation(
+      internal.ticketActions.internalMutation.failExecutionAttempt,
+      {
+        actionId: f.answerId,
+        mode: "auto_approved",
+        claimedAt: 1,
+        errorMessage: "Unverified",
+      },
+    );
     await f.setState("reopened");
     expect(await f.jobs("processNewTicket")).toEqual([]);
   });
 
-  it("starts again, once, when the owner restores the ticket", async () => {
+  it("stops starting again when the issue keeps closing", async () => {
     const f = await fixture();
-    await f.setAnswer({
-      status: "failed",
-      errorMessage: "Ticket was deleted",
-    });
-    for (let round = 0; round < 2; round++) {
-      await f.remove();
-      await f.restore();
+    await cutShort(f);
+    let runs = 0;
+    for (let round = 0; round < 6; round++) {
+      await f.setState("reopened");
+      for (const job of await f.jobs("processNewTicket")) {
+        runs += 1;
+        await f.startRun(job._id);
+        const actionId = await f.addAction({});
+        await f.setState("closed");
+        await f.endRun(actionId);
+      }
     }
+    expect(runs).toBe(3);
+    expect(visibleReasons(await f.actions())).toContain("changed too often");
+  });
+
+  it("counts one closure once, however much it ended", async () => {
+    const f = await fixture();
+    for (let round = 0; round < 3; round++) {
+      const running = [
+        await f.addAction({}),
+        await f.addAction({ actionType: "follow_up" }),
+        await f.addAction({ actionType: "follow_up" }),
+      ];
+      await f.setState("closed");
+      for (const actionId of running) {
+        await f.endRun(actionId);
+        f.passTime();
+      }
+      await f.setState("reopened");
+      const jobs = await f.jobs("processNewTicket");
+      expect(jobs).toHaveLength(1);
+      await f.startRun(jobs[0]._id);
+    }
+  });
+
+  it("starts again on a busy ticket with failed runs", async () => {
+    const f = await fixture();
+    for (let run = 0; run < 100; run++)
+      await f.addAction({
+        status: "failed",
+        errorMessage: "Provider error",
+        completedAt: run,
+      });
+    await cutShort(f);
+    await f.setState("reopened");
     expect(await f.jobs("processNewTicket")).toHaveLength(1);
   });
 
-  it("starts again for the owner even after many failures", async () => {
+  it("starts again for the owner, once, however often it was cut short", async () => {
     const f = await fixture();
-    for (let run = 0; run < 5; run++)
-      await f.addAction({
-        status: "failed",
-        errorMessage: "Ticket was deleted",
-        completedAt: run,
-      });
-    await f.remove();
-    await f.restore();
-    expect(await f.jobs("processNewTicket")).toHaveLength(1);
+    for (let round = 0; round < 5; round++) {
+      const actionId = await f.addAction({});
+      await f.remove();
+      await f.endRun(actionId);
+      await f.restore();
+      const jobs = await f.jobs("processNewTicket");
+      expect(jobs).toHaveLength(1);
+      await f.startRun(jobs[0]._id);
+      await f.remove();
+      await f.restore();
+      expect(await f.jobs("processNewTicket")).toEqual([]);
+    }
   });
 
   it("answers the text a restored ticket got while it was deleted", async () => {
     const f = await fixture();
     await f.remove();
-    await f.t.mutation(tickets.createFromGithubIssue, {
-      installationId: 123,
-      githubRepositoryId: 456,
-      repositoryFullName: "owner/repo",
-      issueNumber: 42,
-      issueTitle: "Edited",
-      issueUrl: "https://github.com/owner/repo/issues/42",
-      action: "edited",
-      githubState: "open",
-      githubStateUpdatedAt: 9_000,
-    });
+    await f.edit("Edited");
     expect(await f.pendingJobs()).toEqual([]);
     await f.restore();
     expect(await f.jobs("processNewTicket")).toMatchObject([
-      { args: [{ issueTitle: "Edited" }] },
+      { args: [{ issueBody: "Edited" }] },
     ]);
   });
 });
@@ -332,6 +457,114 @@ describe("a check of GitHub's state", () => {
     expect(run.scheduledTime).toBeGreaterThan(Date.now() + 10_000);
   });
 
+  it.each(["answer", "follow_up"] as const)(
+    "stores the %s that finishes while it runs",
+    async (actionType) => {
+      const f = await fixture();
+      await f.setAnswer({ actionType, status: "pending" });
+      await f.flip();
+      expect((await f.ticket()).status).toBe("closed");
+      await f.complete();
+      const action = (await f.actions())[0];
+      expect(action.status).toBe("pending_approval");
+      await f.settleCheck();
+      expect((await f.actions())[0].status).toBe("pending_approval");
+    },
+  );
+
+  it("answers an edit accepted while it runs, once the issue reopens", async () => {
+    const f = await fixture();
+    await f.flip();
+    await f.setState("closed");
+    await f.t.mutation(tickets.createFromGithubIssue, {
+      installationId: 123,
+      githubRepositoryId: 456,
+      repositoryFullName: "owner/repo",
+      issueNumber: 42,
+      issueTitle: ORIGINAL.title,
+      issueBody: "Edited",
+      issueUrl: "https://github.com/owner/repo/issues/42",
+      action: "edited",
+      githubState: "closed",
+      githubStateUpdatedAt: 5_000,
+    });
+    await f.settleCheck({ githubState: "closed" });
+    expect(await f.jobs("processNewTicket")).toEqual([]);
+    await f.setState("reopened", 9_000);
+    expect(await f.jobs("processNewTicket")).toMatchObject([
+      { args: [{ issueBody: "Edited" }] },
+    ]);
+  });
+
+  it("follows its repository to a new installation", async () => {
+    const f = await fixture();
+    await f.flip();
+    const [job] = await f.checks();
+    await f.t.run(async (ctx) => {
+      const { _id, _creationTime, ...installation } = (await ctx.db
+        .query("githubInstallations")
+        .first())!;
+      void _id;
+      void _creationTime;
+      await ctx.db.insert("githubInstallations", {
+        ...installation,
+        installationId: 124,
+      });
+      await ctx.db.patch(f.repositoryId, { installationId: 124 });
+    });
+    await f.reconcile();
+    expect(await f.checks()).toMatchObject([
+      { _id: job._id, installationId: 124 },
+    ]);
+    await f.settleCheck();
+    expect(await f.checks()).toEqual([]);
+    expect((await f.ticket()).githubStateAttestationPending).toBeUndefined();
+  });
+
+  it("slows down on a paused repository and hurries once it is resumed", async () => {
+    const f = await fixture();
+    await f.flip();
+    const toggle = async (isActive: boolean) =>
+      (await asUser(f.t as ReturnType<typeof convexTest>, f.userId)).mutation(
+        api.repositories.mutation.toggleActive,
+        { repositoryId: f.repositoryId, isActive },
+      );
+    await toggle(false);
+    const start = Date.now();
+    let attempts = 0;
+    while (Date.now() < start + 24 * 60 * 60_000) {
+      await f.reconcile();
+      attempts += 1;
+      const [next] = await f.jobs("reconcileTicketWebhookState");
+      expect(next.scheduledTime - Date.now()).toBeLessThan(61 * 60_000);
+      vi.setSystemTime(next.scheduledTime);
+    }
+    expect(attempts).toBeLessThan(40);
+    await toggle(true);
+    const [next] = await f.jobs("reconcileTicketWebhookState");
+    expect(next.scheduledTime).toBeLessThanOrEqual(Date.now());
+    expect((await f.checks())[0].retryCount).toBe(0);
+  });
+
+  it("leaves the issue open when a newer event overtakes its last read", async () => {
+    const f = await fixture();
+    await f.flip();
+    const [job] = await f.checks();
+    await f.t.run((ctx) => ctx.db.patch(job._id, { retryCount: 6 }));
+    mockAccess();
+    vi.spyOn(helpers, "getIssue").mockImplementation(async () => {
+      await f.edit("Edited");
+      throw new helpers.GitHubRefusalError("Not Found", true);
+    });
+    await f.reconcile();
+    expect(await f.ticket()).toMatchObject({
+      status: "open",
+      githubBody: "Edited",
+    });
+    const [newer] = await f.checks();
+    expect(newer.generation).toBeGreaterThan(job.generation);
+  });
+
   it("ends when its repository is gone", async () => {
     const f = await fixture();
     await f.flip();
@@ -350,16 +583,7 @@ describe("a check of GitHub's state", () => {
     const [job] = await f.checks();
     // The last of the quick retries; a new issue can be missing for a moment.
     await f.t.run((ctx) => ctx.db.patch(job._id, { retryCount: 6 }));
-    vi.spyOn(
-      repositoryIdentity,
-      "resolveVerifiedRepositoryAccess",
-    ).mockResolvedValue({
-      installation: { installationId: 123 },
-      githubRepositoryId: 456,
-      owner: "owner",
-      repo: "repo",
-      token: "token",
-    } as never);
+    mockAccess();
     vi.spyOn(helpers, "getIssue").mockRejectedValue(
       new helpers.GitHubRefusalError("Not Found", true),
     );

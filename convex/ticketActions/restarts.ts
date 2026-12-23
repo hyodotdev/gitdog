@@ -1,9 +1,10 @@
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { ActionCtx, MutationCtx } from "../_generated/server";
-import { ASSISTANT_TRIGGER_PAUSED_MESSAGE } from "../githubTriggers/limits";
+import { isConversation } from "./internalQuery";
 
-export const SUPERSEDED_BY_EDIT_MESSAGE = "Superseded by newer ticket content";
+export const RESTART_LIMIT_MESSAGE =
+  "Skipped: this ticket changed too often. Gitdog starts over again within 24 hours.";
 
 const RESTART_WINDOW_MS = 24 * 60 * 60 * 1_000;
 const MAX_RESTARTS = 3;
@@ -11,48 +12,52 @@ const MAX_RESTARTS = 3;
 const OUTDATED_TICKET_CHECK_DELAY_MS = 60 * 1_000;
 
 /**
- * Whether paid work may start over although nobody's request limit counts it,
- * such as after a refused edit or a quick close and reopen. Each restart
- * leaves failed actions behind, and those that ended together are one restart.
- * Work ended by an accepted edit was counted with that edit.
+ * Take one of the ticket's daily restarts. Call it once wherever paid work
+ * starts over although no user's request limit counted it, such as after an
+ * edit that only a check of GitHub's state found, and start nothing when it
+ * returns false.
  */
-export async function canRestartWork(
+export async function claimRestart(
   ctx: MutationCtx,
   ticketId: Id<"tickets">,
 ): Promise<boolean> {
-  const recent = await ctx.db
-    .query("ticketActions")
-    .withIndex("by_ticket", (q) =>
-      q
-        .eq("ticketId", ticketId)
-        .gt("_creationTime", Date.now() - RESTART_WINDOW_MS),
-    )
-    .take(100);
-  const failed = recent.filter(
-    (action) =>
-      action.status === "failed" &&
-      action.errorMessage !== SUPERSEDED_BY_EDIT_MESSAGE &&
-      action.errorMessage !== ASSISTANT_TRIGGER_PAUSED_MESSAGE,
+  const ticket = await ctx.db.get(ticketId);
+  const now = Date.now();
+  const recent = (ticket?.uncountedRestarts ?? []).filter(
+    (startedAt) => startedAt > now - RESTART_WINDOW_MS,
   );
-  const restarts = new Set(failed.map((action) => action.completedAt)).size;
-  return recent.length < 100 && restarts < MAX_RESTARTS;
+  if (!ticket || recent.length >= MAX_RESTARTS) return false;
+  await ctx.db.patch(ticket._id, { uncountedRestarts: [...recent, now] });
+  return true;
 }
 
-// Every way an action ends because its ticket was closed or deleted.
-const CUT_SHORT_MESSAGES = [
-  "Ticket is no longer open",
-  "Ticket was deleted",
-  "Ticket closed before AI generation completed",
-  "Ticket closed before AI result publication",
-  "Ticket changed or closed during AI analysis",
-];
-
-/** Whether closing or deleting the ticket ended this action. */
-export function wasCutShort(action: Doc<"ticketActions">): boolean {
+/** Closed for certain: during a check of GitHub's state the stored one may be wrong. */
+export function isTicketClosed(ticket: Doc<"tickets">): boolean {
   return (
-    action.status === "failed" &&
-    CUT_SHORT_MESSAGES.includes(action.errorMessage ?? "")
+    ticket.status !== "open" && ticket.githubStateAttestationPending !== true
   );
+}
+
+/**
+ * Remember on the ticket that closing or deleting it ended its first run, so
+ * reopening it starts that run over. Call it wherever an action fails. A
+ * claimed action may be on GitHub already, so it only counts when the caller
+ * knows that it is not and that the ticket is closed.
+ */
+export async function rememberCutShortRun(
+  ctx: MutationCtx,
+  action: Doc<"ticketActions">,
+  unpostedOnClosedTicket = false,
+): Promise<void> {
+  if (isConversation(action)) return;
+  const ticket = await ctx.db.get(action.ticketId);
+  if (!ticket || ticket.ticketType === "pull_request") return;
+  if (
+    unpostedOnClosedTicket ||
+    (action.executionClaimedAt === undefined &&
+      (isTicketClosed(ticket) || ticket.deletedAt !== undefined))
+  )
+    await ctx.db.patch(ticket._id, { firstRunCutShort: true });
 }
 
 /**

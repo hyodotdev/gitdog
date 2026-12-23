@@ -15,11 +15,7 @@ import { getRepositoryNameQuarantineFullName } from "../repositories/nameIdentit
 import { restartConversation } from "../_ai/chatBilling";
 import { isConversation } from "../ticketActions/internalQuery";
 import { applyOwnFormat, findOwnFormat } from "../ticketActions/ownFormat";
-import {
-  canRestartWork,
-  SUPERSEDED_BY_EDIT_MESSAGE,
-  wasCutShort,
-} from "../ticketActions/restarts";
+import { claimRestart, RESTART_LIMIT_MESSAGE } from "../ticketActions/restarts";
 import { claimWebhookDelivery } from "../githubTriggers/deliveries";
 import {
   ASSISTANT_TRIGGER_PAUSED_MESSAGE,
@@ -359,6 +355,7 @@ async function scheduleNewTicketProcessing(
       githubInitialProcessingExpiresAt: undefined,
       githubInitialProcessingLeaseUntil: undefined,
       githubInitialProcessingScheduleId: undefined,
+      firstRunCutShort: undefined,
     });
     return;
   }
@@ -415,6 +412,7 @@ async function scheduleNewTicketProcessing(
     githubInitialProcessingLeaseUntil:
       now + (args.delayMs ?? 0) + INITIAL_TICKET_PROCESSING_LEASE_MS,
     githubInitialProcessingScheduleId: scheduleId,
+    firstRunCutShort: undefined,
   });
   console.log("Scheduled AI processing for ticket:", args.ticketId);
 }
@@ -732,12 +730,12 @@ export const recoverInitialTicketProcessing = internalMutation({
 // is answered once, for the latest content.
 export const EDIT_REPROCESS_DELAY_MS = 90_000;
 
-/** End the ticket's unposted work in these states; newest first. */
+const UNPOSTED_STATUSES = ["pending", "pending_approval", "approved"];
+
+/** End the ticket's unposted work after an edit; newest first. */
 async function endTicketActions(
   ctx: MutationCtx,
   ticketId: Id<"tickets">,
-  statuses: Doc<"ticketActions">["status"][],
-  reason: string,
 ): Promise<Doc<"ticketActions">[]> {
   const actions = await ctx.db
     .query("ticketActions")
@@ -748,7 +746,7 @@ async function endTicketActions(
   const ended: Doc<"ticketActions">[] = [];
   for (const action of actions) {
     if (
-      !statuses.includes(action.status) ||
+      !UNPOSTED_STATUSES.includes(action.status) ||
       action.executionClaimedAt !== undefined ||
       action.executionResult !== undefined
     ) {
@@ -768,7 +766,7 @@ async function endTicketActions(
     }
     await ctx.db.patch(action._id, {
       status: "failed",
-      errorMessage: reason,
+      errorMessage: "Superseded by newer ticket content",
       completedAt: now,
       resultCheckpointKey: undefined,
       resultCheckpointExpiresAt: undefined,
@@ -797,20 +795,17 @@ async function endTicketActions(
 
 /**
  * End the ticket's unposted work after its new content is stored. Only the
- * newest conversation starts over, so one edit never costs more than one.
+ * newest conversation starts over, so one edit never costs more than one, and
+ * none does when the edit may not start paid work.
  */
 async function retireTicketActionsForNewInput(
   ctx: MutationCtx,
   repository: Doc<"repositories">,
   ticketId: Id<"tickets">,
-  reason = SUPERSEDED_BY_EDIT_MESSAGE,
+  mayStartWork = true,
 ): Promise<void> {
-  const ended = await endTicketActions(
-    ctx,
-    ticketId,
-    ["pending", "pending_approval", "approved"],
-    reason,
-  );
+  const ended = await endTicketActions(ctx, ticketId);
+  if (!mayStartWork) return;
   const newest = ended.find(isConversation);
   const ticket = await ctx.db.get(ticketId);
   if (newest && ticket?.status === "open" && ticket.deletedAt === undefined)
@@ -900,18 +895,11 @@ export async function resumeInitialProcessing(
   const ticket = await ctx.db.get(ticketId);
   if (ticket?.status !== "open" || ticket.deletedAt !== undefined) return;
   if (ticket.githubInitialProcessingPending !== true) {
-    const actions = await ctx.db
-      .query("ticketActions")
-      .withIndex("by_ticket", (q) => q.eq("ticketId", ticketId))
-      .order("desc")
-      .take(20);
-    const newest = actions.find((action) => !isConversation(action));
-    if (
-      !newest ||
-      !wasCutShort(newest) ||
-      !(requestedByOwner || (await canRestartWork(ctx, ticketId)))
-    )
+    if (ticket.firstRunCutShort !== true) return;
+    if (!requestedByOwner && !(await claimRestart(ctx, ticketId))) {
+      await recordSkippedRun(ctx, ticketId, RESTART_LIMIT_MESSAGE);
       return;
+    }
   }
   await scheduleNewTicketProcessing(ctx, {
     repository,
@@ -973,26 +961,31 @@ async function recordAssistantTriggerPaused(
     githubInitialProcessingExpiresAt: undefined,
     githubInitialProcessingLeaseUntil: undefined,
     githubInitialProcessingScheduleId: undefined,
+    firstRunCutShort: undefined,
   });
+  await recordSkippedRun(ctx, ticket._id, ASSISTANT_TRIGGER_PAUSED_MESSAGE);
+}
+
+/** Show on the ticket why Gitdog started nothing, once in a row. */
+async function recordSkippedRun(
+  ctx: MutationCtx,
+  ticketId: Id<"tickets">,
+  reason: string,
+): Promise<void> {
   const latest = await ctx.db
     .query("ticketActions")
-    .withIndex("by_ticket", (q) => q.eq("ticketId", ticket._id))
+    .withIndex("by_ticket", (q) => q.eq("ticketId", ticketId))
     .order("desc")
     .first();
-  if (
-    latest?.status === "failed" &&
-    latest.errorMessage === ASSISTANT_TRIGGER_PAUSED_MESSAGE
-  ) {
-    return;
-  }
+  if (latest?.status === "failed" && latest.errorMessage === reason) return;
   const now = Date.now();
   await ctx.db.insert("ticketActions", {
-    ticketId: ticket._id,
+    ticketId,
     actionType: "answer",
     chatHistory: [],
     proposalVersion: 0,
     status: "failed",
-    errorMessage: ASSISTANT_TRIGGER_PAUSED_MESSAGE,
+    errorMessage: reason,
     createdAt: now,
     completedAt: now,
   });
@@ -1367,20 +1360,19 @@ async function applyMonotonicGitHubTicketState(
   return "applied";
 }
 
+/**
+ * Ask GitHub for the ticket's state. A first run that has not started waits
+ * for the answer; work in progress goes on, and only its write waits.
+ */
 export async function scheduleTicketStateAttestation(
   ctx: MutationCtx,
-  {
-    keepsWork,
-    ...args
-  }: {
+  args: {
     installationId: number;
     githubRepositoryId: number;
     repositoryFullName: string;
     githubNumber: number;
     ticketType: "issue" | "discussion";
     resumeInitialProcessing?: boolean;
-    /** Leave the ticket's work alone unless the check finds new content. */
-    keepsWork?: boolean;
   },
 ): Promise<void> {
   const existing = await ctx.db
@@ -1422,25 +1414,10 @@ export async function scheduleTicketStateAttestation(
           await ctx.scheduler.cancel(ticket.githubInitialProcessingScheduleId);
         }
       }
-      // An accepted edit ends the old work itself, after storing the new
-      // content. Otherwise the content is unchanged: finished work waits for
-      // the check, and a follow-up has nothing the initial run could redo.
-      const mayRestart = await canRestartWork(ctx, ticket._id);
-      const ended =
-        args.resumeInitialProcessing === true || keepsWork
-          ? []
-          : await endTicketActions(
-              ctx,
-              ticket._id,
-              ["pending"],
-              "Paused for authoritative GitHub state attestation",
-            );
       shouldResumeInitialProcessing =
         shouldResumeInitialProcessing ||
         ticket.githubInitialProcessingPending === true ||
-        ticket.githubLifecycleOnly === true ||
-        (mayRestart &&
-          ended.some((action) => action.actionType !== "follow_up"));
+        ticket.githubLifecycleOnly === true;
       await ctx.db.patch(ticket._id, {
         githubStateAttestationPending: true,
         githubInitialProcessingPending: shouldResumeInitialProcessing
@@ -1579,7 +1556,6 @@ async function supersedePendingTicketStateAttestation(
     githubNumber: args.githubNumber,
     ticketType: args.ticketType,
     resumeInitialProcessing: job.resumeInitialProcessing,
-    keepsWork: true,
   });
   return true;
 }
@@ -1625,20 +1601,41 @@ export const scheduleTicketStateAttestationRetry = internalMutation({
     ) {
       return false;
     }
-    const repositories =
-      await readRepositoriesByInstallationAndGitHubRepositoryId(
-        ctx,
-        job.installationId,
-        job.githubRepositoryId,
-      );
     // A paused repository can come back; a disconnected one cannot.
-    if (
-      repositories.every(
-        (repository) => repository.disconnectCleanupPending === true,
-      )
-    ) {
+    const repositories = (
+      await ctx.db
+        .query("repositories")
+        .withIndex("by_github_repository_id", (q) =>
+          q.eq("githubRepositoryId", job.githubRepositoryId),
+        )
+        .take(20)
+    ).filter((repository) => repository.disconnectCleanupPending !== true);
+    if (repositories.length === 0) {
       await ctx.db.delete(job._id);
       return false;
+    }
+    // Reinstalling the app gives the repository a new installation.
+    const installationId = repositories.some(
+      (repository) => repository.installationId === job.installationId,
+    )
+      ? job.installationId
+      : (resolveUniquePreferredRepositoryIdentity(repositories).repository
+          ?.installationId ?? job.installationId);
+    if (installationId !== job.installationId) {
+      const newer = await ctx.db
+        .query("ticketStateAttestationJobs")
+        .withIndex("by_target", (q) =>
+          q
+            .eq("installationId", installationId)
+            .eq("githubRepositoryId", job.githubRepositoryId)
+            .eq("ticketType", job.ticketType)
+            .eq("githubNumber", job.githubNumber),
+        )
+        .unique();
+      if (newer) {
+        await ctx.db.delete(job._id);
+        return false;
+      }
     }
     if (job.scheduleId) {
       const scheduled = await ctx.db.system.get(job.scheduleId);
@@ -1654,6 +1651,7 @@ export const scheduleTicketStateAttestationRetry = internalMutation({
       { jobId: job._id, expectedGeneration: args.expectedGeneration },
     );
     await ctx.db.patch(job._id, {
+      installationId,
       retryCount: Math.max(0, Math.floor(args.retryCount)),
       nextAttemptAt: now + delayMs + TICKET_STATE_ATTESTATION_LEASE_MS,
       scheduleId,
@@ -1706,8 +1704,6 @@ export const applyTicketStateAttestation = internalMutation({
       (candidate) => candidate.ticketType === job.ticketType,
     );
     let ticketId: Id<"tickets">;
-    let shouldResumeInitialProcessing =
-      job.resumeInitialProcessing || existing === undefined;
     if (!existing) {
       const now = Date.now();
       ticketId = await ctx.db.insert("tickets", {
@@ -1731,10 +1727,17 @@ export const applyTicketStateAttestation = internalMutation({
       const contentChanged =
         existing.githubTitle !== args.githubTitle ||
         (existing.githubBody ?? "") !== (args.githubBody ?? "");
-      shouldResumeInitialProcessing =
-        shouldResumeInitialProcessing ||
-        contentChanged ||
+      // A run that still has to start covers the new content too, and only
+      // the owner can start one on a deleted ticket.
+      const runWaits =
+        job.resumeInitialProcessing ||
+        existing.githubInitialProcessingPending === true ||
         existing.githubLifecycleOnly === true;
+      const mayStartWork =
+        runWaits ||
+        (contentChanged &&
+          (isDeletedTicket(existing) ||
+            (await claimRestart(ctx, existing._id))));
       await applyMonotonicGitHubTicketState(
         ctx,
         existing,
@@ -1754,13 +1757,11 @@ export const applyTicketStateAttestation = internalMutation({
         githubLifecycleOnly: undefined,
         deletedAt: isDeletedTicket(existing) ? existing.deletedAt : undefined,
         githubStateAttestationPending: undefined,
-        githubInitialProcessingPending: shouldResumeInitialProcessing
-          ? true
-          : undefined,
-        githubInitialProcessingGeneration: shouldResumeInitialProcessing
+        githubInitialProcessingPending: mayStartWork ? true : undefined,
+        githubInitialProcessingGeneration: mayStartWork
           ? existing.githubInitialProcessingGeneration
           : undefined,
-        githubInitialProcessingAiInputVersion: shouldResumeInitialProcessing
+        githubInitialProcessingAiInputVersion: mayStartWork
           ? contentChanged
             ? existing.aiInputVersion + 1
             : existing.aiInputVersion
@@ -1769,14 +1770,15 @@ export const applyTicketStateAttestation = internalMutation({
         githubInitialProcessingLeaseUntil: undefined,
         githubInitialProcessingScheduleId: undefined,
       });
-      // No request limit counted this edit, so its restarts are counted.
       if (contentChanged)
         await retireTicketActionsForNewInput(
           ctx,
           repository,
           existing._id,
-          "Ticket content was updated from GitHub",
+          mayStartWork,
         );
+      if (contentChanged && !mayStartWork)
+        await recordSkippedRun(ctx, existing._id, RESTART_LIMIT_MESSAGE);
     }
 
     if (job.scheduleId) {
@@ -1791,6 +1793,88 @@ export const applyTicketStateAttestation = internalMutation({
   },
 });
 
+/** Start a check over: at once, with quick retries. */
+async function restartTicketStateAttestation(
+  ctx: MutationCtx,
+  job: Doc<"ticketStateAttestationJobs">,
+): Promise<void> {
+  if (job.scheduleId) {
+    const scheduled = await ctx.db.system.get(job.scheduleId);
+    if (scheduled?.state.kind === "pending") {
+      await ctx.scheduler.cancel(job.scheduleId);
+    }
+  }
+  const now = Date.now();
+  const generation = job.generation + 1;
+  const scheduleId = await ctx.scheduler.runAfter(
+    0,
+    internal.github.action.reconcileTicketWebhookState,
+    { jobId: job._id, expectedGeneration: generation },
+  );
+  await ctx.db.patch(job._id, {
+    generation,
+    retryCount: 0,
+    nextAttemptAt: now + TICKET_STATE_ATTESTATION_LEASE_MS,
+    expiresAt: now + TICKET_STATE_ATTESTATION_TTL_MS,
+    scheduleId,
+    updatedAt: now,
+  });
+}
+
+/** Run a resumed repository's waiting checks now; paused, they slowed down. */
+export async function resumeTicketStateAttestations(
+  ctx: MutationCtx,
+  repository: Doc<"repositories">,
+): Promise<void> {
+  const jobs = await ctx.db
+    .query("ticketStateAttestationJobs")
+    .withIndex("by_target", (q) =>
+      q
+        .eq("installationId", repository.installationId)
+        .eq("githubRepositoryId", repository.githubRepositoryId),
+    )
+    .take(TICKET_STATE_ATTESTATION_RECOVERY_LIMIT);
+  for (const job of jobs) await restartTicketStateAttestation(ctx, job);
+}
+
+/** Close a ticket that GitHub no longer has, unless a newer event came in. */
+export const closeMissingTicket = internalMutation({
+  args: {
+    jobId: v.id("ticketStateAttestationJobs"),
+    expectedGeneration: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const job = await ctx.db.get(args.jobId);
+    if (
+      job?.status !== "pending" ||
+      job.generation !== args.expectedGeneration
+    ) {
+      return;
+    }
+    const now = Date.now();
+    const repository = await findRepositoryForWebhook(
+      ctx,
+      job.installationId,
+      job.githubRepositoryId,
+    );
+    if (!repository) return;
+    const tickets = await ctx.db
+      .query("tickets")
+      .withIndex("by_github_number", (q) =>
+        q
+          .eq("repositoryId", repository._id)
+          .eq("githubNumber", job.githubNumber),
+      )
+      .take(3);
+    const ticket = tickets.find(
+      (candidate) => candidate.ticketType === job.ticketType,
+    );
+    if (ticket)
+      await applyMonotonicGitHubTicketState(ctx, ticket, "closed", now, now);
+    await retireSatisfiedTicketStateAttestation(ctx, job);
+  },
+});
+
 export const recoverTicketStateAttestations = internalMutation({
   args: {},
   handler: async (ctx) => {
@@ -1801,31 +1885,7 @@ export const recoverTicketStateAttestations = internalMutation({
         q.eq("status", "pending").gt("expiresAt", 0).lte("expiresAt", now),
       )
       .take(TICKET_STATE_ATTESTATION_RECOVERY_LIMIT);
-    let restarted = 0;
-    for (const job of expired) {
-      if (job.scheduleId) {
-        const scheduled = await ctx.db.system.get(job.scheduleId);
-        if (scheduled?.state.kind === "pending") {
-          await ctx.scheduler.cancel(job.scheduleId);
-        }
-      }
-      const generation = job.generation + 1;
-      const scheduleId = await ctx.scheduler.runAfter(
-        0,
-        internal.github.action.reconcileTicketWebhookState,
-        { jobId: job._id, expectedGeneration: generation },
-      );
-      await ctx.db.patch(job._id, {
-        generation,
-        retryCount: 0,
-        nextAttemptAt: now + TICKET_STATE_ATTESTATION_LEASE_MS,
-        expiresAt: now + TICKET_STATE_ATTESTATION_TTL_MS,
-        scheduleId,
-        lastError: "Attestation generation expired and was restarted",
-        updatedAt: now,
-      });
-      restarted += 1;
-    }
+    for (const job of expired) await restartTicketStateAttestation(ctx, job);
 
     const due = await ctx.db
       .query("ticketStateAttestationJobs")
@@ -1860,7 +1920,7 @@ export const recoverTicketStateAttestations = internalMutation({
       });
       scheduled += 1;
     }
-    return { restarted, scheduled };
+    return { restarted: expired.length, scheduled };
   },
 });
 

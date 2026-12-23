@@ -86,6 +86,7 @@ import {
   classifyFormatExecutionReconciliation,
   stripExecutionMarkers,
 } from "./executionRecovery";
+import { isTicketClosed } from "./restarts";
 import { hasTicketContentChanged } from "./ownFormat";
 import { postTokenLimitNotice } from "./limitNotice";
 
@@ -149,7 +150,10 @@ export const reconcileClaimedExecution = internalAction({
       return;
     }
 
-    const failOwnedClaim = async (errorMessage: string) => {
+    const failOwnedClaim = async (
+      errorMessage: string,
+      ticketClosed = false,
+    ) => {
       await ctx.runMutation(
         internal.ticketActions.internalMutation.failExecutionAttempt,
         {
@@ -158,6 +162,7 @@ export const reconcileClaimedExecution = internalAction({
           claimedAt: args.expectedClaimedAt,
           expectedProposalVersion: args.expectedProposalVersion,
           errorMessage,
+          ticketClosed,
         },
       );
     };
@@ -198,9 +203,11 @@ export const reconcileClaimedExecution = internalAction({
           }),
         ]);
         if (currentTicket?.deletedAt !== undefined) {
-          await failOwnedClaim("Ticket was deleted");
+          await failOwnedClaim("Ticket was deleted", true);
           return false;
         }
+        if (currentTicket?.githubStateAttestationPending === true)
+          throw new Error("Ticket is waiting for a check of its GitHub state");
         // Access can come back, so this waits like the access lookup does.
         if (
           repository?.isActive !== true ||
@@ -316,6 +323,7 @@ export const reconcileClaimedExecution = internalAction({
         if (reconciliation === "conflict") {
           await failOwnedClaim(
             "Ticket changed while the formatting execution was being reconciled",
+            liveTicket.state !== "open",
           );
           return;
         }
@@ -402,6 +410,7 @@ export const reconcileClaimedExecution = internalAction({
       ) {
         await failOwnedClaim(
           "Ticket changed while the response execution was being reconciled",
+          liveTicket.state !== "open",
         );
         return;
       }
@@ -599,7 +608,7 @@ export const regenerateWithFeedback = internalAction({
       await failPendingGeneration("Ticket no longer exists");
       return;
     }
-    if (ticket.status !== "open" || ticket.deletedAt !== undefined) {
+    if (isTicketClosed(ticket) || ticket.deletedAt !== undefined) {
       console.error("[regenerateWithFeedback] Ticket is no longer open");
       await failPendingGeneration(
         "Ticket closed before AI regeneration completed",
@@ -1007,7 +1016,7 @@ export const regenerateWithFeedback = internalAction({
           internal.tickets.internalQuery.getById,
           { ticketId: action.ticketId },
         );
-        if (!ticketBeforeAnalysis || ticketBeforeAnalysis.status !== "open") {
+        if (!ticketBeforeAnalysis || isTicketClosed(ticketBeforeAnalysis)) {
           throw new Error("Ticket is no longer open");
         }
         if (
@@ -1148,7 +1157,7 @@ export const regenerateWithFeedback = internalAction({
           : false;
         const ticketChanged =
           !ticketAfterAnalysis ||
-          ticketAfterAnalysis.status !== "open" ||
+          isTicketClosed(ticketAfterAnalysis) ||
           (await hasTicketContentChanged(ctx, ticketAfterAnalysis, {
             title: ticket.githubTitle,
             body: ticket.githubBody ?? "",
@@ -1487,7 +1496,7 @@ export const processFollowUp = internalAction({
       await failPendingGeneration("Ticket no longer exists");
       return;
     }
-    if (ticket.status !== "open" || ticket.deletedAt !== undefined) {
+    if (isTicketClosed(ticket) || ticket.deletedAt !== undefined) {
       console.error("[processFollowUp] Ticket is no longer open");
       await failPendingGeneration(
         "Ticket closed before AI follow-up completed",
@@ -1894,7 +1903,7 @@ This is a follow-up in an ongoing conversation. Before responding:
       );
       if (
         !latestTicketBeforeAnalysis ||
-        latestTicketBeforeAnalysis.status !== "open"
+        isTicketClosed(latestTicketBeforeAnalysis)
       ) {
         await ctx.runMutation(
           internal.ticketActions.internalMutation.updateStatus,
@@ -2017,7 +2026,7 @@ This is a follow-up in an ongoing conversation. Before responding:
         : false;
       const ticketChanged =
         !ticketAfterAnalysis ||
-        ticketAfterAnalysis.status !== "open" ||
+        isTicketClosed(ticketAfterAnalysis) ||
         (await hasTicketContentChanged(ctx, ticketAfterAnalysis, {
           title: ticket.githubTitle,
           body: ticket.githubBody ?? "",

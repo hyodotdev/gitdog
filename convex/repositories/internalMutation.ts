@@ -18,6 +18,7 @@ import {
   awaitsOwnerCheck,
   pauseRepositoryForAccessRemoval,
 } from "./accessLifecycle";
+import { resumeTicketStateAttestations } from "../tickets/internalMutation";
 import {
   getRepositoryNameQuarantineFullName,
   readCanonicalRepositoryNameMatches,
@@ -373,6 +374,7 @@ async function restoreRepositoryFromLiveAccess(
     indexIdentityVerifiedGithubRepo: undefined,
     updatedAt: now,
   });
+  if (shouldReactivate) await resumeTicketStateAttestations(ctx, repository);
   if (
     shouldReactivate &&
     repository.settings.pullRequestReviewsEnabled === true

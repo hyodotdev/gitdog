@@ -267,36 +267,22 @@ describe("a check of GitHub's state without a content change", () => {
       expect(await f.jobs(name)).toEqual([]);
   });
 
-  it("ends unfinished work once, without restarting the question", async () => {
+  it("lets unfinished work continue, without starting it again", async () => {
     const f = await fixture();
+    await f.t.run((ctx) => ctx.db.patch(f.answerId, { status: "pending" }));
     await f.mention();
+    const before = await f.actions();
     for (let round = 0; round < 3; round++) {
       await flip(f);
       await attest(f);
     }
-    expect((await f.live()).map((action) => action._id)).toEqual([f.answerId]);
-    expect(await f.actions()).toHaveLength(2);
+    expect(await f.actions()).toEqual(before);
+    expect((await f.live()).map((action) => action.status)).toEqual([
+      "pending",
+      "pending",
+    ]);
     expect(await f.jobs("processNewTicket")).toEqual([]);
-  });
-
-  it("resumes an unfinished answer but not a finished format", async () => {
-    const f = await fixture();
-    await f.t.run((ctx) => ctx.db.patch(f.answerId, { status: "pending" }));
-    await f.addAction({ actionType: "format", status: "pending_approval" });
-    await flip(f);
-    await attest(f);
-    expect(await f.live()).toMatchObject([{ actionType: "format" }]);
-    const [job] = await f.jobs("processNewTicket");
-    expect(job.args[0]).toMatchObject({ expectedAiInputVersion: 1 });
-    expect(
-      (job.args[0] as { initialProcessingGeneration: number })
-        .initialProcessingGeneration,
-    ).toBeGreaterThan(1);
-    expect(
-      await f.t.query(internal.ticketActions.internalQuery.hasOpenFormat, {
-        ticketId: f.ticketId,
-      }),
-    ).toBe(true);
+    expect(await f.jobs("processFollowUp")).toHaveLength(1);
   });
 });
 

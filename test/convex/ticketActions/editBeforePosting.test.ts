@@ -6,7 +6,11 @@ import type { Doc } from "../../../convex/_generated/dataModel";
 import * as helpers from "../../../convex/github/helpers";
 import * as repositoryIdentity from "../../../convex/github/repositoryIdentity";
 import { asUser } from "../../helpers/auth";
-import { createTicketFixture, ORIGINAL } from "../ticketFixture";
+import {
+  closeAndReopen,
+  createTicketFixture,
+  ORIGINAL,
+} from "../ticketFixture";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -89,13 +93,41 @@ it("keeps a draft waiting when its approval finds a newer edit", async () => {
 });
 
 it.each(["approved", "pending_approval"] as const)(
-  "ends a reply that is %s when the issue was closed",
+  "ends a reply that is %s when the issue was closed, until it reopens",
   async (status) => {
     const f = await draft(status, { state: "closed" });
     await (status === "approved" ? f.execute() : f.approve()).catch(
       () => undefined,
     );
     expect((await f.action()).status).toBe("failed");
+    expect(await closeAndReopen(f)).toHaveLength(1);
+  },
+);
+
+it.each(["approved", "pending_approval"] as const)(
+  "keeps a claimed reply that was %s while GitHub's state is checked",
+  async (status) => {
+    const f = await draft(status, {});
+    vi.mocked(
+      repositoryIdentity.resolveVerifiedRepositoryAccess,
+    ).mockImplementation(async () => {
+      if ((await f.action()).executionClaimedAt !== undefined)
+        await f.t.run((ctx) =>
+          ctx.db.patch(f.ticketId, {
+            status: "closed",
+            githubStateAttestationPending: true,
+          }),
+        );
+      return { owner: "owner", repo: "repo", token: "token" } as never;
+    });
+    await (status === "approved" ? f.execute() : f.approve()).catch(
+      () => undefined,
+    );
+    expect(f.post).not.toHaveBeenCalled();
+    expect(await f.action()).toMatchObject({ status: "approved" });
+    expect((await f.pendingJobs()).map((job) => job.name).join()).toContain(
+      "reconcileClaimedExecution",
+    );
   },
 );
 
@@ -195,24 +227,6 @@ describe("an edit whose webhook never arrives", () => {
         ctx.db.query("ticketStateAttestationJobs").collect(),
       ),
     ).toEqual([]);
-  });
-
-  it("is looked for only a few times a day", async () => {
-    const f = await draft("pending_approval", { body: "Edited" });
-    await f.t.run(async (ctx) => {
-      for (let run = 0; run < 3; run++)
-        await ctx.db.insert("ticketActions", {
-          ticketId: f.ticketId,
-          actionType: "follow_up",
-          chatHistory: [],
-          proposalVersion: 0,
-          status: "failed",
-          errorMessage: "Ticket content was updated from GitHub",
-          completedAt: run,
-          createdAt: Date.now(),
-        });
-    });
-    expect(await checkGitHub(f)).toBeNull();
   });
 });
 

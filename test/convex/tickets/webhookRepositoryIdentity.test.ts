@@ -1179,7 +1179,7 @@ describe("durable ticket state attestations", () => {
     });
   });
 
-  it("invalidates an in-progress initial generation for same-input edited delivery", async () => {
+  it("holds back a waiting first run for a check but lets work in progress go on", async () => {
     const t = convexTest(schema, modules);
     const { ticketId } = await insertFixture(t, 456);
     const actionId = await t.run(async (ctx) => {
@@ -1216,10 +1216,7 @@ describe("durable ticket state attestations", () => {
       githubInitialProcessingPending: true,
       githubInitialProcessingGeneration: 8,
     });
-    expect(state.action).toMatchObject({
-      status: "failed",
-      errorMessage: "Paused for authoritative GitHub state attestation",
-    });
+    expect(state.action).toMatchObject({ status: "pending" });
     expect(state.jobs).toHaveLength(1);
   });
 

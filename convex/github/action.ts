@@ -33,8 +33,9 @@ import {
 
 const RECONCILIATION_PAGE_SIZE = 50;
 const REPOSITORY_REMOVAL_BATCH_SIZE = 50;
-const TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT = 6;
-const TICKET_STATE_RECONCILIATION_MAX_RETRY_DELAY_MS = 60 * 1_000;
+// About a minute of quick retries; later ones slow down to once an hour.
+const TICKET_STATE_RECONCILIATION_QUICK_RETRY_COUNT = 6;
+const TICKET_STATE_RECONCILIATION_MAX_RETRY_DELAY_MS = 60 * 60 * 1_000;
 const GITHUB_REPOSITORY_REQUEST_TIMEOUT_MS = 30_000;
 class PermanentRepositoryRemovalPayloadError extends Error {
   constructor(
@@ -296,41 +297,24 @@ export const reconcileTicketWebhookState = internalAction({
       if (
         error instanceof GitHubRefusalError &&
         error.isGone &&
-        job.retryCount >= TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT
+        job.retryCount >= TICKET_STATE_RECONCILIATION_QUICK_RETRY_COUNT
       ) {
-        const now = Date.now();
         await ctx.runMutation(
-          internal.tickets.internalMutation.closeByGithubNumber,
-          {
-            installationId: job.installationId,
-            githubRepositoryId: job.githubRepositoryId,
-            repositoryFullName: job.repositoryFullName,
-            githubNumber: job.githubNumber,
-            ticketType: job.ticketType,
-            githubStateUpdatedAt: now,
-            githubStateAttestedAt: now,
-          },
+          internal.tickets.internalMutation.closeMissingTicket,
+          { jobId: job._id, expectedGeneration: args.expectedGeneration },
         );
         return;
       }
-      const retryCount = Math.min(
-        Math.max(0, job.retryCount),
-        TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT,
-      );
-      const delayMs = Math.min(
-        TICKET_STATE_RECONCILIATION_MAX_RETRY_DELAY_MS,
-        1_000 * 2 ** Math.min(retryCount, 8),
-      );
       await ctx.runMutation(
         internal.tickets.internalMutation.scheduleTicketStateAttestationRetry,
         {
           jobId: job._id,
           expectedGeneration: args.expectedGeneration,
-          retryCount: Math.min(
-            retryCount + 1,
-            TICKET_STATE_RECONCILIATION_MAX_RETRY_COUNT,
+          retryCount: job.retryCount + 1,
+          delayMs: Math.min(
+            TICKET_STATE_RECONCILIATION_MAX_RETRY_DELAY_MS,
+            1_000 * 2 ** job.retryCount,
           ),
-          delayMs,
           errorMessage:
             error instanceof Error
               ? error.message

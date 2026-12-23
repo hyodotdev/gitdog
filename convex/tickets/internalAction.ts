@@ -65,7 +65,10 @@ import {
 } from "../ticketActions/executionRecovery";
 import { hasTicketContentChanged } from "../ticketActions/ownFormat";
 import { postTokenLimitNotice } from "../ticketActions/limitNotice";
-import { scheduleOutdatedTicketCheck } from "../ticketActions/restarts";
+import {
+  isTicketClosed,
+  scheduleOutdatedTicketCheck,
+} from "../ticketActions/restarts";
 
 function getProviderRetryAttempt(attempt?: number): number {
   return attempt !== undefined && Number.isSafeInteger(attempt) && attempt >= 0
@@ -256,7 +259,7 @@ export const processNewTicket = internalAction({
       return;
     }
 
-    if (ticket.status !== "open" || ticket.deletedAt !== undefined) {
+    if (isTicketClosed(ticket) || ticket.deletedAt !== undefined) {
       console.log("[processNewTicket] Ticket is no longer open, skipping");
       if (pendingActionId) {
         await failPendingGeneration(
@@ -973,7 +976,7 @@ export const processNewTicket = internalAction({
       );
       if (
         !latestTicketBeforeAnswer ||
-        latestTicketBeforeAnswer.status !== "open"
+        isTicketClosed(latestTicketBeforeAnswer)
       ) {
         console.log(
           "[processNewTicket] Ticket is no longer open before answer analysis",
@@ -1154,7 +1157,7 @@ export const processNewTicket = internalAction({
         }),
       ]);
 
-      if (!ticketAfterAnalysis || ticketAfterAnalysis.status !== "open") {
+      if (!ticketAfterAnalysis || isTicketClosed(ticketAfterAnalysis)) {
         await failPendingGeneration(
           answerActionId,
           "Ticket changed or closed during AI analysis",
@@ -1414,7 +1417,10 @@ export const executeAutoApprovedAction = internalAction({
     let terminalPreflightFailure = false;
     let ticketAction: Doc<"ticketActions"> | null = null;
     let ticket: Doc<"tickets"> | null;
-    const failTerminalPreflight = async (message: string): Promise<void> => {
+    const failTerminalPreflight = async (
+      message: string,
+      ticketClosed = false,
+    ): Promise<void> => {
       if (!ticketAction) return;
       terminalPreflightFailure = await ctx.runMutation(
         internal.ticketActions.internalMutation.failExecutionAttempt,
@@ -1423,6 +1429,7 @@ export const executeAutoApprovedAction = internalAction({
           mode: "auto_approved",
           expectedProposalVersion: ticketAction.proposalVersion,
           errorMessage: message,
+          ticketClosed,
         },
       );
     };
@@ -1491,7 +1498,8 @@ export const executeAutoApprovedAction = internalAction({
           liveTicket.state === "open" &&
           ticket.githubTitle === originalTitle &&
           (ticket.githubBody ?? "") === originalBody;
-        if (!awaitsEditWebhook) await failTerminalPreflight(message);
+        if (!awaitsEditWebhook)
+          await failTerminalPreflight(message, liveTicket.state !== "open");
         await scheduleOutdatedTicketCheck(ctx, ticket, liveTicket);
         throw new Error(message);
       }

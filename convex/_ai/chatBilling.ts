@@ -23,7 +23,12 @@ import {
 } from "../subscriptions/billingBoundaries";
 import { getSubscriptionForEntitlement } from "../subscriptions/entitlement";
 import { readEffectiveSubscriptionQuota } from "../subscriptions/quotaEntitlement";
-import { canRestartWork } from "../ticketActions/restarts";
+import {
+  claimRestart,
+  isTicketClosed,
+  rememberCutShortRun,
+  RESTART_LIMIT_MESSAGE,
+} from "../ticketActions/restarts";
 import { recordChatUsageInTransaction } from "../tokenUsage/internalMutation";
 import {
   getGenerationOutputReservationLimit,
@@ -1465,6 +1470,7 @@ async function failCheckpointedChatAction(
     pendingGenerationLeaseUntil: undefined,
     providerRetryStartedAt: undefined,
   });
+  await rememberCutShortRun(ctx, action);
 }
 
 async function failPendingChatGeneration(
@@ -1490,6 +1496,7 @@ async function failPendingChatGeneration(
     pendingGenerationLeaseUntil: undefined,
     providerRetryStartedAt: undefined,
   });
+  await rememberCutShortRun(ctx, action);
 }
 
 function recoveryTargetNeedsIndexEpoch(
@@ -1623,11 +1630,11 @@ async function replaceStaleGenerationInTransaction(
   // that no request limit counted.
   const startsOver =
     target.expectedAiInputVersion === ticket.aiInputVersion ||
-    (await canRestartWork(ctx, ticket._id));
+    (await claimRestart(ctx, ticket._id));
   const now = Date.now();
   await ctx.db.patch(action._id, {
     status: "failed",
-    errorMessage: reason,
+    errorMessage: startsOver ? reason : RESTART_LIMIT_MESSAGE,
     completedAt: now,
     ...(startsOver && target.kind === "follow_up"
       ? { sourceCommentId: undefined }
@@ -1728,7 +1735,7 @@ export const replaceStalePendingGeneration = internalMutation({
       : null;
     if (
       !ticket ||
-      ticket.status !== "open" ||
+      isTicketClosed(ticket) ||
       !repository ||
       repository.isActive !== true ||
       repository.disconnectCleanupPending === true
@@ -1799,7 +1806,7 @@ export const resumePendingChatGeneration = internalMutation({
     }
 
     const ticket = await ctx.db.get(action.ticketId);
-    if (!ticket || ticket.status !== "open") {
+    if (!ticket || isTicketClosed(ticket)) {
       await failPendingChatGeneration(
         ctx,
         action,
@@ -1981,7 +1988,7 @@ export const recoverPendingChatGenerations = internalMutation({
       }
 
       const ticket = await ctx.db.get(action.ticketId);
-      if (!ticket || ticket.status !== "open") {
+      if (!ticket || isTicketClosed(ticket)) {
         await failPendingChatGeneration(
           ctx,
           action,
@@ -2113,7 +2120,7 @@ export const resumeCheckpointedChatAction = internalMutation({
     }
 
     const ticket = await ctx.db.get(action.ticketId);
-    if (!ticket || ticket.status !== "open") {
+    if (!ticket || isTicketClosed(ticket)) {
       await failCheckpointedChatAction(
         ctx,
         action,
