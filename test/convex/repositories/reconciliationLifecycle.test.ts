@@ -19,6 +19,8 @@ const modules = {
     import("../../../convex/github/internalMutation"),
   "../../../convex/github/internalQuery.ts": () =>
     import("../../../convex/github/internalQuery"),
+  "../../../convex/tickets/internalMutation.ts": () =>
+    import("../../../convex/tickets/internalMutation"),
 };
 
 const settings = {
@@ -1155,6 +1157,21 @@ describe("repository reconciliation lifecycle", () => {
         createdAt: now,
         updatedAt: now,
       });
+      for (const [repositoryId, githubRepo] of [
+        [staleRepositoryId, "Owner/Reused-Webhook-Name"],
+        [incomingRepositoryId, "owner/webhook-old-name"],
+      ] as const)
+        await ctx.db.insert("tickets", {
+          aiInputVersion: 1,
+          repositoryId,
+          userId,
+          githubRepo,
+          ticketType: "issue",
+          githubNumber: 1,
+          githubTitle: "Question",
+          status: "open",
+          createdAt: now,
+        });
       return { userId, staleRepositoryId, incomingRepositoryId };
     });
 
@@ -1211,6 +1228,33 @@ describe("repository reconciliation lifecycle", () => {
     expect(state.canonicalMatches.map((repository) => repository._id)).toEqual([
       fixture.incomingRepositoryId,
     ]);
+
+    // The renamed repository's tickets follow it. The replaced one's keep the
+    // name people know instead of its internal placeholder.
+    const renames = await t.run(async (ctx) =>
+      (await ctx.db.system.query("_scheduled_functions").collect()).filter(
+        (job) => job.name.endsWith("renameRepositoryTickets"),
+      ),
+    );
+    for (const job of renames)
+      await t.mutation(
+        internal.tickets.internalMutation.renameRepositoryTickets,
+        job.args[0] as { repositoryId: Id<"repositories"> },
+      );
+    const tickets = await t.run((ctx) => ctx.db.query("tickets").collect());
+    expect(tickets.map((ticket) => ticket.githubRepo)).toEqual([
+      "Owner/Reused-Webhook-Name",
+      "owner/reused-webhook-name",
+    ]);
+    await t.mutation(
+      internal.tickets.internalMutation.renameRepositoryTickets,
+      {
+        repositoryId: fixture.staleRepositoryId,
+      },
+    );
+    expect(
+      (await t.run((ctx) => ctx.db.query("tickets").first()))?.githubRepo,
+    ).toBe("Owner/Reused-Webhook-Name");
   });
 
   it("restarts indexing when a rename webhook invalidates an active page", async () => {

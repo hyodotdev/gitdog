@@ -93,6 +93,43 @@ describe("follow-up bot identity", () => {
     ]);
   });
 
+  it("adds the current issue comment once, after the earlier ones", () => {
+    const current = { id: 2, body: "Please re-check", author: "maintainer" };
+    const now = Date.parse("2026-07-11T00:02:00Z");
+    const latest = {
+      role: "user",
+      content: "[maintainer]: Please re-check",
+      timestamp: now,
+    };
+    const comment = (id: number, body: string, author: string) => ({
+      id,
+      body,
+      author,
+      isGitdogBot: false,
+      createdAt: "2026-07-11T00:00:00Z",
+    });
+
+    expect(
+      buildFollowUpChatHistory(
+        [
+          comment(1, "First question", "octocat"),
+          comment(2, "Please re-check", "maintainer"),
+        ],
+        current,
+        now,
+      ),
+    ).toEqual([
+      {
+        role: "user",
+        content: "[octocat]: First question",
+        timestamp: Date.parse("2026-07-11T00:00:00Z"),
+      },
+      latest,
+    ]);
+    expect(buildFollowUpChatHistory([], current, now)).toEqual([latest]);
+    expect(buildFollowUpChatHistory(undefined, current, now)).toEqual([latest]);
+  });
+
   it("deduplicates the current discussion comment by GraphQL node ID", () => {
     const chatHistory = buildFollowUpChatHistory(
       [

@@ -6,6 +6,7 @@ import {
   isTextFile,
   parseCompleteRepositoryTree,
 } from "../../../convex/repoIndexing/action";
+import { getIndexableRepositoryFiles } from "../../../convex/repoIndexing/treeSnapshot";
 
 const originalFetch = globalThis.fetch;
 
@@ -22,9 +23,63 @@ describe("repository indexing language coverage", () => {
     ["src/module.cs", "C#"],
     ["src/module.cpp", "C++"],
     ["android/build.gradle.kts", "Kotlin"],
+    ["scripts/build.mjs", "JavaScript"],
+    ["eslint.config.cjs", "JavaScript"],
+    ["src/index.mts", "TypeScript"],
+    ["src/index.cts", "TypeScript"],
+    ["src/App.vue", "Vue"],
+    ["src/App.svelte", "Svelte"],
+    ["infra/main.tf", "Terraform"],
+    ["proto/user.proto", "Protocol Buffers"],
+    ["schema.graphql", "GraphQL"],
+    ["lib/server.ex", "Elixir"],
+    ["build.sbt", "Scala"],
+    ["ios/App.podspec", "Ruby"],
   ])("indexes %s as %s", (path, language) => {
     expect(isTextFile(path)).toBe(true);
     expect(getLanguageFromPath(path)).toBe(language);
+  });
+
+  it.each([
+    "README",
+    "LICENSE",
+    "Dockerfile",
+    "services/api/Dockerfile",
+    "src.v2/Makefile",
+    ".gitignore",
+    "Gemfile",
+    "ios/Podfile",
+    "go.mod",
+  ])("indexes %s by its name", (path) => {
+    expect(isTextFile(path)).toBe(true);
+  });
+
+  it.each(["logo.png", "bin/tool", "go.sum", "terraform.tfvars", "data.csv"])(
+    "keeps the content of %s out",
+    (path) => {
+      expect(isTextFile(path)).toBe(false);
+    },
+  );
+
+  it("keeps lock files and generated scripts out of the snapshot", () => {
+    const paths = [
+      "Gemfile.lock",
+      "ios/Podfile.lock",
+      "dist/index.mjs",
+      "vendor/lib.min.js",
+      "vendor/lib.min.mjs",
+      "vendor/lib.min.cjs",
+      ".pnp.cjs",
+      ".pnp.loader.mjs",
+      ".yarn/plugins/plugin-version.cjs",
+      "src/index.mjs",
+    ];
+
+    expect(
+      getIndexableRepositoryFiles(
+        paths.map((path) => ({ path, type: "blob", sha: "a", size: 1 })),
+      ).map((file) => file.path),
+    ).toEqual(["src/index.mjs"]);
   });
 });
 

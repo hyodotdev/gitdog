@@ -12,6 +12,7 @@ import type {
   TextContent,
   ToolUseContent,
   ThinkingContent,
+  FallbackContent,
   OpenAIReasoningContent,
 } from "./model";
 import { ChatProviderRequestError, type ProviderUsage } from "./providerErrors";
@@ -19,7 +20,8 @@ import { ChatProviderRequestError, type ProviderUsage } from "./providerErrors";
 const REQUEST_TIMEOUT_MS = 120_000;
 const MIN_REQUEST_TIME_MS = 30_000;
 type RecordValue = Record<string, unknown>;
-type HistoryContent = TextContent | ToolUseContent | ThinkingContent;
+type HistoryContent =
+  TextContent | ToolUseContent | ThinkingContent | FallbackContent;
 
 function record(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -181,6 +183,10 @@ const BILLED_REFUSAL_CATEGORIES = new Set([
   "reasoning_extraction",
 ]);
 
+function isFallback(value: unknown): boolean {
+  return record(value) && value.type === "fallback";
+}
+
 function parseTool(value: RecordValue, input: unknown): ToolUseContent {
   if (
     typeof value.id !== "string" ||
@@ -280,9 +286,9 @@ export class ClaudeProvider implements AiProvider {
                     input: p.input,
                   };
                 case "tool_result":
-                  return p;
                 case "thinking":
                 case "redacted_thinking":
+                case "fallback":
                   return p;
                 case "openai_reasoning":
                   return [];
@@ -303,7 +309,14 @@ export class ClaudeProvider implements AiProvider {
               }
             : {}),
         },
-        ...(options?.tools?.length ? { tools: options.tools } : {}),
+        ...(options?.tools?.length
+          ? {
+              tools: options.tools,
+              ...(options.toolChoice
+                ? { tool_choice: { type: options.toolChoice } }
+                : {}),
+            }
+          : {}),
       },
       this.enforceDeadline ? CLAUDE_API_ENDS_AT : undefined,
       options,
@@ -360,19 +373,36 @@ export class ClaudeProvider implements AiProvider {
           },
         );
       }
-      if (!Array.isArray(data.content) || data.content.length === 0)
-        throw new Error("Missing content");
+      // After a fallback, later turns of the conversation are served by the
+      // fallback model directly, with no fallback block, so read the model
+      // that answered rather than only the block.
+      const servedModelId =
+        typeof data.model === "string" &&
+        data.model &&
+        data.model !== this.modelId &&
+        data.model.length <= 128
+          ? data.model
+          : undefined;
+      const answered = {
+        usage: billed,
+        provider: this.name,
+        modelId: this.modelId,
+        ...(servedModelId ? { servedModelId } : {}),
+        providerId: this.providerId,
+        providerRequestId: requestId,
+      };
+      if (data.stop_reason === "schema_enforcement_failed")
+        return { content: "", finishReason: "schema_failed", ...answered };
+      if (!Array.isArray(data.content)) throw new Error("Missing content");
       // A fallback block marks where a declined model handed over; anything
-      // before the last one belongs to the declined attempt and is dropped.
-      let lastFallback = -1;
-      data.content.forEach((p: unknown, index: number) => {
-        if (record(p) && p.type === "fallback") lastFallback = index;
-      });
-      const served = data.content
-        .slice(lastFallback + 1)
-        .filter((p: unknown) => !(record(p) && p.type === "fallback"));
-      if (served.length === 0) throw new Error("Missing content");
-      const history: HistoryContent[] = served.map((p: unknown) => {
+      // else before the last one belongs to a declined attempt and is dropped.
+      const content: unknown[] = data.content;
+      const lastFallback = content.map(isFallback).lastIndexOf(true);
+      const kept = content.filter(
+        (p, index) => index > lastFallback || isFallback(p),
+      );
+      if (kept.every(isFallback)) throw new Error("Missing content");
+      const history: HistoryContent[] = kept.map((p) => {
         if (!record(p)) throw new Error("Invalid content block");
         if (p.type === "text" && typeof p.text === "string")
           return { type: "text", text: p.text };
@@ -390,6 +420,19 @@ export class ClaudeProvider implements AiProvider {
         }
         if (p.type === "redacted_thinking" && typeof p.data === "string")
           return { type: "redacted_thinking", data: p.data };
+        if (
+          p.type === "fallback" &&
+          record(p.from) &&
+          typeof p.from.model === "string" &&
+          record(p.to) &&
+          typeof p.to.model === "string"
+        ) {
+          return {
+            type: "fallback",
+            from: { model: p.from.model },
+            to: { model: p.to.model },
+          };
+        }
         throw new Error("Unsupported content block");
       });
       const toolUse = history.filter(
@@ -405,16 +448,6 @@ export class ClaudeProvider implements AiProvider {
               : "provider_error";
       if (finishReason === "tool_use" && toolUse.length === 0)
         throw new Error("Missing tool call");
-      // After a fallback, later turns of the conversation are served by the
-      // fallback model directly, with no fallback block, so read the model
-      // that answered rather than only the block.
-      const servedModelId =
-        typeof data.model === "string" &&
-        data.model &&
-        data.model !== this.modelId &&
-        data.model.length <= 128
-          ? data.model
-          : undefined;
       return {
         content: history
           .flatMap((p) => (p.type === "text" ? [p.text] : []))
@@ -422,12 +455,7 @@ export class ClaudeProvider implements AiProvider {
         finishReason,
         toolUse: toolUse.length ? toolUse : undefined,
         historyContent: history,
-        usage: billed,
-        provider: this.name,
-        modelId: this.modelId,
-        ...(servedModelId ? { servedModelId } : {}),
-        providerId: this.providerId,
-        providerRequestId: requestId,
+        ...answered,
       };
     } catch (error) {
       if (error instanceof ChatProviderRequestError) throw error;
@@ -489,9 +517,11 @@ export class OpenAIProvider implements AiProvider {
               output: p.content,
             });
             break;
-          // Claude's signed thinking is meaningful only to Anthropic.
+          // Claude's signed thinking and fallback markers are meaningful only
+          // to Anthropic.
           case "thinking":
           case "redacted_thinking":
+          case "fallback":
             break;
           case "openai_reasoning":
             input.push({
@@ -540,6 +570,9 @@ export class OpenAIProvider implements AiProvider {
                 parameters: t.input_schema,
                 strict: false,
               })),
+              ...(options.toolChoice
+                ? { tool_choice: options.toolChoice }
+                : {}),
             }
           : {}),
       },

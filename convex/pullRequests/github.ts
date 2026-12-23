@@ -224,7 +224,6 @@ async function recoverOmittedPatches(
 export async function snapshot(
   access: VerifiedRepositoryAccess,
   pr: Pick<PullRequest, "head" | "base">,
-  _verificationOnly = false,
   // A page of the diff (of only `findingPaths` when given, for a batched
   // follow-up), or just the files at `findingPaths`, and the diffs already
   // recovered for files GitHub listed without one. `strict` fails on a whole
@@ -265,7 +264,7 @@ export async function snapshot(
   // The compare API lists at most 300 files.
   if (rows.length >= MAX_REVIEW_FILES)
     throw new PullRequestSizeLimitError(
-      "Review covers at most 300 changed files; split this PR for complete coverage",
+      "Review covers fewer than 300 changed files; split this PR for complete coverage",
     );
   const all: ChangedFile[] = [];
   const seen = new Set<string>();
@@ -639,10 +638,6 @@ type ReviewThreadPage = {
   };
 };
 
-/**
- * Whether a review thread Gitdog started is still unresolved. An answer that
- * cannot be read completely counts as unresolved, so it never approves.
- */
 export type DiscussionEntry = {
   author: string;
   kind: "comment" | "review" | "thread";
@@ -1146,8 +1141,8 @@ export async function hasUnresolvedThreads(
 }
 
 /**
- * Resolve every unresolved review thread Gitdog started on a PR, up to one
- * page, and return how many were resolved. Resolving twice is harmless.
+ * Resolve every unresolved review thread Gitdog started among the PR's newest
+ * 100 threads, and return how many were resolved. Resolving twice is harmless.
  */
 export async function resolveOwnThreads(
   access: VerifiedRepositoryAccess,
@@ -1176,7 +1171,7 @@ export async function resolveOwnThreads(
     maxAttempts: REVIEW_READ_ATTEMPTS,
     jsonBody: {
       query:
-        "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved comments(first:1){nodes{author{login}}}}}}}}",
+        "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(last:100){nodes{id isResolved comments(first:1){nodes{author{login}}}}}}}}",
       variables: { owner: access.owner, repo: access.repo, number },
     },
   });

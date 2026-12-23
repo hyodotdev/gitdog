@@ -17,6 +17,7 @@ import {
 import {
   getRepositoryAccessReconciliationRetryDelayMs,
   REPOSITORY_ACCESS_RECONCILIATION_ATTEMPT_LEASE_MS,
+  REPOSITORY_ACCESS_RECONCILIATION_FAILURE_RETRY_MS,
   REPOSITORY_ACCESS_RECONCILIATION_MAX_RETRY_COUNT,
 } from "./repositoryAccessReconciliation";
 
@@ -127,6 +128,7 @@ export async function startRepositoryAccessReconciliationTransaction(
   ctx: MutationCtx,
   installationId: number,
   expectedAccessSuspendedAt: number | null,
+  retryCount = 0,
 ): Promise<number | null> {
   const installation = await getExactGitHubInstallation(ctx, installationId);
   if (
@@ -160,7 +162,7 @@ export async function startRepositoryAccessReconciliationTransaction(
     repositoryAccessReconciliationEpoch: epoch,
     repositoryAccessReconciliationRevision: revision,
     repositoryAccessReconciliationNextPage: 1,
-    repositoryAccessReconciliationRetryCount: 0,
+    repositoryAccessReconciliationRetryCount: retryCount,
     repositoryAccessReconciliationNextAttemptAt:
       Date.now() + REPOSITORY_ACCESS_RECONCILIATION_ATTEMPT_LEASE_MS,
     repositoryAccessReconciliationExpectedSuspendedAt:
@@ -177,7 +179,7 @@ export async function startRepositoryAccessReconciliationTransaction(
   await ctx.scheduler.runAfter(
     0,
     internal.github.action.continueRepositoryAccessReconciliation,
-    { installationId, epoch, retryCount: 0 },
+    { installationId, epoch, retryCount },
   );
   return epoch;
 }
@@ -759,7 +761,8 @@ export const failRepositoryAccessReconciliation = internalMutation({
     await ctx.db.patch(installation._id, {
       repositoryAccessReconciliationNextPage: undefined,
       repositoryAccessReconciliationRetryCount: undefined,
-      repositoryAccessReconciliationNextAttemptAt: undefined,
+      repositoryAccessReconciliationNextAttemptAt:
+        now + REPOSITORY_ACCESS_RECONCILIATION_FAILURE_RETRY_MS,
       repositoryAccessReconciliationExpectedSuspendedAt: undefined,
       repositoryAccessReconciliationPhase: undefined,
       repositoryAccessReconciliationFailure: args.failure,
@@ -1244,7 +1247,7 @@ async function recoverStaleRepositoryAccessReconciliation(
   return true;
 }
 
-/** Recover a reconciliation whose scheduled continuation was lost. */
+/** Recover reconciliations whose continuation was lost or that gave up. */
 export const recoverRepositoryAccessReconciliations = internalMutation({
   args: {},
   handler: async (ctx): Promise<void> => {
@@ -1261,8 +1264,43 @@ export const recoverRepositoryAccessReconciliations = internalMutation({
         staleBefore,
       });
     }
+    await retryFailedRepositoryAccessReconciliations(ctx, now);
   },
 });
+
+/**
+ * Restart reconciliations that gave up an hour ago. They start at the last
+ * retry, so GitHub still failing costs one attempt; the first page it serves
+ * resets the count.
+ */
+async function retryFailedRepositoryAccessReconciliations(
+  ctx: MutationCtx,
+  now: number,
+): Promise<void> {
+  const failed = await ctx.db
+    .query("githubInstallations")
+    .withIndex("by_reconciliation_phase_and_next_attempt", (q) =>
+      q
+        .eq("repositoryAccessReconciliationPhase", undefined)
+        .gt("repositoryAccessReconciliationNextAttemptAt", 0)
+        .lte("repositoryAccessReconciliationNextAttemptAt", now),
+    )
+    .take(25);
+  for (const installation of failed) {
+    const epoch = await startRepositoryAccessReconciliationTransaction(
+      ctx,
+      installation.installationId,
+      installation.accessSuspendedAt ?? null,
+      REPOSITORY_ACCESS_RECONCILIATION_MAX_RETRY_COUNT,
+    );
+    if (epoch === null) {
+      // Another state holds the installation; do not read this row again.
+      await ctx.db.patch(installation._id, {
+        repositoryAccessReconciliationNextAttemptAt: undefined,
+      });
+    }
+  }
+}
 
 /** Recover a restore-index action that failed before it could reschedule itself. */
 export const recoverPendingAccessRestoreIndexes = internalMutation({

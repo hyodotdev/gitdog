@@ -20,31 +20,11 @@ import {
 import { useTranslation } from "react-i18next";
 import { cn } from "../../utils/cn";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
-
-function seenPendingCountKey(userId: string) {
-  return `gitdog:lastSeenPendingCount:${userId}`;
-}
-
-function readSeenPendingCount(userId: string | undefined): number {
-  if (!userId) return 0;
-  try {
-    const stored = parseInt(
-      localStorage.getItem(seenPendingCountKey(userId)) ?? "",
-      10,
-    );
-    return Number.isFinite(stored) ? stored : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function writeSeenPendingCount(userId: string, count: number) {
-  try {
-    localStorage.setItem(seenPendingCountKey(userId), String(count));
-  } catch {
-    // Storage can be unavailable in privacy-restricted browser contexts.
-  }
-}
+import {
+  currentSeenPendingCount,
+  readSeenPendingCount,
+  writeSeenPendingCount,
+} from "../../utils/seenPendingCount";
 
 type TicketType = "all" | "issue" | "discussion" | "pull_request";
 type TicketStatus = "all" | "open" | "closed" | "pending";
@@ -105,6 +85,18 @@ export function TicketsPage() {
   });
   const pendingTotal = pendingData?.total ?? 0;
 
+  const seenPendingCount = currentSeenPendingCount(
+    lastSeenPendingCount,
+    pendingData?.total,
+    repoFilter !== null || selectedType !== "all",
+  );
+  if (userId && seenPendingCount !== lastSeenPendingCount)
+    setDismissedPending({ userId, count: seenPendingCount });
+  useEffect(() => {
+    if (dismissedPending)
+      writeSeenPendingCount(dismissedPending.userId, dismissedPending.count);
+  }, [dismissedPending]);
+
   // Close repo dropdown when clicking outside
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -162,6 +154,11 @@ export function TicketsPage() {
   const totalPages = hasMoreTickets
     ? currentPage + 1
     : Math.ceil(totalTickets / itemsPerPage);
+
+  const isScanLimited =
+    selectedStatus === "pending"
+      ? pendingTicketsPage?.scanLimited
+      : ticketsData?.scanLimited;
 
   const isUserLoading = currentUser === undefined;
   const isTicketsLoading = tickets === undefined;
@@ -451,7 +448,7 @@ export function TicketsPage() {
           </div>
 
           {/* Pending Approvals */}
-          {!!pendingTickets?.length && pendingTotal > lastSeenPendingCount && (
+          {!!pendingTickets?.length && pendingTotal > seenPendingCount && (
             <div
               className={cn(
                 "mb-8 p-6",
@@ -483,7 +480,6 @@ export function TicketsPage() {
                   onClick={() => {
                     if (!userId) return;
                     setDismissedPending({ userId, count: pendingTotal });
-                    writeSeenPendingCount(userId, pendingTotal);
                   }}
                   className={cn(
                     "p-2 transition-colors",
@@ -755,6 +751,14 @@ export function TicketsPage() {
                 );
               })}
             </div>
+          )}
+
+          {isScanLimited && (
+            <p
+              className={cn("mt-4 text-sm text-gray-600", "dark:text-gray-400")}
+            >
+              {t("tickets.scanLimited")}
+            </p>
           )}
 
           {/* Pagination */}

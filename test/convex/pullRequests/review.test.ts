@@ -1138,6 +1138,23 @@ describe("bounded review workflow", () => {
     ).rejects.toThrow("required JSON format");
     expect(p.chat).toHaveBeenCalledTimes(1);
   });
+  it("sends a request once more when its answer never matched the schema", async () => {
+    const failed = { content: "", finishReason: "schema_failed" };
+    const p = provider([failed, use, stop([])]);
+    expect((await run(p)).findings).toEqual([]);
+    const calls = vi.mocked(p.chat).mock.calls;
+    // The second request is the same one, billed on its own.
+    expect(calls[1][0]).toEqual(calls[0][0]);
+    expect(calls.map(([, options]) => options?.billingLabel)).toEqual([
+      "pr-review/0",
+      "pr-review/0/resend",
+      "pr-review/1",
+    ]);
+
+    const failing = provider([failed, failed]);
+    await expect(run(failing)).rejects.toThrow();
+    expect(failing.chat).toHaveBeenCalledTimes(2);
+  });
   it("never repairs a truncated JSON object into an empty success", async () => {
     const p = provider([
       use,
@@ -1211,6 +1228,29 @@ describe("bounded review workflow", () => {
     expect(result.reads.some((r) => r.path === "src/more-7.ts")).toBe(false);
     expect(result.excludedPaths).toContain("src/more-7.ts");
   });
+  it("carries a rejected finding into the source pass", async () => {
+    const files = [
+      file,
+      ...Array.from({ length: 8 }, (_, i) => ({
+        ...file,
+        filename: `src/more-${i}.ts`,
+      })),
+    ];
+    const misquoted = {
+      ...finding,
+      evidence: [{ ...finding.evidence[0], quote: "never in the source" }],
+    };
+    const p = provider([stop([misquoted]), stop([misquoted])]);
+    const result = await run(
+      p,
+      vi.fn(async () => source),
+      { files, paths: files.map((f) => f.filename) },
+    );
+    const messages = vi.mocked(p.chat).mock.calls[1][0];
+    expect(JSON.stringify(messages)).toContain("never in the source");
+    expect(result.findings).toEqual([]);
+    expect(result.excludedPaths).toEqual([finding.path]);
+  });
   it("synthesizes from earlier source when the final pass is refused", async () => {
     const { ChatBillingError } =
       await import("../../../convex/_ai/chatBilling");
@@ -1245,6 +1285,40 @@ describe("bounded review workflow", () => {
     );
     expect(p.chat).toHaveBeenCalledTimes(10);
     expect(result.reads.some((r) => r.path === "src/more-7.ts")).toBe(false);
+    expect(result.excludedPaths).toContain("src/more-7.ts");
+  });
+  it("keeps an earlier answer when the closing request is refused", async () => {
+    const { ChatBillingError } =
+      await import("../../../convex/_ai/chatBilling");
+    const files = [
+      file,
+      ...Array.from({ length: 8 }, (_, i) => ({
+        ...file,
+        filename: `src/more-${i}.ts`,
+      })),
+    ];
+    const answers: unknown[] = [
+      stop([finding]),
+      ...Array.from({ length: 7 }, () => use),
+      "refuse",
+      verified(),
+    ];
+    const p: AiProvider = {
+      ...provider([]),
+      chat: vi.fn(async () => {
+        const next = answers.shift();
+        if (next === "refuse")
+          throw new ChatBillingError("Token limit reached", "limit_reached");
+        return next as Awaited<ReturnType<AiProvider["chat"]>>;
+      }),
+    };
+    const result = await run(
+      p,
+      vi.fn(async () => source),
+      { files, paths: files.map((f) => f.filename) },
+    );
+    expect(p.chat).toHaveBeenCalledTimes(10);
+    expect(result.findings).toEqual([finding]);
     expect(result.excludedPaths).toContain("src/more-7.ts");
   });
   it("shows the discussion and returns what it says is still open", async () => {

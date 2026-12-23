@@ -1,5 +1,6 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
+import { internal } from "../_generated/api";
 import { getCanonicalGitHubRepositoryFullNameKey } from "../github/repositoryIdentity";
 
 export const REPOSITORY_NAME_MATCH_LIMIT = 20;
@@ -9,6 +10,23 @@ export function getRepositoryNameQuarantineFullName(
   repository: Doc<"repositories">,
 ): string {
   return `${REPOSITORY_NAME_QUARANTINE_OWNER}/${repository.githubRepositoryId}`;
+}
+
+/**
+ * Pass the new name on to the repository's tickets, which are listed by it. A
+ * quarantine placeholder is not passed on: the old name tells people more.
+ */
+export async function renameTicketsWithRepository(
+  ctx: MutationCtx,
+  repository: Doc<"repositories">,
+  githubRepo: string,
+): Promise<void> {
+  if (repository.githubRepo === githubRepo) return;
+  await ctx.scheduler.runAfter(
+    0,
+    internal.tickets.internalMutation.renameRepositoryTickets,
+    { repositoryId: repository._id },
+  );
 }
 
 /** Resolve exact GitHub full-name equality using its case-insensitive key. */

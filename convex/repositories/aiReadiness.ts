@@ -5,6 +5,16 @@ import {
   isGitHubInstallationReady,
 } from "../github/installationAccess";
 
+/** Whether the owner has the assistant on for this kind of ticket. */
+export function isAssistantEnabled(
+  repository: Doc<"repositories">,
+  ticket: Doc<"tickets">,
+): boolean {
+  return ticket.ticketType === "discussion"
+    ? repository.settings.discussionAssistantEnabled
+    : repository.settings.issueAssistantEnabled;
+}
+
 export type RepositoryIndexStatus =
   "pending" | "indexing" | "completed" | "failed";
 

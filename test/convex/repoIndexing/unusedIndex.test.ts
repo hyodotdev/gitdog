@@ -249,3 +249,30 @@ describe("indexing while no assistant uses the index", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("pushes after a failed file index", () => {
+  it("start one incremental attempt per push", async () => {
+    const t = convexTest(schema, modules);
+    const { repositoryId } = await insertIndexedRepository(t, assistantsOn);
+    const failIndex = () =>
+      t.run((ctx) =>
+        ctx.db.patch(repositoryId, {
+          indexStatus: "failed",
+          ragStatus: "pending",
+        }),
+      );
+    await failIndex();
+
+    expect(await push(t)).toEqual({ success: true, newVersion: 5 });
+    const retried = await readState(t, repositoryId);
+    expect(retried.repository.ragFullRebuildRequested).toBeUndefined();
+    expect(retried.indexRuns).toHaveLength(1);
+
+    await cancelScheduledFunctions(t);
+    await failIndex();
+    expect((await readState(t, repositoryId)).indexRuns).toHaveLength(1);
+    expect(await push(t)).toEqual({ success: true, newVersion: 6 });
+    expect((await readState(t, repositoryId)).indexRuns).toHaveLength(2);
+    await cancelScheduledFunctions(t);
+  });
+});

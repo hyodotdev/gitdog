@@ -9,9 +9,11 @@ import {
   OWNER_ACCESS_CHECK_BATCH_SIZE,
   OWNER_ACCESS_CHECK_INTERVAL_MS,
   OWNER_ACCESS_CONFIRMATION_DELAY_MS,
+  OWNER_ACCESS_REPOSITORY_PAGE_SIZE,
 } from "../../../convex/github/ownerAccess";
 import {
   handleInstallationEvent,
+  handleInstallationRepositoriesEvent,
   handleOwnerMembershipEvent,
 } from "../../../convex/github/webhook";
 import schema from "../../../convex/schema";
@@ -23,6 +25,7 @@ const modules = import.meta.glob("../../../convex/**/*.ts");
 const INSTALLATION_ID = 7001;
 const OWNER_ACCOUNT_ID = "4242";
 const REPOSITORY = "acme/private-app";
+const PAYROLL = "acme/payroll";
 const originalFetch = globalThis.fetch;
 
 type GitHubReply = { status: number; body?: unknown };
@@ -122,6 +125,10 @@ async function insertInstallation(
 async function insertRepository(
   t: ReturnType<typeof convexTest>,
   userId: Id<"users">,
+  { id: githubRepositoryId, full_name: githubRepo } = {
+    id: 9001,
+    full_name: REPOSITORY,
+  },
 ): Promise<Id<"repositories">> {
   return await t.run(async (ctx) => {
     const now = Date.now();
@@ -133,11 +140,11 @@ async function insertRepository(
       ragFailedChunks: 0,
       userId,
       installationId: INSTALLATION_ID,
-      githubRepositoryId: 9001,
-      githubRepo: REPOSITORY,
-      githubRepoKey: REPOSITORY,
-      name: "private-app",
-      githubUrl: `https://github.com/${REPOSITORY}`,
+      githubRepositoryId,
+      githubRepo,
+      githubRepoKey: githubRepo,
+      name: githubRepo.split("/")[1],
+      githubUrl: `https://github.com/${githubRepo}`,
       githubVisibility: "private",
       isActive: true,
       indexVersion: 1,
@@ -258,7 +265,7 @@ describe("organization installation owner re-verification", () => {
     expect(state.installation.accessSuspendedAt).toBeUndefined();
     expect(state.repository.isActive).toBe(true);
     expect(await pendingFunctions(t)).toEqual([
-      "github/ownerAccess:verifyInstallationOwners",
+      "github/ownerAccess:checkInstallationOwner",
     ]);
 
     // The confirmation check runs an hour later and pauses every repository.
@@ -283,13 +290,17 @@ describe("organization installation owner re-verification", () => {
   });
 
   it("does not count a second denial that arrives before the confirmation delay", async () => {
-    const { t, read } = await setUp();
-    setOwnerPermission("read");
+    const { t, repositoryId, read } = await setUp();
     const results = [
       {
         installationId: INSTALLATION_ID,
         ownerGithubAccountId: OWNER_ACCOUNT_ID,
+        nextCursor: null,
         access: "denied" as const,
+        needsConfirmation: false,
+        repositories: [
+          { repositoryId, githubRepo: REPOSITORY, access: "denied" as const },
+        ],
       },
     ];
 
@@ -304,6 +315,7 @@ describe("organization installation owner re-verification", () => {
     );
 
     expect((await read()).installation.accessSuspendedAt).toBeUndefined();
+    expect((await read()).repository.isActive).toBe(true);
   });
 
   it.each([
@@ -468,5 +480,223 @@ describe("organization installation owner re-verification", () => {
     await runScheduledCheck(t);
 
     expect((await read()).installation.ownerAccessDeniedAt).toBeDefined();
+  });
+});
+
+describe("connected repositories the owner can no longer write to", () => {
+  const CONNECTED = [
+    { id: 9001, full_name: REPOSITORY },
+    { id: 9002, full_name: PAYROLL },
+  ];
+
+  async function setUpTwoRepositories() {
+    const setup = await setUp();
+    const payrollId = await insertRepository(
+      setup.t,
+      setup.userId,
+      CONNECTED[1],
+    );
+    replies.repositories = {
+      status: 200,
+      body: { repositories: CONNECTED },
+    };
+    setOwnerPermission("write");
+    setOwnerPermission("none", PAYROLL);
+    const readAll = async () => ({
+      ...(await setup.read()),
+      payroll: await setup.t.run(async (ctx) => (await ctx.db.get(payrollId))!),
+    });
+    return { ...setup, payrollId, readAll };
+  }
+
+  async function runNextDay(t: ReturnType<typeof convexTest>) {
+    vi.advanceTimersByTime(24 * 60 * 60 * 1_000);
+    await runDailyCheck(t);
+    await drainScheduledFunctions(t);
+  }
+
+  it("pauses only the denied repository after a second check, and restores it", async () => {
+    const { t, userId, payrollId, readAll } = await setUpTwoRepositories();
+    const before = await readAll();
+
+    await runDailyCheck(t);
+    let state = await readAll();
+    expect(state.payroll.ownerAccessDeniedAt).toBeDefined();
+    expect(state.payroll.isActive).toBe(true);
+
+    await drainScheduledFunctions(t);
+    state = await readAll();
+    expect(state.payroll).toMatchObject({
+      isActive: false,
+      isActiveBeforeAccessRevocation: true,
+    });
+    expect(state.payroll.ownerAccessRevokedAt).toBeDefined();
+    expect(state.payroll.githubAccessRevokedAt).toBeDefined();
+    // The writable repository is not even written to.
+    expect(state.repository).toEqual(before.repository);
+    expect(state.installation.accessSuspendedAt).toBeUndefined();
+    expect(state.installation.ownerAccessDeniedAt).toBeUndefined();
+    expect(
+      await (
+        await asUser(t, userId)
+      ).query(api.repoIndexing.query.getFileList, { repositoryId: payrollId }),
+    ).toEqual([]);
+
+    setOwnerPermission("admin", PAYROLL);
+    await runNextDay(t);
+    state = await readAll();
+    expect(state.payroll.isActive).toBe(true);
+    expect(state.payroll.githubAccessRevokedAt).toBeUndefined();
+    expect(state.payroll.ownerAccessDeniedAt).toBeUndefined();
+    expect(state.payroll.ownerAccessRevokedAt).toBeUndefined();
+    expect(state.repository.isActive).toBe(true);
+  });
+
+  it("keeps it paused while the installation still reaches it", async () => {
+    const { t, readAll } = await setUpTwoRepositories();
+    await runDailyCheck(t);
+    await drainScheduledFunctions(t);
+    expect((await readAll()).payroll.isActive).toBe(false);
+
+    await t.action(async (ctx) => {
+      await handleInstallationRepositoriesEvent(ctx, {
+        action: "added",
+        installation: { id: INSTALLATION_ID },
+        repositories_added: [CONNECTED[1]],
+      });
+    });
+    await t.mutation(
+      internal.github.internalMutation.startRepositoryAccessReconciliation,
+      { installationId: INSTALLATION_ID, expectedAccessSuspendedAt: null },
+    );
+    await drainScheduledFunctions(t);
+
+    const { installation, repository, payroll } = await readAll();
+    expect(installation.repositoryAccessReconciliationEpoch).toBeDefined();
+    expect(installation.repositoryAccessReconciliationPhase).toBeUndefined();
+    expect(repository.isActive).toBe(true);
+    expect(payroll.isActive).toBe(false);
+    expect(payroll.ownerAccessRevokedAt).toBeDefined();
+  });
+
+  it("does not turn a repository its owner had paused back on", async () => {
+    const { t, payrollId, readAll } = await setUpTwoRepositories();
+    await t.run(async (ctx) => ctx.db.patch(payrollId, { isActive: false }));
+    await runDailyCheck(t);
+    await drainScheduledFunctions(t);
+
+    setOwnerPermission("write", PAYROLL);
+    await runNextDay(t);
+
+    const { payroll } = await readAll();
+    expect(payroll.githubAccessRevokedAt).toBeUndefined();
+    expect(payroll.isActive).toBe(false);
+  });
+
+  it.each([
+    ["a server error", { status: 500 }],
+    ["a rate limit", { status: 429 }],
+    ["a missing repository", { status: 404 }],
+    ["an unrecognized permission", { status: 200, body: { permission: "" } }],
+  ])("never pauses a repository on %s", async (_name, permissionReply) => {
+    const { t, readAll } = await setUpTwoRepositories();
+    await runDailyCheck(t);
+    // Even after a first denial, only a second denial counts.
+    replies.permission = {
+      ...replies.permission,
+      [PAYROLL]: permissionReply,
+    };
+    vi.advanceTimersByTime(OWNER_ACCESS_CONFIRMATION_DELAY_MS);
+    await runScheduledCheck(t);
+    vi.advanceTimersByTime(24 * 60 * 60 * 1_000);
+    await runDailyCheck(t);
+
+    const { installation, payroll } = await readAll();
+    expect(await pendingFunctions(t)).toEqual([]);
+    expect(
+      requestedUrls.filter((url) => url.includes(PAYROLL)).length,
+    ).toBeGreaterThanOrEqual(3);
+    expect(payroll.isActive).toBe(true);
+    expect(payroll.githubAccessRevokedAt).toBeUndefined();
+    expect(installation.accessSuspendedAt).toBeUndefined();
+  });
+
+  it("pauses the installation when every repository is denied, then restores only what is writable", async () => {
+    const { t, readAll } = await setUpTwoRepositories();
+    setOwnerPermission("none");
+    await runDailyCheck(t);
+    await drainScheduledFunctions(t);
+    let state = await readAll();
+    expect(state.installation.accessSuspendedAt).toBeDefined();
+    expect(state.repository.isActive).toBe(false);
+    expect(state.payroll.isActive).toBe(false);
+
+    setOwnerPermission("write");
+    await runNextDay(t);
+
+    state = await readAll();
+    expect(state.installation.accessSuspendedAt).toBeUndefined();
+    expect(state.repository.isActive).toBe(true);
+    expect(state.payroll.isActive).toBe(false);
+  });
+
+  it("keeps a denied repository paused when an installation paused before per-repository checks resumes", async () => {
+    const { t, readAll } = await setUpTwoRepositories();
+    const { installation } = await readAll();
+    await t.run(async (ctx) =>
+      ctx.db.patch(installation._id, {
+        ownerAccessDeniedAt: 1,
+        ownerAccessRevokedAt: 2,
+      }),
+    );
+    await t.mutation(
+      internal.github.internalMutation.beginInstallationAccessRemoval,
+      { installationId: INSTALLATION_ID, deleteInstallationAfterPause: false },
+    );
+    await drainScheduledFunctions(t);
+    expect((await readAll()).repository.isActive).toBe(false);
+
+    await runNextDay(t);
+
+    const state = await readAll();
+    expect(state.repository.isActive).toBe(true);
+    expect(state.payroll.isActive).toBe(false);
+    expect(state.payroll.ownerAccessRevokedAt).toBeDefined();
+  });
+
+  it("reaches every connected repository in bounded pages", async () => {
+    const { t, userId, read } = await setUp();
+    setOwnerPermission("write");
+    const count = OWNER_ACCESS_REPOSITORY_PAGE_SIZE * 2;
+    const ids: Array<Id<"repositories">> = [];
+    for (let index = 0; index < count; index++) {
+      const githubRepo = `acme/repo-${index}`;
+      setOwnerPermission(index === count - 1 ? "read" : "write", githubRepo);
+      ids.push(
+        await insertRepository(t, userId, {
+          id: 9100 + index,
+          full_name: githubRepo,
+        }),
+      );
+    }
+
+    await t.mutation(
+      internal.github.ownerAccess.checkDueInstallationOwners,
+      {},
+    );
+    // Three pages: one login lookup each, one request per repository.
+    for (let page = 0; page < 6; page++) await runScheduledCheck(t);
+    expect(requestedUrls).toHaveLength(3 + count + 1);
+    expect(new Set(requestedUrls).size).toBe(1 + count + 1);
+    await drainScheduledFunctions(t);
+
+    const repositories = await t.run(async (ctx) =>
+      Promise.all(ids.map((id) => ctx.db.get(id))),
+    );
+    expect(repositories.map((repository) => repository!.isActive)).toEqual([
+      ...Array<boolean>(count - 1).fill(true),
+      false,
+    ]);
+    expect((await read()).installation.accessSuspendedAt).toBeUndefined();
   });
 });

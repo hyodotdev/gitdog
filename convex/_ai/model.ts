@@ -20,6 +20,7 @@ export type ChatMessage = {
         | ToolUseContent
         | ToolResultContent
         | ThinkingContent
+        | FallbackContent
         | OpenAIReasoningContent
       >;
 };
@@ -37,6 +38,15 @@ export type TextContent = {
 export type ThinkingContent =
   | { type: "thinking"; thinking: string; signature: string }
   | { type: "redacted_thinking"; data: string };
+
+// Where a turn passed from a Claude model that declined to the one that
+// answered. Claude checks the thinking blocks around it by its position, so it
+// goes back in place.
+export type FallbackContent = {
+  type: "fallback";
+  from: { model: string };
+  to: { model: string };
+};
 
 export type OpenAIReasoningContent = {
   type: "openai_reasoning";
@@ -75,6 +85,10 @@ export type ChatCompletionOptions = {
   maxTokens?: number;
   topP?: number;
   tools?: ToolDefinition[];
+  // "none" asks for an answer without tool calls. Pass it with the same tools
+  // instead of leaving them out: Claude rejects earlier thinking blocks once
+  // the tools they were produced with change.
+  toolChoice?: "none";
   billingLabel?: string;
   // How long the provider may take; the provider's default when unset.
   timeoutMs?: number;
@@ -97,6 +111,9 @@ export type ChatCompletionResult = {
     | "content_filter"
     | "tool_use"
     | "invalid_tool_call"
+    // The answer never matched the requested schema. It is billed and its
+    // content dropped; the same request sent again can succeed.
+    | "schema_failed"
     | "provider_error";
   usage?: {
     promptTokens: number;
@@ -112,7 +129,11 @@ export type ChatCompletionResult = {
   providerRequestId?: string;
   /** Provider-native parts needed to replay stateless tool conversations. */
   historyContent?: Array<
-    TextContent | ToolUseContent | ThinkingContent | OpenAIReasoningContent
+    | TextContent
+    | ToolUseContent
+    | ThinkingContent
+    | FallbackContent
+    | OpenAIReasoningContent
   >;
   toolUse?: Array<{
     id: string;

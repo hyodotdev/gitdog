@@ -6,13 +6,10 @@ import {
   handleInstallationEvent,
   handleInstallationRepositoriesEvent,
   handleRepositoryEvent,
-  handleIssuesEvent,
-  handleIssueCommentEvent,
-  handleDiscussionEvent,
-  handleDiscussionCommentEvent,
   handleOwnerMembershipEvent,
   handlePushEvent,
 } from "./github/webhook";
+import { handleOrDeferTicketEvent } from "./github/deferredEvents";
 import { handleLemonSqueezyWebhook } from "./lemonSqueezy/webhook";
 import { getWorkloadJwks, WORKLOAD_JWKS_PATH } from "./_ai/federation";
 import {
@@ -140,19 +137,10 @@ http.route({
         break;
 
       case "issues":
-        await handleIssuesEvent(ctx, payload, deliveryId);
-        break;
-
       case "issue_comment":
-        await handleIssueCommentEvent(ctx, payload);
-        break;
-
       case "discussion":
-        await handleDiscussionEvent(ctx, payload, deliveryId);
-        break;
-
       case "discussion_comment":
-        await handleDiscussionCommentEvent(ctx, payload);
+        await handleOrDeferTicketEvent(ctx, { event, payload, deliveryId });
         break;
 
       case "pull_request":

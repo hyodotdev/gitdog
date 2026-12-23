@@ -223,6 +223,72 @@ describe("GitHub webhook ticket close routing", () => {
   });
 });
 
+describe("GitHub webhook ticket removal routing", () => {
+  const removed = {
+    number: 13,
+    title: "Title",
+    body: "Body",
+    html_url: "https://github.com/owner/repo/issues/13",
+    user: { login: "octocat" },
+    state: "open",
+    updated_at: "2026-07-19T10:00:00Z",
+  };
+  const target = {
+    repository: { id: 789, full_name: "owner/repo" },
+    installation: { id: 123 },
+  };
+
+  it.each([
+    {
+      ticketType: "issue",
+      action: "deleted",
+      handle: (ctx: ActionCtx) =>
+        handleIssuesEvent(ctx, {
+          action: "deleted",
+          issue: removed,
+          ...target,
+        }),
+    },
+    {
+      ticketType: "issue",
+      action: "transferred",
+      handle: (ctx: ActionCtx) =>
+        handleIssuesEvent(ctx, {
+          action: "transferred",
+          issue: removed,
+          ...target,
+        }),
+    },
+    {
+      ticketType: "discussion",
+      action: "deleted",
+      handle: (ctx: ActionCtx) =>
+        handleDiscussionEvent(ctx, {
+          action: "deleted",
+          discussion: removed,
+          ...target,
+        }),
+    },
+  ])(
+    "closes the ticket of a $action $ticketType without asking GitHub",
+    async ({ ticketType, handle }) => {
+      const { ctx, runAfter } = createActionContext();
+
+      await handle(ctx);
+
+      expect(runAfter).toHaveBeenCalledOnce();
+      // The item is gone, so its state can no longer be read back: the event
+      // itself has to settle a tie with the stored revision.
+      expect(runAfter.mock.calls[0][2]).toMatchObject({
+        githubNumber: 13,
+        ticketType,
+        githubStateUpdatedAt: Date.parse("2026-07-19T10:00:00Z"),
+        githubStateAttestedAt: expect.any(Number),
+      });
+    },
+  );
+});
+
 describe("GitHub webhook ticket reopen routing", () => {
   it("routes an issue reopen to the issue ticket type", async () => {
     const { ctx, runAfter } = createActionContext();

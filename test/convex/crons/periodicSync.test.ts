@@ -299,6 +299,44 @@ describe("daily sync head comparison", () => {
     });
   });
 
+  it("retries a failed file index once per pass, even at an unmoved head", async () => {
+    const t = convexTest(schema, modules);
+    const repositoryId = await insertIndexedRepository(t, INDEXED_SHA);
+    await t.run((ctx) =>
+      ctx.db.patch(repositoryId, {
+        indexStatus: "failed",
+        ragStatus: "pending",
+        indexError: "GitHub was unavailable",
+      }),
+    );
+    headShas.set("owner/repo", INDEXED_SHA);
+    const sync = () =>
+      t.action(
+        internal.repoIndexing.internalAction.dailySyncAllRepositories,
+        {},
+      );
+
+    expect(await sync()).toMatchObject({ scheduled: 1, skipped: 0 });
+    const repository = await t.run((ctx) => ctx.db.get(repositoryId));
+    expect(repository).toMatchObject({
+      indexVersion: 2,
+      indexStatus: "pending",
+      ragStatus: "pending",
+    });
+    expect(repository?.indexError).toBeUndefined();
+    // The retry keeps the intact earlier chunks instead of rebuilding them.
+    expect(repository?.ragFullRebuildRequested).toBeUndefined();
+
+    expect(await sync()).toMatchObject({ scheduled: 0, skipped: 1 });
+    await t.run(async (ctx) => {
+      for (const job of await ctx.db.system
+        .query("_scheduled_functions")
+        .take(100)) {
+        if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+      }
+    });
+  });
+
   it("leaves the index alone when GitHub cannot report the head", async () => {
     const t = convexTest(schema, modules);
     const repositoryId = await insertIndexedRepository(t, INDEXED_SHA);

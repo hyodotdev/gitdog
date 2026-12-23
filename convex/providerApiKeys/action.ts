@@ -233,13 +233,13 @@ export const revalidate = action({
       model.modelId,
     );
     if (!result.ok) {
-      if (result.code !== "unavailable")
+      if (result.code === "invalid")
         await ctx.runMutation(
           internal.providerApiKeys.internalMutation.recordKeyFailure,
           {
             userId,
             provider: args.provider,
-            code: "invalid",
+            code: result.code,
             httpStatus: result.httpStatus,
             keyIv: row.iv,
           },
@@ -322,6 +322,11 @@ export const setModel = action({
         model.modelId,
       );
       if (!result.ok) rejectValidation(args.provider, result, model.name);
+      // The check passed, so an earlier failure no longer pauses the key.
+      await ctx.runMutation(
+        internal.providerApiKeys.internalMutation.markValidated,
+        { userId, provider: args.provider, keyIv: row.iv },
+      );
     }
     await ctx.runMutation(internal.providerApiKeys.internalMutation.setModel, {
       userId,

@@ -5,8 +5,13 @@ import {
   canApplyGitHubRepositoryMetadataWebhook,
   getExactGitHubInstallation,
   isGitHubInstallationReady,
+  isGitHubInstallationReconciliationPending,
+  isGitHubRepositoryRemovalPending,
 } from "./installationAccess";
-import { readRepositoriesByUserAndGitHubRepositoryId } from "../repositories/immutableIdentity";
+import {
+  readRepositoriesByInstallationAndGitHubRepositoryId,
+  readRepositoriesByUserAndGitHubRepositoryId,
+} from "../repositories/immutableIdentity";
 import { hasCurrentLegalAttestation } from "../users/legal";
 import {
   GITHUB_INSTALLATION_ATTESTATION_MAX_INSTALLATIONS,
@@ -392,6 +397,37 @@ export const getRepositoryMetadataWebhookInstallation = internalQuery({
     return canApplyGitHubRepositoryMetadataWebhook(installation)
       ? installation
       : null;
+  },
+});
+
+/**
+ * Whether a connected repository is only waiting for its access sweep, or for
+ * the removal of other repositories, which starts one.
+ */
+export const isRepositoryAccessReconciling = internalQuery({
+  args: { installationId: v.number(), githubRepositoryId: v.number() },
+  handler: async (ctx, args): Promise<boolean> => {
+    const installation = await getExactGitHubInstallation(
+      ctx,
+      args.installationId,
+    );
+    if (
+      !isGitHubInstallationReconciliationPending(installation) &&
+      !isGitHubRepositoryRemovalPending(installation)
+    )
+      return false;
+    const repositories =
+      await readRepositoriesByInstallationAndGitHubRepositoryId(
+        ctx,
+        args.installationId,
+        args.githubRepositoryId,
+      );
+    return repositories.some(
+      (repository) =>
+        repository.isActive === true &&
+        repository.disconnectCleanupPending !== true &&
+        repository.githubAccessRevokedAt === undefined,
+    );
   },
 });
 

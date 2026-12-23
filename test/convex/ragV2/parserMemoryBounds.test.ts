@@ -13,6 +13,17 @@ function sumCodeBytes(chunks: ReadonlyArray<{ code: string }>): number {
   );
 }
 
+describe("RAG parser declarations", () => {
+  it("keeps every symbol when the last declaration has no braces", () => {
+    const source =
+      "function real() {\n  return 1;\n}\nexport const add = (a: number, b: number) =>\n  a + b;\n";
+    const chunks = normalizeCodeChunksForStorage(
+      parseCodeIntoChunks("src/math.ts", source),
+    );
+    expect(chunks.flatMap((chunk) => chunk.symbols)).toEqual(["real", "add"]);
+  });
+});
+
 describe("RAG parser memory bounds", () => {
   it("keeps a declaration-dense file linear instead of building overlapping windows", () => {
     // A generated protocol/types file: thousands of tiny exported declarations.

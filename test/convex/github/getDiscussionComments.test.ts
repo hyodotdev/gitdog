@@ -68,14 +68,14 @@ describe("getDiscussionComments", () => {
             replies: {
               nodes: [
                 {
-                  id: "forged",
-                  body: marker,
-                  author: { login: "someone" },
-                },
-                {
                   id: "owned-reply",
                   body: marker,
-                  author: { login: "gitdogbot[bot]" },
+                  author: { __typename: "Bot", login: "gitdogbot" },
+                },
+                {
+                  id: "forged",
+                  body: marker,
+                  author: { __typename: "User", login: "gitdogbot" },
                 },
               ],
               pageInfo: { hasPreviousPage: false, startCursor: null },
@@ -96,6 +96,10 @@ describe("getDiscussionComments", () => {
       ),
     ).resolves.toEqual({ commentId: "owned-reply", exhaustive: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    const markerRequest = JSON.parse(
+      fetchMock.mock.calls[1][1]?.body as string,
+    ) as { query: string };
+    expect(markerRequest.query).toContain("author { __typename login }");
   });
 
   it("uses GraphQL variables instead of interpolating repository input", async () => {
@@ -209,6 +213,39 @@ describe("getDiscussionComments", () => {
       "reply-4",
       "reply-5",
     ]);
+  });
+
+  it("lists recent comments and their replies in time order", async () => {
+    const question = createComment("question", "2026-07-01T00:00:00.000Z", {
+      author: null,
+    });
+    const answer = createComment("answer", "2026-07-02T00:00:00.000Z", {
+      author: { __typename: "Bot", login: "gitdogbot" },
+    });
+    const late = createComment("late-reply", "2026-07-05T00:00:00.000Z");
+    const early = createComment("early-reply", "2026-07-03T00:00:00.000Z");
+    const next = createComment("next", "2026-07-04T00:00:00.000Z");
+    answer.replies = { nodes: [late, early] };
+    globalThis.fetch = vi.fn(async () =>
+      createGraphQlResponse({
+        repository: {
+          discussion: { comments: { nodes: [answer, question, next] } },
+        },
+      }),
+    ) as unknown as typeof globalThis.fetch;
+
+    const result = await getDiscussionComments("owner", "repo", 42, "token", {
+      limit: 10,
+    });
+
+    expect(result.map(({ id }) => id)).toEqual([
+      "question",
+      "answer",
+      "early-reply",
+      "next",
+      "late-reply",
+    ]);
+    expect(result[0].author).toBeNull();
   });
 
   it("uses recent global context for a focused top-level comment", async () => {

@@ -32,6 +32,7 @@ import {
   isGitdogInvocationUnchanged,
   updateDiscussion,
   updateIssue,
+  GitHubRefusalError,
 } from "../github/helpers";
 import {
   extractLearning,
@@ -46,6 +47,7 @@ import {
   calculateReadinessRetryDelay,
   getRepositoryAiReadiness,
   getReadinessRetryWindow,
+  isAssistantEnabled,
 } from "../repositories/aiReadiness";
 import {
   hasVerifiedActiveRepositoryInstallation,
@@ -68,7 +70,11 @@ import {
   createMeteredProvider,
   ChatBillingError,
 } from "../_ai/chatBilling";
-import { getProviderStartRetryWindow } from "../_ai/chatRecovery";
+import {
+  generationFailureMessage,
+  getProviderStartRetryWindow,
+  isPermanentGenerationFailure,
+} from "../_ai/chatRecovery";
 import { getGitdogFollowUpFooter } from "../github/botIdentity";
 import { buildFormattedGitdogBody } from "../_utils/gitdogFormat";
 import {
@@ -80,6 +86,7 @@ import {
   classifyFormatExecutionReconciliation,
   stripExecutionMarkers,
 } from "./executionRecovery";
+import { hasTicketContentChanged } from "./ownFormat";
 import { postTokenLimitNotice } from "./limitNotice";
 
 function getProviderRetryAttempt(attempt?: number): number {
@@ -165,6 +172,8 @@ export const reconcileClaimedExecution = internalAction({
         },
       );
 
+    // A reply may already be on GitHub until a full search finds none.
+    let replyMayExist = action.actionType !== "format";
     try {
       const ticket = await ctx.runQuery(
         internal.tickets.internalQuery.getById,
@@ -367,6 +376,7 @@ export const reconcileClaimedExecution = internalAction({
       if (!markerLookup.exhaustive) {
         throw new Error("GitHub comment marker search was not exhaustive");
       }
+      replyMayExist = false;
       if (action.executionRecoveryReconcileOnly) {
         throw new Error(
           "Claimed response write has not been observed during disconnect reconciliation",
@@ -471,6 +481,17 @@ export const reconcileClaimedExecution = internalAction({
         reconciled: true,
       });
     } catch (error) {
+      if (
+        error instanceof GitHubRefusalError &&
+        (!replyMayExist || error.isGone)
+      ) {
+        await failOwnedClaim(
+          replyMayExist
+            ? "The ticket or comment was removed from GitHub before the external GitHub outcome could be verified"
+            : error.message,
+        );
+        return;
+      }
       const retryAttempt = args.retryAttempt ?? 0;
       const delayMs = Math.max(
         CLAIMED_EXECUTION_RECOVERY_GRACE_MS,
@@ -569,11 +590,26 @@ export const regenerateWithFeedback = internalAction({
       await failPendingGeneration("Ticket no longer exists");
       return;
     }
-    if (ticket.status !== "open") {
+    if (ticket.status !== "open" || ticket.deletedAt !== undefined) {
       console.error("[regenerateWithFeedback] Ticket is no longer open");
       await failPendingGeneration(
         "Ticket closed before AI regeneration completed",
       );
+      return;
+    }
+    if (ticket.githubStateAttestationPending === true) {
+      console.log(
+        "[regenerateWithFeedback] Waiting for authoritative GitHub state attestation",
+      );
+      return;
+    }
+    const repository = ticket.repositoryId
+      ? await ctx.runQuery(internal.repositories.internalQuery.getById, {
+          repositoryId: ticket.repositoryId,
+        })
+      : null;
+    if (repository && !isAssistantEnabled(repository, ticket)) {
+      await failPendingGeneration("Repository assistant is disabled");
       return;
     }
 
@@ -659,13 +695,6 @@ export const regenerateWithFeedback = internalAction({
 
     const userFeedback = action.userFeedback || "";
     const aiTicketBody = stripExecutionMarkers(ticket.githubBody || "");
-
-    // Get repository settings for response style
-    const repository = ticket.repositoryId
-      ? await ctx.runQuery(internal.repositories.internalQuery.getById, {
-          repositoryId: ticket.repositoryId,
-        })
-      : null;
 
     const isDiscussion = ticket.ticketType === "discussion";
     const responseStyle = isDiscussion
@@ -1111,8 +1140,10 @@ export const regenerateWithFeedback = internalAction({
         const ticketChanged =
           !ticketAfterAnalysis ||
           ticketAfterAnalysis.status !== "open" ||
-          ticketAfterAnalysis.githubTitle !== ticket.githubTitle ||
-          (ticketAfterAnalysis.githubBody || "") !== (ticket.githubBody || "");
+          (await hasTicketContentChanged(ctx, ticketAfterAnalysis, {
+            title: ticket.githubTitle,
+            body: ticket.githubBody ?? "",
+          }));
         const repositorySnapshotChanged =
           !readinessAfterAnalysis ||
           readinessAfterAnalysis.state !== "ready" ||
@@ -1324,7 +1355,10 @@ export const regenerateWithFeedback = internalAction({
         return;
       }
 
-      if (shouldRecoverCheckpointedResult) {
+      if (
+        shouldRecoverCheckpointedResult &&
+        !isPermanentGenerationFailure(error, args.replayReservationKey)
+      ) {
         try {
           if (
             await ctx.runMutation(
@@ -1346,8 +1380,7 @@ export const regenerateWithFeedback = internalAction({
         {
           actionId: args.actionId,
           expectedProposalVersion: action.proposalVersion,
-          errorMessage:
-            error instanceof Error ? error.message : "Regeneration failed",
+          errorMessage: generationFailureMessage(error, "Regeneration failed"),
         },
       );
     }
@@ -1445,11 +1478,26 @@ export const processFollowUp = internalAction({
       await failPendingGeneration("Ticket no longer exists");
       return;
     }
-    if (ticket.status !== "open") {
+    if (ticket.status !== "open" || ticket.deletedAt !== undefined) {
       console.error("[processFollowUp] Ticket is no longer open");
       await failPendingGeneration(
         "Ticket closed before AI follow-up completed",
       );
+      return;
+    }
+    if (ticket.githubStateAttestationPending === true) {
+      console.log(
+        "[processFollowUp] Waiting for authoritative GitHub state attestation",
+      );
+      return;
+    }
+    const repository = ticket.repositoryId
+      ? await ctx.runQuery(internal.repositories.internalQuery.getById, {
+          repositoryId: ticket.repositoryId,
+        })
+      : null;
+    if (repository && !isAssistantEnabled(repository, ticket)) {
+      await failPendingGeneration("Repository assistant is disabled");
       return;
     }
 
@@ -1607,12 +1655,6 @@ export const processFollowUp = internalAction({
       if (!ticket.repositoryId) {
         throw new Error("Ticket has no repository linked");
       }
-
-      // Get repository settings first (for responseStyle and requireApproval)
-      const repository = await ctx.runQuery(
-        internal.repositories.internalQuery.getById,
-        { repositoryId: ticket.repositoryId },
-      );
 
       if (!repository) {
         throw new Error("Repository not found");
@@ -1967,8 +2009,10 @@ This is a follow-up in an ongoing conversation. Before responding:
       const ticketChanged =
         !ticketAfterAnalysis ||
         ticketAfterAnalysis.status !== "open" ||
-        ticketAfterAnalysis.githubTitle !== ticket.githubTitle ||
-        (ticketAfterAnalysis.githubBody || "") !== (ticket.githubBody || "");
+        (await hasTicketContentChanged(ctx, ticketAfterAnalysis, {
+          title: ticket.githubTitle,
+          body: ticket.githubBody ?? "",
+        }));
       const repositorySnapshotChanged =
         !readinessAfterAnalysis ||
         readinessAfterAnalysis.state !== "ready" ||
@@ -2214,7 +2258,10 @@ This is a follow-up in an ongoing conversation. Before responding:
         return;
       }
 
-      if (shouldRecoverCheckpointedResult) {
+      if (
+        shouldRecoverCheckpointedResult &&
+        !isPermanentGenerationFailure(error, args.replayReservationKey)
+      ) {
         try {
           if (
             await ctx.runMutation(
@@ -2235,10 +2282,10 @@ This is a follow-up in an ongoing conversation. Before responding:
         {
           actionId: args.actionId,
           expectedProposalVersion: action.proposalVersion,
-          errorMessage:
-            error instanceof Error
-              ? error.message
-              : "Follow-up processing failed",
+          errorMessage: generationFailureMessage(
+            error,
+            "Follow-up processing failed",
+          ),
         },
       );
     }
@@ -2344,14 +2391,6 @@ async function triggerLearningExtraction(
 
     const durationMs = Date.now() - startTime;
 
-    // Calculate total tokens (extraction + link summary if any)
-    const totalInputTokens =
-      (result.usage?.promptTokens || 0) +
-      (result.linkSummaryUsage?.promptTokens || 0);
-    const totalOutputTokens =
-      (result.usage?.completionTokens || 0) +
-      (result.linkSummaryUsage?.completionTokens || 0);
-
     // Create AI log for monitoring
     await ctx.runMutation(internal.admin.internalMutation.createAiLog, {
       ticketId: options.ticketId,
@@ -2369,8 +2408,8 @@ async function triggerLearningExtraction(
       ticketTitle: "Learning Extraction",
       ticketBody: options.userMessage,
       status: result.result.hasLearning ? "success" : "success",
-      inputTokens: totalInputTokens,
-      outputTokens: totalOutputTokens,
+      inputTokens: result.usage?.promptTokens || 0,
+      outputTokens: result.usage?.completionTokens || 0,
       model: learningProvider.modelId,
       durationMs,
     });

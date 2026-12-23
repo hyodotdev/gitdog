@@ -27,6 +27,7 @@ import {
 import {
   getRepositoryNameQuarantineFullName,
   readCanonicalRepositoryNameMatches,
+  renameTicketsWithRepository,
 } from "./nameIdentity";
 import { readRepositoriesByUserAndGitHubRepositoryId } from "./immutableIdentity";
 import {
@@ -65,6 +66,7 @@ async function reactivateInstallationReconnect(
     repository.indexTreeSnapshotId,
   );
 
+  await renameTicketsWithRepository(ctx, repository, args.githubRepo);
   const now = Date.now();
   const shouldReactivate = repository.isActiveBeforeAccessRevocation === true;
   const indexVersion = repository.indexVersion + 1;
@@ -97,6 +99,8 @@ async function reactivateInstallationReconnect(
     isActive: shouldReactivate,
     githubAccessRevokedAt: undefined,
     isActiveBeforeAccessRevocation: undefined,
+    ownerAccessDeniedAt: undefined,
+    ownerAccessRevokedAt: undefined,
     githubInstallationReconnectRequired: undefined,
     githubAccessRestoreIndexPending: undefined,
     githubAccessRestoreIndexNextAttemptAt: undefined,

@@ -82,5 +82,26 @@ describe("repository learning trusted count", () => {
     ).query(api.repoLearnings.query.countByRepository, { repositoryId });
 
     expect(count).toBe(1);
+
+    // The count stops at 1,000 rows, the limit the project API has too.
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 1000; index++) {
+        await ctx.db.insert("repoLearnings", {
+          repositoryId,
+          content: "Use the repository convention",
+          source: `issue:${index}`,
+          sourceType: "correction",
+          embeddingDataProvenance: "private_user_input",
+          createdAt: Date.now(),
+          isTrusted: true,
+          repositoryTrustKey: getTrustedLearningRepositoryKey(repositoryId),
+        });
+      }
+    });
+    expect(
+      await (
+        await asUser(t, userId)
+      ).query(api.repoLearnings.query.countByRepository, { repositoryId }),
+    ).toBe(1000);
   });
 });

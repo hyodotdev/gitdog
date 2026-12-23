@@ -3,11 +3,12 @@ import { mutationWithTime } from "../scheduling";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { v } from "convex/values";
 
-import { internal } from "../../../convex/_generated/api";
+import { api, internal } from "../../../convex/_generated/api";
 import { internalAction } from "../../../convex/_generated/server";
 import { INDEXING_STALE_THRESHOLD_MS } from "../../../convex/repoIndexing/readiness";
 import { INDEX_WATCHDOG_MAX_RECOVERIES } from "../../../convex/repoIndexing/watchdog";
 import schema from "../../../convex/schema";
+import { asUser } from "../../helpers/auth";
 
 const TEST_NOW = Date.parse("2026-07-19T00:00:00.000Z");
 
@@ -898,5 +899,29 @@ describe("indexing watchdog", () => {
         watchdogToken: second!.indexWatchdogToken!,
       }),
     ).resolves.toMatchObject({ outcome: "restarted", indexVersion: 4 });
+  });
+});
+
+describe("index restart requested by the owner", () => {
+  it.each([
+    [{ indexStatus: "indexing" }, "indexing already in progress"],
+    [{ indexStatus: "pending" }, "indexing already scheduled"],
+    [{ isActive: false }, "repository is paused"],
+  ])("tells the owner why %o is refused", async (fields, reason) => {
+    const t = convexTest(schema, modules);
+    const repositoryId = await insertRepository(t, fields);
+    const repository = await t.run((ctx) => ctx.db.get(repositoryId));
+
+    await expect(
+      (await asUser(t, repository!.userId)).mutation(
+        api.repoIndexing.mutation.initializeIndexing,
+        { repositoryId },
+      ),
+    ).rejects.toMatchObject({
+      data: {
+        code: "BAD_REQUEST",
+        message: `Indexing was not restarted: ${reason}`,
+      },
+    });
   });
 });

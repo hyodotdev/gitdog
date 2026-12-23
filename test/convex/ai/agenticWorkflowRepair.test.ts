@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ActionCtx } from "../../../convex/_generated/server";
 import type {
   AiProvider,
+  ChatCompletionOptions,
   ChatCompletionResult,
   ChatMessage,
 } from "../../../convex/_ai/model";
@@ -21,7 +22,116 @@ function createReadyContext(): ActionCtx {
   } as unknown as ActionCtx;
 }
 
+const discussionReply = (suggestedResponse: string) =>
+  JSON.stringify({
+    isActionable: false,
+    issueType: "discussion",
+    reasoning: "Repository policy question",
+    suggestedResponse,
+    confidence: 0.6,
+  });
+
+// Runs one analysis against scripted answers and records what was sent.
+async function analyze(responses: ChatCompletionResult[]) {
+  const calls: ChatMessage[][] = [];
+  const result = await analyzeIssueWithTools(
+    createReadyContext(),
+    "repository-id" as never,
+    { title: "Roadmap question", body: "Is this planned?" },
+    {
+      name: "Claude",
+      modelId: "claude-opus-5-6",
+      providerId: "anthropic",
+      chat: async (messages) => {
+        calls.push(structuredClone(messages));
+        return responses[calls.length - 1];
+      },
+    },
+  );
+  return { result, calls };
+}
+
 describe("agentic response repair", () => {
+  it.each([
+    ["the final answer", ["stop"]],
+    ["the answer after a cut-off turn", ["length", "stop"]],
+  ] as const)(
+    "fails the analysis when %s is prose instead of JSON",
+    async (_name, finishReasons) => {
+      const { result, calls } = await analyze(
+        finishReasons.map((finishReason) => ({
+          content: "I could not find anything about this.",
+          finishReason,
+        })),
+      );
+      expect(calls).toHaveLength(finishReasons.length);
+      expect(result).toMatchObject({
+        success: false,
+        errors: ["Failed to parse final analysis response"],
+      });
+    },
+  );
+
+  it("fails the analysis when its one repair is prose instead of JSON", async () => {
+    const { result, calls } = await analyze([
+      { content: '{"isActionable": "yes"}', finishReason: "stop" },
+      { content: "I cannot repair this.", finishReason: "stop" },
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(result.success).toBe(false);
+  });
+
+  it.each([
+    "The repository does not decide this yet. Maintainers can run:\n\n```sh\nbun run plan\n```",
+    "The repository does not decide this yet. Maintainers still need to pick:\n\n- the release\n- the owner",
+    "Not supported on web.",
+  ])("keeps a finished reply as written: %j", async (reply) => {
+    const { result, calls } = await analyze([
+      { content: discussionReply(reply), finishReason: "stop" },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(result.output?.suggestedResponse).toBe(reply);
+  });
+
+  it("asks for the whole analysis again when its JSON was cut off", async () => {
+    const reply =
+      "The repository does not establish this policy; maintainers need to decide it.";
+    const { result, calls } = await analyze([
+      {
+        content: discussionReply(reply).slice(0, -40),
+        finishReason: "length",
+      },
+      { content: discussionReply(reply), finishReason: "stop" },
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(result.output?.suggestedResponse).toBe(reply);
+  });
+
+  it("answers the tool calls of a cut-off turn before asking again", async () => {
+    // Claude refuses a conversation whose tool call has no result.
+    const { result, calls } = await analyze([
+      {
+        content: "",
+        finishReason: "length",
+        historyContent: [
+          { type: "thinking", thinking: "", signature: "signed" },
+          { type: "tool_use", id: "t1", name: "read_file", input: {} },
+        ],
+      },
+      {
+        content: discussionReply(
+          "The repository does not establish this policy; maintainers need to decide it.",
+        ),
+        finishReason: "stop",
+      },
+    ]);
+    expect(result.success).toBe(true);
+    expect(calls[1].at(-1)?.content).toEqual([
+      expect.objectContaining({ type: "tool_result", tool_use_id: "t1" }),
+      expect.objectContaining({ type: "text" }),
+    ]);
+  });
+
   it.each([true, false])(
     "preserves native truncated reasoning without adding empty assistant text (history=%s)",
     async (nativeHistory) => {
@@ -75,6 +185,75 @@ describe("agentic response repair", () => {
       );
     },
   );
+
+  it("ends the tool loop without changing what earlier turns were given", async () => {
+    // Claude rejects earlier thinking blocks once the tools or the messages
+    // before them change.
+    const calls: ChatCompletionOptions[] = [];
+    const sent: ChatMessage[][] = [];
+    const provider: AiProvider = {
+      name: "Claude",
+      modelId: "claude-opus-5-6",
+      providerId: "anthropic",
+      chat: async (messages, options) => {
+        calls.push(options!);
+        sent.push([...messages]);
+        if (options?.toolChoice !== "none") {
+          const tool = {
+            id: `call-${calls.length}`,
+            name: "read_file",
+            input: { path: "missing.ts" },
+          };
+          return {
+            content: "",
+            finishReason: "tool_use",
+            toolUse: [tool],
+            historyContent: [
+              { type: "thinking", thinking: "", signature: "signed" },
+              { type: "tool_use", ...tool },
+            ],
+          };
+        }
+        return calls.length === 10
+          ? {
+              content: "",
+              finishReason: "length",
+              historyContent: [
+                { type: "thinking", thinking: "", signature: "signed" },
+              ],
+            }
+          : {
+              content: JSON.stringify({
+                isActionable: false,
+                issueType: "discussion",
+                reasoning: "Repository policy question",
+                suggestedResponse:
+                  "The repository does not establish this policy; maintainers need to decide it.",
+                confidence: 0.6,
+              }),
+              finishReason: "stop",
+            };
+      },
+    };
+    const result = await analyzeIssueWithTools(
+      createReadyContext(),
+      "repository-id" as never,
+      { title: "Roadmap question", body: "Is this planned?" },
+      provider,
+    );
+    expect(result.success).toBe(true);
+    // Ten turns, and one more after the last was cut off.
+    expect(calls).toHaveLength(11);
+    expect(calls[0].tools?.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call.tools).toEqual(calls[0].tools);
+    for (const [i, messages] of sent.slice(0, -1).entries())
+      expect(sent[i + 1].slice(0, messages.length)).toEqual(messages);
+    expect(calls.map((call) => call.toolChoice)).toEqual([
+      ...Array<undefined>(9).fill(undefined),
+      "none",
+      "none",
+    ]);
+  });
 
   it("removes GitHub author metadata and leading mentions from topic focus", () => {
     expect(
@@ -310,5 +489,7 @@ describe("agentic response repair", () => {
       wasRepaired: true,
       validationPassed: true,
     });
+    // The only earlier message is Gitdog's own instructions.
+    expect(result.chatHistory).toEqual([]);
   });
 });

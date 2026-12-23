@@ -1,6 +1,6 @@
 import { action, internalAction, type ActionCtx } from "../_generated/server";
 import { getAuthUserId } from "../_utils/auth";
-import { userError } from "../_utils/userError";
+import { repositoryAccessUnconfirmed, userError } from "../_utils/userError";
 import { api, internal } from "../_generated/api";
 import { v } from "convex/values";
 import {
@@ -10,6 +10,7 @@ import {
   getInstallationToken,
   getDiscussion,
   getIssue,
+  readInstallerWriteAccess,
 } from "./helpers";
 import { normalizeGitHubRepositoryEmbeddingMetadata } from "../repositories/embeddingPolicy";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -54,6 +55,44 @@ interface GitHubRepo {
   updated_at: string;
   fork: boolean;
   private: boolean;
+  visibility?: string;
+}
+
+/**
+ * Leave out the private repositories the installer cannot write to. Costs one
+ * account lookup and one permission request per private repository; public
+ * ones have nothing to hide, and connecting checks them.
+ */
+async function withoutInaccessibleRepositories(
+  ctx: ActionCtx,
+  installationId: number,
+  token: string,
+  repositories: GitHubRepo[],
+): Promise<GitHubRepo[]> {
+  const privateRepositories = repositories.filter(
+    (repo) => repo.private !== false || repo.visibility === "internal",
+  );
+  if (privateRepositories.length === 0) return repositories;
+  const installation = await ctx.runQuery(
+    internal.github.internalQuery.getInstallationByInstallationId,
+    { installationId },
+  );
+  if (!installation) return [];
+
+  const access = await readInstallerWriteAccess(
+    token,
+    installation,
+    privateRepositories.map((repo) => repo.full_name),
+  );
+  if (access.includes("unknown")) {
+    repositoryAccessUnconfirmed();
+  }
+  const hidden = new Set(
+    privateRepositories
+      .filter((_, index) => access[index] !== "granted")
+      .map((repo) => repo.id),
+  );
+  return repositories.filter((repo) => !hidden.has(repo.id));
 }
 
 async function revokeUnavailableInstallationAccess(
@@ -949,16 +988,22 @@ async function listUserRepositoriesPage(
         })
       : getNextInstallationCursor();
 
-  const repositories = rawRepositories
-    .filter(
+  const repositories = await withoutInaccessibleRepositories(
+    ctx,
+    installation.installationId,
+    accessToken,
+    rawRepositories.filter(
       (repo) =>
         !repo.fork &&
         !connectedRepoSet.has(repo.id) &&
         repo.id === (reconnectTarget?.githubRepositoryId ?? repo.id) &&
         Number.isSafeInteger(repo.id) &&
         repo.id > 0,
-    )
-    .map((repo) => ({
+    ),
+  );
+
+  return {
+    repositories: repositories.map((repo) => ({
       id: repo.id,
       name: repo.name,
       fullName: repo.full_name,
@@ -972,9 +1017,9 @@ async function listUserRepositoriesPage(
       accountLogin: installation.accountLogin,
       accountType: installation.accountType,
       reconciliationPending: false,
-    }));
-
-  return { repositories, continueCursor };
+    })),
+    continueCursor,
+  };
 }
 
 export const listUserRepositories = action({

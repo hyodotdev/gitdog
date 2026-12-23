@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parseJsonResponse, readJsonObject } from "../../../convex/_ai/utils";
 import { createChatStep } from "../../../convex/_ai/workflow";
 import { extractLearning } from "../../../convex/_ai/learning/extractLearning";
-import type { AiProvider } from "../../../convex/_ai/model";
+import type { AiProvider, ChatMessage } from "../../../convex/_ai/model";
 
 const fence = "```";
 // A formatted issue body is Markdown, so it often carries its own fences.
@@ -144,6 +144,22 @@ describe("createChatStep", () => {
 });
 
 describe("extractLearning", () => {
+  it("sends both messages exactly as written", async () => {
+    const chat = vi.fn(async (_messages: ChatMessage[]) => ({
+      content: "{}",
+      finishReason: "stop" as const,
+    }));
+    await extractLearning({
+      userMessage: "Always escape $& and {previousResponse} in templates.",
+      previousResponse: "Use $' here.",
+      provider: { chat } as unknown as AiProvider,
+    });
+    const prompt = chat.mock.calls[0][0][0].content;
+    expect(prompt).toContain(
+      "User's message: Always escape $& and {previousResponse} in templates.\nPrevious AI response (if any): Use $' here.\n\n## Output",
+    );
+  });
+
   it("reads a learning whose text holds a code fence", async () => {
     const learning = `Prefer ${fence}ts\nawait ctx.runQuery(...)\n${fence} over direct reads.`;
     const chat = vi.fn(async () => ({

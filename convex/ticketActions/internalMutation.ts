@@ -4,7 +4,11 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { v } from "convex/values";
 import { validateAiResponse } from "../_ai/responseValidation";
 import { CHANGE_REQUEST_PREFIX } from "../_ai/untrustedText";
-import { getRepositoryAiReadiness } from "../repositories/aiReadiness";
+import {
+  getRepositoryAiReadiness,
+  isAssistantEnabled,
+} from "../repositories/aiReadiness";
+import { userError } from "../_utils/userError";
 import { normalizeGitdogMentionBody } from "../github/helpers";
 import {
   ASSISTANT_TRIGGER_PAUSED_MESSAGE,
@@ -29,7 +33,9 @@ import {
   responseMentionAllowList,
   stripExecutionMarkers,
 } from "./executionRecovery";
-import { hasAnswerForCurrentContent } from "./internalQuery";
+import { restartConversationAfterEdit } from "../tickets/internalMutation";
+import { hasAnswerForCurrentContent, isConversation } from "./internalQuery";
+import { applyOwnFormat, moveProposalToOwnFormat } from "./ownFormat";
 
 type FollowUpActionCandidate = {
   _id: string;
@@ -233,6 +239,9 @@ async function getActiveTicketWorkflow(
   const ticket = await ctx.db.get(ticketId);
   if (!ticket || ticket.status !== "open") {
     return { active: false, reason: "Ticket is no longer open" };
+  }
+  if (ticket.deletedAt !== undefined) {
+    return { active: false, reason: "Ticket was deleted" };
   }
   if (ticket.githubStateAttestationPending === true) {
     return {
@@ -713,6 +722,16 @@ export const claimForExecution = internalMutation({
     if (!ticket) {
       return { claimed: false as const, reason: "Ticket not found" };
     }
+    if (ticket.deletedAt !== undefined) {
+      return { claimed: false as const, reason: "Ticket was deleted" };
+    }
+    // Refused by throwing, so the draft waits instead of failing.
+    if (ticket.githubStateAttestationPending === true) {
+      userError(
+        "TICKET_STATE_PENDING",
+        "Gitdog is checking this ticket's state on GitHub. Try again in a minute.",
+      );
+    }
 
     const decision = evaluateExecutionClaim(action, ticket.status, args.mode);
     if (!decision.eligible) {
@@ -909,24 +928,39 @@ export const checkClaimedResponseBeforeWrite = internalMutation({
       };
     }
     const access = await getActiveTicketWorkflow(ctx, action.ticketId);
-    const check = !access.active
-      ? { ready: false as const, reason: access.reason }
-      : !proposalMatchesCurrentTicket(
-            action.actionType,
-            action.proposedChanges,
-            access.workflow.ticket,
-          )
-        ? {
-            ready: false as const,
-            reason: "Ticket content changed after this proposal was generated",
-          }
-        : await checkResponseIndexForPublication(
-            ctx,
-            action,
-            access.workflow.ticket,
-            access.workflow.repository,
-            action.executionRecoveryMode,
-          );
+    if (!access.active) {
+      await failNonterminalAction(ctx, action, access.reason);
+      return { ready: false, reason: access.reason };
+    }
+    const { ticket, repository } = access.workflow;
+    if (
+      !proposalMatchesCurrentTicket(
+        action.actionType,
+        action.proposedChanges,
+        ticket,
+      )
+    ) {
+      const reason = "Ticket content changed after this proposal was generated";
+      await failNonterminalAction(ctx, action, reason);
+      // The edit left this claimed action alone, so its question starts over
+      // here, unless the edit already restarted another one.
+      const pending = await ctx.db
+        .query("ticketActions")
+        .withIndex("by_ticket_and_status", (q) =>
+          q.eq("ticketId", ticket._id).eq("status", "pending"),
+        )
+        .take(20);
+      if (isConversation(action) && !pending.some(isConversation))
+        await restartConversationAfterEdit(ctx, action, ticket, repository);
+      return { ready: false, reason };
+    }
+    const check = await checkResponseIndexForPublication(
+      ctx,
+      action,
+      ticket,
+      repository,
+      action.executionRecoveryMode,
+    );
     if (!check.ready && !check.refreshing) {
       await failNonterminalAction(ctx, action, check.reason);
     }
@@ -1439,6 +1473,13 @@ export const rejectPendingApproval = internalMutation({
         internal.pullRequests.internalAction.settleStatusComment,
         { actionId: args.actionId },
       );
+    // It no longer holds back a push that arrived while it was written.
+    if (action.actionType === "review")
+      await ctx.scheduler.runAfter(
+        0,
+        internal.pullRequests.internalMutation.observeAfterUnclaimedPublication,
+        { actionId: args.actionId },
+      );
   },
 });
 
@@ -1469,6 +1510,13 @@ export const requestChangesForAction = internalMutation({
       action.actionType !== "follow_up"
     ) {
       throw new Error("This action type does not support regeneration");
+    }
+    const { ticket, repository } = access.workflow;
+    if (!isAssistantEnabled(repository, ticket)) {
+      userError(
+        "ASSISTANT_DISABLED",
+        "Turn on the assistant for this repository to request changes",
+      );
     }
 
     const now = Date.now();
@@ -1586,12 +1634,16 @@ export const updateProposedChanges = internalMutation({
       return false;
     }
     const access = await getActiveTicketWorkflow(ctx, action.ticketId);
-    const stalenessReason = access.active
-      ? getProposalStalenessReason(
-          action,
+    const proposedChanges = access.active
+      ? await moveProposalToOwnFormat(
+          ctx,
+          access.workflow.ticket,
+          action.actionType,
           args.proposedChanges,
-          access.workflow,
         )
+      : args.proposedChanges;
+    const stalenessReason = access.active
+      ? getProposalStalenessReason(action, proposedChanges, access.workflow)
       : undefined;
     if (!access.active || stalenessReason) {
       const reason = access.active
@@ -1602,7 +1654,7 @@ export const updateProposedChanges = internalMutation({
     }
     await cancelResultRecovery(ctx, action);
     await ctx.db.patch(args.actionId, {
-      proposedChanges: args.proposedChanges,
+      proposedChanges,
       proposalVersion: action.proposalVersion + 1,
       status: "pending_approval",
       ...clearedResultRecovery(),
@@ -1815,8 +1867,16 @@ async function completeActionWithResultsInTransaction(
     return { accepted: false, shouldAutoExecute: false };
   }
   const access = await getActiveTicketWorkflow(ctx, action.ticketId);
+  const proposedChanges = access.active
+    ? await moveProposalToOwnFormat(
+        ctx,
+        access.workflow.ticket,
+        action.actionType,
+        args.proposedChanges,
+      )
+    : args.proposedChanges;
   const stalenessReason = access.active
-    ? getProposalStalenessReason(action, args.proposedChanges, access.workflow)
+    ? getProposalStalenessReason(action, proposedChanges, access.workflow)
     : undefined;
   if (!access.active || stalenessReason) {
     const reason = access.active
@@ -1842,7 +1902,7 @@ async function completeActionWithResultsInTransaction(
 
   await cancelResultRecovery(ctx, action);
   await ctx.db.patch(args.actionId, {
-    proposedChanges: args.proposedChanges,
+    proposedChanges,
     proposalVersion: action.proposalVersion + 1,
     chatHistory: args.chatHistory ?? [],
     status: shouldAutoExecute ? "approved" : "pending_approval",
@@ -2064,6 +2124,8 @@ export const completeClaimedExecution = internalMutation({
       executionIdempotencyKey: action.executionIdempotencyKey,
       executionRecoveryMode: action.executionRecoveryMode,
     });
+    // The webhook reports the same edit, but may arrive after the next click.
+    await applyOwnFormat(ctx, action);
     return true;
   },
 });
@@ -2101,7 +2163,11 @@ export const createFollowUp = internalMutation({
     console.log("Previous comments count:", args.previousComments?.length ?? 0);
 
     const access = await getActiveTicketWorkflow(ctx, args.ticketId);
-    if (!access.active) return null;
+    if (
+      !access.active ||
+      !isAssistantEnabled(access.workflow.repository, access.workflow.ticket)
+    )
+      return null;
 
     const existingAction = await ctx.db
       .query("ticketActions")

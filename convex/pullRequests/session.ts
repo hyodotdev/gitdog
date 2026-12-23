@@ -147,7 +147,7 @@ export type ReviewSession = {
   coverageRefusal: string | undefined;
   // Guides shown only in part, or not at all.
   readonly incompleteGuides: Set<string>;
-  // Files a dropped closing finding pointed at: they count as not reviewed,
+  // Files a dropped finding pointed at: they count as not reviewed,
   // so a review that lost a finding there can never approve.
   readonly doubtfulPaths: Set<string>;
   // Changed files without a reviewable patch, and later the doubtful ones.
@@ -366,15 +366,20 @@ export async function chat(
     throw new Error(
       "Review conversation exceeds the context budget" satisfies ModelFailure,
     );
-  return await runReviewRequest(
-    {
-      operation: `Request AI review (${options.billingLabel ?? "generation"})`,
-    },
-    () =>
-      session.args.provider.chat(messages, {
-        endBy: session.endBy,
-        timeoutMs: REVIEW_REQUEST_TIMEOUT_MS,
-        ...options,
-      }),
-  );
+  const send = (billingLabel?: string) =>
+    runReviewRequest(
+      { operation: `Request AI review (${billingLabel ?? "generation"})` },
+      () =>
+        session.args.provider.chat(messages, {
+          endBy: session.endBy,
+          timeoutMs: REVIEW_REQUEST_TIMEOUT_MS,
+          ...options,
+          billingLabel,
+        }),
+    );
+  const response = await send(options.billingLabel);
+  if (response.finishReason !== "schema_failed") return response;
+  // The failed answer is paid for, so the one resend is billed on its own.
+  await session.args.guard();
+  return await send(`${options.billingLabel ?? "generation"}/resend`);
 }

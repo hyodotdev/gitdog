@@ -278,7 +278,7 @@ binary files); text past 1 MiB is cut and `truncated` is true. Invitations
 expire after 14 days; a member can always `team leave`. Team features and
 ownership restrictions follow the web app's plan and access rules. Checkout returns a secure link; purchasing requires completing
 the provider's checkout. In `usage summary`, `totalTokens` is the quota used:
-Claude Opus 5.5 counts each provider token twice, so it is larger than
+Claude Opus 5.6 counts each provider token twice, so it is larger than
 `totalInputTokens` plus `totalOutputTokens`, which are raw provider counts.
 Account eligibility and policy consent are completed in
 the browser using `account consent`, or through an explicitly selected public

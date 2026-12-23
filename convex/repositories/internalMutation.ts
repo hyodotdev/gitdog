@@ -18,6 +18,7 @@ import { pauseRepositoryForAccessRemoval } from "./accessLifecycle";
 import {
   getRepositoryNameQuarantineFullName,
   readCanonicalRepositoryNameMatches,
+  renameTicketsWithRepository,
 } from "./nameIdentity";
 import {
   readRepositoriesByInstallationAndGitHubRepositoryId,
@@ -164,7 +165,8 @@ async function quarantineRepositoryForNameReuse(
 /**
  * Let a live immutable identity claim its authoritative mutable name. A newer
  * active metadata revision may defer an older reconciliation, but stale rows
- * are fenced and moved off the canonical lookup key in this transaction.
+ * are fenced and moved off the canonical lookup key in this transaction. The
+ * caller stores the name when this returns true; the tickets follow it.
  */
 async function releaseRepositoryNameForAuthoritativeIdentity(
   ctx: MutationCtx,
@@ -198,6 +200,7 @@ async function releaseRepositoryNameForAuthoritativeIdentity(
   for (const conflict of conflicts) {
     await quarantineRepositoryForNameReuse(ctx, conflict);
   }
+  await renameTicketsWithRepository(ctx, repository, githubRepo);
   return true;
 }
 
@@ -304,7 +307,11 @@ async function restoreRepositoryFromLiveAccess(
     metadataRevision?: number;
   },
 ): Promise<boolean> {
-  if (repository.disconnectCleanupPending === true) {
+  if (
+    repository.disconnectCleanupPending === true ||
+    // The installation reaches it, but its owner cannot (see ownerAccess.ts).
+    repository.ownerAccessRevokedAt !== undefined
+  ) {
     return false;
   }
   if (repository.githubAccessRevokedAt === undefined) {

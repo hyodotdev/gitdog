@@ -119,7 +119,9 @@ export const approve = action({
       ) {
         const message =
           "Ticket content changed after this suggestion was generated. Regenerate it before approval.";
-        await failTerminalPreflight(message);
+        // After an edit the draft stays: its webhook ends it and keeps the
+        // question.
+        if (liveTicket.state !== "open") await failTerminalPreflight(message);
         userError("ACTION_STALE", message);
       }
 

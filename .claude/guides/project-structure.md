@@ -35,8 +35,7 @@ convex/
 ├── admin/              # Admin-only functions
 │   ├── query.ts        # Admin queries
 │   ├── paymentQuery.ts # Payment stats queries
-│   ├── paymentMutation.ts
-│   └── testMutation.ts # Payment testing (dev only)
+│   └── paymentMutation.ts
 ├── lemonSqueezy/       # Payment webhook handlers
 ├── subscriptions/      # User subscription management
 ├── paymentLogs/        # Payment event logging
@@ -55,7 +54,7 @@ convex/
 
 - `/` - Workspace (repositories)
 - `/usage` - User subscription & usage
-- `/actions` - Action history
+- `/tickets` - Tickets and action history
 - `/admin/payments` - Payment dashboard (admin only)
 - `/admin/workflows` - AI workflow logs (admin only)
 

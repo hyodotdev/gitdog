@@ -8,6 +8,7 @@ import { SiGithub } from "@icons-pack/react-simple-icons";
 import { LoadingIndicator } from "../../components/uis/LoadingIndicator";
 import { useTranslation } from "react-i18next";
 import { LandingPage } from "./LandingPage";
+import { enabledFeatures } from "../../utils/enabledFeatures";
 import { summarizeProviderKeys } from "../../utils/providerKeyState";
 import { RepositoryIndexingProgress } from "./RepositoryIndexingProgress";
 import { SoftwareApplicationJsonLd } from "../../components/JsonLd";
@@ -174,12 +175,6 @@ export function HomePage() {
               <div className="grid gap-4">
                 {repositories.map((repo) => {
                   const [owner, repoName] = repo.githubRepo.split("/");
-                  const activeFeatures = Object.entries(repo.settings).filter(
-                    ([key, value]) =>
-                      typeof value === "boolean" &&
-                      value &&
-                      key.startsWith("auto"),
-                  ).length;
                   const indexStatus = repo.indexStatus;
                   const ragStatus = repo.ragStatus;
                   const requiresReconnect =
@@ -275,7 +270,7 @@ export function HomePage() {
                             <span className="flex items-center gap-1">
                               <Activity size={14} />
                               {t("home.workspace.repoCard.featuresEnabled", {
-                                count: activeFeatures,
+                                count: enabledFeatures(repo.settings).length,
                               })}
                             </span>
                             <span className="flex items-center gap-1">

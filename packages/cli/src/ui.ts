@@ -177,6 +177,10 @@ export class Ui {
           );
         else process.stdout.write(`${clean(JSON.stringify(value, null, 2))}\n`);
       }
+      if (record?.scanLimited === true)
+        this.info(
+          "Only your newest tickets were checked, so older matches may be missing.",
+        );
       if (typeof record?.total === "number")
         this.info(
           `Showing ${rows.length} of ${record.total}. Use --offset and --limit for more.`,

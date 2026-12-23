@@ -6,10 +6,11 @@ import { getAuthUserId } from "../_utils/auth";
 import {
   fetchGitHubAppJsonWithRetry,
   getRepositoryInstallationToken,
+  readInstallerWriteAccess,
 } from "../github/helpers";
 import { parseCanonicalGitHubRepositoryFullName } from "../github/repositoryIdentity";
 import { isGitHubInstallationReady } from "../github/installationAccess";
-import { userError } from "../_utils/userError";
+import { repositoryAccessUnconfirmed, userError } from "../_utils/userError";
 
 type VerifiedGitHubRepository = {
   githubRepositoryId: number;
@@ -22,24 +23,9 @@ type VerifiedGitHubRepository = {
 };
 
 async function fetchVerifiedGitHubRepositoryById(
-  installationId: number,
+  token: string,
   expectedGithubRepositoryId: number,
-  appId: string,
-  privateKey: string,
 ): Promise<VerifiedGitHubRepository> {
-  if (
-    !Number.isSafeInteger(expectedGithubRepositoryId) ||
-    expectedGithubRepositoryId <= 0
-  ) {
-    throw new Error("Invalid GitHub repository ID");
-  }
-
-  const token = await getRepositoryInstallationToken(
-    installationId,
-    expectedGithubRepositoryId,
-    appId,
-    privateKey,
-  );
   const metadata = await fetchGitHubAppJsonWithRetry<{
     id?: unknown;
     full_name?: unknown;
@@ -124,19 +110,37 @@ async function createVerifiedRepositoryAndIndex(
     throw new Error("GitHub App credentials are not configured");
   }
 
+  let token: string;
   let repository: VerifiedGitHubRepository;
   try {
-    repository = await fetchVerifiedGitHubRepositoryById(
+    token = await getRepositoryInstallationToken(
       args.installationId,
       args.githubRepositoryId,
       appId,
       privateKey,
+    );
+    repository = await fetchVerifiedGitHubRepositoryById(
+      token,
+      args.githubRepositoryId,
     );
   } catch {
     userError(
       "REPOSITORY_VERIFICATION_FAILED",
       "Unable to verify repository access through the GitHub App installation",
     );
+  }
+
+  const [access] = await readInstallerWriteAccess(token, installation, [
+    repository.githubRepo,
+  ]);
+  if (access === "denied") {
+    userError(
+      "REPOSITORY_WRITE_REQUIRED",
+      "You need write access to this repository on GitHub to connect it.",
+    );
+  }
+  if (access !== "granted") {
+    repositoryAccessUnconfirmed();
   }
 
   const repoId = await ctx.runMutation(internal.repositories.mutation.create, {
@@ -223,10 +227,13 @@ export const syncRepository = action({
         throw new Error("Installation is not active");
       }
       verifiedRepository = await fetchVerifiedGitHubRepositoryById(
-        repositoryInstallationId,
+        await getRepositoryInstallationToken(
+          repositoryInstallationId,
+          repo.githubRepositoryId,
+          appId,
+          privateKey,
+        ),
         repo.githubRepositoryId,
-        appId,
-        privateKey,
       );
     } catch {
       console.warn(

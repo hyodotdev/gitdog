@@ -714,7 +714,8 @@ export function ProviderKeysSection() {
       document
         .getElementById(PROVIDER_KEYS_ANCHOR)
         ?.scrollIntoView({ block: "start" });
-  }, [loaded, location.hash]);
+    // Following the link again keeps the hash but is a new location.
+  }, [loaded, location]);
 
   // Move a mis-pasted key to the other card's input; nothing is saved.
   const moveDraft = (from: KeyProvider) => {

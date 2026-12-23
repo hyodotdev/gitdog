@@ -166,6 +166,7 @@ describe("Convex production deploy preflight", () => {
       "GITHUB_APP_CLIENT_ID",
       "GITHUB_APP_CLIENT_SECRET",
       "SITE_URL",
+      "BYOK_ENCRYPTION_KEY",
       "LS_API_KEY",
       "LS_STORE_ID",
       "LS_WEBHOOK_SECRET",

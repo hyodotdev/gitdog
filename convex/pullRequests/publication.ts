@@ -48,7 +48,7 @@ export async function revalidateEvidence(
   // Re-read only the files the findings need, on the reviewed commit.
   // Evidence in a changed file is re-read around its diff when the review
   // saw it that way, so its diff is needed too.
-  const data = await snapshot(access, pr, false, {
+  const data = await snapshot(access, pr, {
     findingPaths: new Set(
       findings.flatMap((finding) => [
         finding.path,
@@ -214,7 +214,7 @@ export async function postReview(
         headSha,
         proposal.batch,
         suggestions,
-        declined,
+        [...declined, ...openRequestNotes(openRequests)],
       )}\n\n${marker}`,
     });
   }

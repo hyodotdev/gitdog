@@ -79,7 +79,7 @@ const COMPONENTS: Components = {
       <a
         {...props}
         href={href}
-        // A native hash navigation changes the route key and remounts the page.
+        // Scroll without a history entry, so Back still leaves the page.
         onClick={
           href?.startsWith("#")
             ? (event) => {

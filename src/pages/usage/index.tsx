@@ -22,11 +22,12 @@ import {
   calculateTokenAvailability,
   getUtcMonthlyPeriod,
 } from "../../utils/pricingConfig";
+import { enabledFeatures } from "../../utils/enabledFeatures";
 import { formatTokens, formatUsdCents } from "../../utils/usageFormat";
 import { UserKeyUsageSection } from "./UserKeyUsageSection";
 
 export function UsagePage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const currentUser = useQuery(api.users.query.getCurrentUser);
   const repositories = useQuery(api.repositories.query.list);
@@ -124,7 +125,7 @@ export function UsagePage() {
       : new Date(fallbackPeriod.periodEnd);
 
   const formatDate = (date: Date) => {
-    return date.toLocaleDateString("en-US", {
+    return date.toLocaleDateString(i18n.resolvedLanguage ?? i18n.language, {
       month: "short",
       day: "numeric",
       year: "numeric",
@@ -256,10 +257,12 @@ export function UsagePage() {
                   "dark:text-white",
                 )}
               >
-                {subscription?.plan || "free"}
+                {t(`common.plans.${subscription?.plan ?? "free"}`)}
               </div>
               <div className={cn("text-sm text-gray-500 mt-1")}>
-                {subscription?.status || t("usage.stats.active")}
+                {t(
+                  `profile.subscription.statuses.${subscription?.status ?? "active"}`,
+                )}
               </div>
             </div>
 
@@ -492,6 +495,7 @@ export function UsagePage() {
               <div className={cn("space-y-4")}>
                 {repositories.map((repo) => {
                   const [owner, repoName] = repo.githubRepo.split("/");
+                  const features = enabledFeatures(repo.settings);
                   const repoUsage = usageByRepository?.find(
                     (u) => u.repositoryId === repo._id,
                   );
@@ -596,45 +600,33 @@ export function UsagePage() {
                         </div>
                       </div>
 
-                      {/* Feature status - simplified to just show Issue/Discussion Assistant */}
-                      <div className={cn("flex items-center gap-4 text-sm")}>
-                        {repo.settings.issueAssistantEnabled && (
+                      <div
+                        className={cn(
+                          "flex flex-wrap items-center gap-4 text-sm",
+                        )}
+                      >
+                        {features.map((feature) => (
                           <div
+                            key={feature}
                             className={cn(
                               "flex items-center gap-2 text-gray-600",
                               "dark:text-gray-400",
                             )}
                           >
                             <FileText size={16} className="shrink-0" />
-                            <span>
-                              {t("usage.featureLabels.issueAssistant")}
-                            </span>
+                            <span>{t(`usage.featureLabels.${feature}`)}</span>
                           </div>
-                        )}
-                        {repo.settings.discussionAssistantEnabled && (
+                        ))}
+                        {features.length === 0 && (
                           <div
                             className={cn(
-                              "flex items-center gap-2 text-gray-600",
-                              "dark:text-gray-400",
+                              "text-gray-400",
+                              "dark:text-gray-600",
                             )}
                           >
-                            <FileText size={16} className="shrink-0" />
-                            <span>
-                              {t("usage.featureLabels.discussionAssistant")}
-                            </span>
+                            {t("usage.noFeaturesEnabled")}
                           </div>
                         )}
-                        {!repo.settings.issueAssistantEnabled &&
-                          !repo.settings.discussionAssistantEnabled && (
-                            <div
-                              className={cn(
-                                "text-gray-400",
-                                "dark:text-gray-600",
-                              )}
-                            >
-                              {t("usage.noFeaturesEnabled")}
-                            </div>
-                          )}
                       </div>
                     </div>
                   );

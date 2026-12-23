@@ -191,7 +191,7 @@ export function PricingPage() {
                       "dark:text-white",
                     )}
                   >
-                    {currentPlan}
+                    {t(`common.plans.${currentPlan}`)}
                   </p>
                 </div>
                 <div>
@@ -333,21 +333,31 @@ export function PricingPage() {
                 </li>
               </ul>
 
-              {isLoggedIn ? (
-                <button
-                  disabled={currentPlan === "free"}
+              {isLoggedIn && currentPlan === "pro" ? (
+                <a
+                  href="https://app.lemonsqueezy.com/my-orders"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className={cn(
-                    "w-full py-3",
+                    "w-full py-3 text-center",
                     "border border-gray-300",
-                    currentPlan === "free"
-                      ? "bg-gray-100 text-gray-500 cursor-not-allowed dark:bg-gray-900 dark:text-gray-600"
-                      : "hover:bg-gray-100 dark:hover:bg-gray-900",
+                    "hover:bg-gray-100 dark:hover:bg-gray-900",
                     "dark:border-gray-700",
                   )}
                 >
-                  {currentPlan === "free"
-                    ? t("pricing.currentPlan")
-                    : t("pricing.downgrade")}
+                  {t("pricing.manageSubscription")}
+                </a>
+              ) : isLoggedIn ? (
+                <button
+                  disabled
+                  className={cn(
+                    "w-full py-3",
+                    "border border-gray-300",
+                    "bg-gray-100 text-gray-500 cursor-not-allowed",
+                    "dark:bg-gray-900 dark:text-gray-600 dark:border-gray-700",
+                  )}
+                >
+                  {t("pricing.currentPlan")}
                 </button>
               ) : (
                 <button
@@ -517,7 +527,7 @@ export function PricingPage() {
             </p>
 
             <div className={cn("grid grid-cols-1 gap-6", "md:grid-cols-2")}>
-              {/* 3M Token Pack */}
+              {/* Small Token Pack */}
               <div
                 className={cn(
                   "p-6",
@@ -590,7 +600,7 @@ export function PricingPage() {
                 )}
               </div>
 
-              {/* 10M Token Pack */}
+              {/* Large Token Pack */}
               <div
                 className={cn(
                   "p-6",

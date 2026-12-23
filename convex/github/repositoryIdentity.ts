@@ -69,6 +69,7 @@ export function getCanonicalGitHubRepositoryFullNameKey(
 export function isVerifiedActiveInstallationForRepository(
   repository: Doc<"repositories">,
   installation: Doc<"githubInstallations"> | null,
+  { allowPaused = false }: { allowPaused?: boolean } = {},
 ): installation is Doc<"githubInstallations"> {
   return (
     installation !== null &&
@@ -77,7 +78,7 @@ export function isVerifiedActiveInstallationForRepository(
     isGitHubInstallationReady(installation) &&
     repository.githubAccessRevokedAt === undefined &&
     repository.disconnectCleanupPending !== true &&
-    repository.isActive === true &&
+    (allowPaused || repository.isActive === true) &&
     Number.isSafeInteger(repository.githubRepositoryId) &&
     repository.githubRepositoryId > 0
   );
@@ -117,11 +118,13 @@ export async function hasVerifiedActiveRepositoryInstallation(
 /**
  * Resolve a repository through its immutable GitHub ID using the installation
  * token that is about to perform the external request. Never trust a stored
- * mutable owner/name for ticket reads or writes.
+ * mutable owner/name for ticket reads or writes. Only withdrawing Gitdog's own
+ * approval may pass allowPaused; everything else stops when the owner pauses.
  */
 export async function resolveVerifiedRepositoryAccess(
   ctx: ActionCtx,
   repositoryId: Id<"repositories">,
+  options: { allowPaused?: boolean } = {},
 ): Promise<VerifiedRepositoryAccess> {
   const repository = await ctx.runQuery(
     internal.repositories.internalQuery.getById,
@@ -135,7 +138,13 @@ export async function resolveVerifiedRepositoryAccess(
     internal.github.internalQuery.getVerifiedInstallationByInstallationId,
     { installationId: repository.installationId },
   );
-  if (!isVerifiedActiveInstallationForRepository(repository, installation)) {
+  if (
+    !isVerifiedActiveInstallationForRepository(
+      repository,
+      installation,
+      options,
+    )
+  ) {
     throw new Error("Repository installation access is not active");
   }
 
@@ -180,6 +189,7 @@ export async function resolveVerifiedRepositoryAccess(
     !isVerifiedActiveInstallationForRepository(
       currentRepository,
       currentInstallation,
+      options,
     ) ||
     currentRepository.installationId !== installation.installationId ||
     currentRepository.userId !== repository.userId ||

@@ -3,7 +3,7 @@ import {
   internalAction,
   internalMutation,
 } from "../../convex/_generated/server";
-import { PRICING } from "../../convex/_ai/config";
+import { CLAUDE_API_ENDS_AT, PRICING } from "../../convex/_ai/config";
 import { createMeteredProvider } from "../../convex/_ai/chatBilling";
 import { getDefaultAiModel } from "../../convex/_ai/model";
 import { CreditFallbackProvider } from "../../convex/_ai/providers";
@@ -130,13 +130,15 @@ export const replayReview = internalAction({
     const route = getDefaultAiModel();
     if (!(route instanceof CreditFallbackProvider))
       throw new Error("Unexpected provider route");
+    // One provider for the whole replay, so a score belongs to one model.
     const provider = createMeteredProvider(ctx, {
       userId: args.userId,
       repositoryId: args.repositoryId,
       ticketActionId: args.actionId,
       generationKey: `pr-recall/${args.actionId}/${args.headSha}`,
       operation: "pr-review-recall",
-      provider: route.primary,
+      provider:
+        Date.now() < CLAUDE_API_ENDS_AT ? route.primary : route.fallback,
       requirePendingTicketAction: true,
     });
     const files = args.files as ChangedFile[];
@@ -168,6 +170,7 @@ export const replayReview = internalAction({
       throw new Error(reviewFailureDetails(error, "Replay"));
     });
     return {
+      model: provider.modelId,
       seconds: Math.round((Date.now() - started) / 1000),
       findings: result.findings.map((f) => ({
         path: f.path,

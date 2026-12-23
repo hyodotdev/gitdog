@@ -160,7 +160,64 @@ describe("tickets.query.list", () => {
     expect(await t.query(api.tickets.query.list, {})).toEqual({
       items: [],
       hasMore: false,
+      scanLimited: false,
     });
+  });
+});
+
+describe("bounded ticket scans", () => {
+  const manyTickets = (count: number): TicketSeed[] =>
+    Array.from({ length: count }, (_, index) => ({ number: index + 1 }));
+
+  it("says when a filter stopped before the oldest tickets", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await seed(t, () => [
+      { number: 5000, ticketType: "discussion" },
+      ...manyTickets(1000),
+    ]);
+    const caller = await asUser(t, userId);
+    const list = async (args: (typeof api.tickets.query.list)["_args"]) => {
+      const page = await caller.query(api.tickets.query.list, args);
+      return {
+        numbers: numbers(page.items),
+        hasMore: page.hasMore,
+        scanLimited: page.scanLimited,
+      };
+    };
+
+    const missed = { numbers: [], hasMore: false, scanLimited: true };
+    expect(await list({ search: "5000" })).toEqual(missed);
+    expect(await list({ ticketType: "discussion" })).toEqual(missed);
+    // A full page needs no older tickets.
+    expect(await list({ search: "ticket", limit: 2 })).toEqual({
+      numbers: [1000, 999],
+      hasMore: true,
+      scanLimited: false,
+    });
+    // Paging without a filter still reaches the oldest ticket.
+    expect(await list({ limit: 2, offset: 1000 })).toEqual({
+      numbers: [5000],
+      hasMore: false,
+      scanLimited: false,
+    });
+    const pending = await caller.query(
+      api.tickets.query.listPendingApproval,
+      {},
+    );
+    expect(pending).toEqual({ items: [], total: 0, scanLimited: true });
+  });
+
+  it("claims nothing when the scan ends with the last ticket", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await seed(t, () => manyTickets(1000));
+    const caller = await asUser(t, userId);
+
+    expect(
+      await caller.query(api.tickets.query.list, { search: "missing" }),
+    ).toEqual({ items: [], hasMore: false, scanLimited: false });
+    expect(
+      await caller.query(api.tickets.query.listPendingApproval, {}),
+    ).toEqual({ items: [], total: 0, scanLimited: false });
   });
 });
 

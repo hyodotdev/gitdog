@@ -6,6 +6,7 @@ import {
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { getAuthUserId } from "../_utils/auth";
+import { userError } from "../_utils/userError";
 import { compareValues, v } from "convex/values";
 import {
   coalesceIndexSyncSource,
@@ -86,29 +87,35 @@ export const initializeIndexing = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      throw new Error("not authenticated");
+      userError("UNAUTHORIZED", "Not authenticated");
     }
 
     const repo = await ctx.db.get(args.repositoryId);
     if (!repo) {
-      throw new Error("repository not found");
+      userError("NOT_FOUND", "Repository not found");
     }
 
     if (repo.userId !== userId) {
-      throw new Error("unauthorized");
+      userError("FORBIDDEN", "Only the repository owner can restart indexing");
     }
     if (!(await hasReadyRepositoryInstallation(ctx, repo))) {
       if (await quarantineRepositoryForMissingInstallation(ctx, repo)) {
         return args.repositoryId;
       }
-      throw new Error("repository installation access is not ready");
+      userError(
+        "INSTALLATION_NOT_READY",
+        "Repository installation access is not ready",
+      );
     }
 
     const eligibility = getIncrementalIndexEligibility(repo, {
       allowFailedIndexRecovery: true,
     });
     if (!eligibility.allowed) {
-      throw new Error(eligibility.reason);
+      userError(
+        "BAD_REQUEST",
+        `Indexing was not restarted: ${eligibility.reason}`,
+      );
     }
 
     const now = Date.now();
@@ -2168,9 +2175,12 @@ export const continueFileMapCleanup = internalMutation({
         indexProgressAt: now,
         updatedAt: now,
       });
-      // Every 20 full batches, leave a durable progress line so long cleanups
-      // stay visibly alive in the indexing log instead of appearing frozen.
-      if (deletedTotal % 2000 === 0) {
+      // For every 2,000 removed entries, leave a durable progress line so long
+      // cleanups stay visibly alive in the indexing log.
+      if (
+        Math.floor(deletedTotal / 2000) >
+        Math.floor((args.deletedTotal ?? 0) / 2000)
+      ) {
         await ctx.db.insert("repoIndexingLogs", {
           repositoryId: args.repositoryId,
           indexVersion: args.expectedIndexVersion,
@@ -2598,94 +2608,6 @@ export const prepareIncrementalIndex = internalMutation({
       repositoryId: repo._id,
       newVersion,
     };
-  },
-});
-
-/**
- * Consume one coalesced push after the matching RAG generation completes.
- * The state update and scheduling are transactional, so a failed schedule does
- * not strand the repository in a pending generation.
- */
-export const startQueuedIncrementalIndex = internalMutation({
-  args: {
-    repositoryId: v.id("repositories"),
-  },
-  handler: async (ctx, args) => {
-    const repo = await ctx.db.get(args.repositoryId);
-    if (!repo?.indexSyncPending) {
-      return { scheduled: false as const };
-    }
-    if (!(await hasReadyRepositoryInstallation(ctx, repo))) {
-      await quarantineRepositoryForMissingInstallation(ctx, repo);
-      return { scheduled: false as const };
-    }
-
-    const eligibility = getIncrementalIndexEligibility(repo);
-    if (!eligibility.allowed) {
-      return { scheduled: false as const };
-    }
-
-    if (
-      repo.ragStatus === "completed" &&
-      matchesCurrentIndexSource(repo, repo.indexSyncPendingSource)
-    ) {
-      await ctx.db.patch(repo._id, {
-        indexSyncPending: false,
-        indexSyncPendingSource: undefined,
-      });
-      return { scheduled: false as const };
-    }
-
-    const newVersion = repo.indexVersion + 1;
-    const now = Date.now();
-    await scheduleRepositoryTreeSnapshotCleanup(ctx, repo.indexTreeSnapshotId);
-    const watchdog = await armIndexWatchdog(ctx, {
-      repositoryId: repo._id,
-      expectedIndexVersion: newVersion,
-      previousScheduleId: repo.indexWatchdogScheduleId,
-      previousSequence: repo.indexWatchdogSequence,
-    });
-    await ctx.db.patch(repo._id, {
-      indexVersion: newVersion,
-      indexStatus: "pending",
-      ragStatus: "pending",
-      ragError: undefined,
-      ragTotalChunks: 0,
-      ragIndexedChunks: 0,
-      ragFailedChunks: 0,
-      ragEmbeddingMode: undefined,
-      ragEmbeddingBillingTier: undefined,
-      ragEmbeddingKey: undefined,
-      ragEmbeddingError: undefined,
-      ragIndexPhase: undefined,
-      ragIndexCursor: undefined,
-      ragIndexFileOffset: undefined,
-      ragIndexChunkOffset: undefined,
-      ragContinuationToken: undefined,
-      ragProcessedFiles: undefined,
-      indexSyncPending: false,
-      indexSyncPendingSource: undefined,
-      indexWatchdogToken: watchdog.token,
-      indexWatchdogScheduleId: watchdog.scheduleId,
-      indexWatchdogSequence: watchdog.sequence,
-      indexWatchdogRetryCount: 0,
-      indexTreeSnapshotId: undefined,
-      indexRateLimitRetryToken: undefined,
-      indexRateLimitRetryAt: undefined,
-      indexIdentityVerifiedVersion: undefined,
-      indexIdentityVerifiedInstallationId: undefined,
-      indexIdentityVerifiedGithubRepositoryId: undefined,
-      indexIdentityVerifiedGithubRepo: undefined,
-      indexProgressAt: now,
-      updatedAt: now,
-    });
-    await ctx.scheduler.runAfter(
-      0,
-      internal.repoIndexing.action.indexRepository,
-      { repositoryId: repo._id, expectedIndexVersion: newVersion },
-    );
-
-    return { scheduled: true as const, newVersion };
   },
 });
 

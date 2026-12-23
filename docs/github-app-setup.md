@@ -95,11 +95,12 @@ an organization member or a collaborator are not limited. When the connected
 account runs out of tokens, Gitdog posts at most one notice a day per
 repository saying so.
 
-PR reviews are opt-in per repository. Enable **Pull request reviews** and retain
-**Approve before posting** to inspect proposals in Tickets. The GitHub App
-requires the Pull requests permission and event above on both dev and production;
-existing installations must accept the expanded permission. Reviews inspect
-immutable head/merge-base source and never execute pull-request code.
+PR reviews are opt-in per repository. Enable **Pull request reviews**, and turn
+on **Approve before posting** (off by default) to inspect proposals in Tickets.
+The GitHub App requires the Pull requests permission and event above on both dev
+and production; existing installations must accept the expanded permission.
+Reviews inspect immutable head/merge-base source and never execute pull-request
+code.
 
 Every changed file's head source is read. When GitHub leaves a large file's
 diff out of the file list, it is taken from the full diff of the same commits
@@ -244,7 +245,7 @@ secret values.
 6. User selects repositories to grant access
 7. After installation, GitHub redirects to `/repositories/connect?installation_id=XXXXX`
 8. GitHub's signed installation webhook binds the installation to the webhook sender's verified OAuth account
-9. User can now see all accessible repositories (including private and org repos)
+9. User can now see the repositories they can connect (including private and org repos). Private repositories of an organization are listed only when the user can write to them
 
 ### Multiple Installations
 
@@ -258,14 +259,27 @@ Users can install the app on:
 Each installation is separate with its own installation ID. All installations can be managed at <https://github.com/settings/installations>
 
 An organization installation stays bound to the GitHub account that installed
-it. Once a day Gitdog asks GitHub whether that account can still write to a
-repository of the installation (its collaborator permission, read with the
-Metadata permission). When two checks at least an hour apart say it cannot,
-the installation is paused like a suspended one: nothing is deleted, and it
-resumes by itself once the account can write again. A failed or rate-limited
-request never pauses an installation. An app with the optional Members
-permission and the Organization and Member events also runs this check as
-soon as that account's organization membership changes.
+it, but it can reach repositories that account cannot. Gitdog therefore asks
+GitHub for the account's own collaborator permission, read with the Metadata
+permission:
+
+- **Connecting or reconnecting** a repository needs write or admin access to
+  that exact repository. When GitHub does not answer, Gitdog refuses and asks
+  the user to try again.
+- **The repository list** leaves out private repositories the account cannot
+  write to. This costs one account lookup and one request per private
+  repository that is not connected yet, for each page of 100.
+- **Once a day** Gitdog checks every connected repository. When two checks at
+  least an hour apart say that the account cannot write to one, that repository
+  is paused. When the account can write to none of the connected repositories,
+  the whole installation is paused like a suspended one. Nothing is deleted,
+  and both resume by themselves once the account can write again. A failed or
+  rate-limited request never pauses anything.
+
+An app with the optional Members permission and the Organization and Member
+events also runs the daily check as soon as that account's organization
+membership changes. A personal installation belongs to its account and is not
+checked.
 
 Do not connect the same repository to both `gitdogai` and `gitdogbot-dev`.
 The placeholder `gitdogbot` app only holds the production app's former name;

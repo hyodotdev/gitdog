@@ -37,6 +37,7 @@ import {
   calculateReadinessRetryDelay,
   getRepositoryAiReadiness,
   getReadinessRetryWindow,
+  isAssistantEnabled,
 } from "../repositories/aiReadiness";
 import {
   hasVerifiedActiveRepositoryInstallation,
@@ -49,7 +50,11 @@ import {
   requireCurrentAiLegalAttestation,
 } from "../_ai/legalAttestation";
 import { createMeteredProvider, ChatBillingError } from "../_ai/chatBilling";
-import { getProviderStartRetryWindow } from "../_ai/chatRecovery";
+import {
+  getProviderStartRetryWindow,
+  isReservationIdentityMismatch,
+  REPLAY_MISMATCH_MESSAGE,
+} from "../_ai/chatRecovery";
 import { getGitdogFollowUpFooter } from "../github/botIdentity";
 import {
   attachExecutionMarker,
@@ -58,19 +63,13 @@ import {
   CLAIMED_EXECUTION_RECOVERY_GRACE_MS,
   stripExecutionMarkers,
 } from "../ticketActions/executionRecovery";
+import { hasTicketContentChanged } from "../ticketActions/ownFormat";
 import { postTokenLimitNotice } from "../ticketActions/limitNotice";
 
 function getProviderRetryAttempt(attempt?: number): number {
   return attempt !== undefined && Number.isSafeInteger(attempt) && attempt >= 0
     ? attempt
     : 0;
-}
-
-function isReservationIdentityMismatch(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    error.message === "AI chat reservation identity mismatch"
-  );
 }
 
 export async function terminalizeConfirmedNotBilledInitialFailure(
@@ -256,7 +255,7 @@ export const processNewTicket = internalAction({
       return;
     }
 
-    if (ticket.status !== "open") {
+    if (ticket.status !== "open" || ticket.deletedAt !== undefined) {
       console.log("[processNewTicket] Ticket is no longer open, skipping");
       if (pendingActionId) {
         await failPendingGeneration(
@@ -299,10 +298,7 @@ export const processNewTicket = internalAction({
     }
 
     const isDiscussion = ticket.ticketType === "discussion";
-    const assistantEnabled = isDiscussion
-      ? repository.settings.discussionAssistantEnabled
-      : repository.settings.issueAssistantEnabled;
-    if (!assistantEnabled) {
+    if (!isAssistantEnabled(repository, ticket)) {
       console.log(
         `[processNewTicket] ${isDiscussion ? "Discussion" : "Issue"} Assistant is disabled, skipping`,
       );
@@ -321,9 +317,20 @@ export const processNewTicket = internalAction({
     const requireApproval = isDiscussion
       ? settings.requireApprovalForDiscussions
       : settings.requireApproval;
-    const shouldAutoFormat = isDiscussion
+    const autoFormatEnabled = isDiscussion
       ? settings.autoFormatDiscussion
       : settings.autoFormatIssue;
+    // A later run, after an edit or a check of GitHub's state, keeps a format
+    // that is still waiting or being redone with the owner's feedback.
+    const shouldAutoFormat =
+      autoFormatEnabled &&
+      (processingStage !== "start" ||
+        args.formatActionId !== undefined ||
+        (ticket.aiInputVersion === 1 && initialProcessingGeneration === 1) ||
+        !(await ctx.runQuery(
+          internal.ticketActions.internalQuery.hasOpenFormat,
+          { ticketId: args.ticketId },
+        )));
     const shouldAutoAnswer = isDiscussion
       ? settings.autoAnswerDiscussionQuestions
       : settings.autoAnswerQuestions;
@@ -804,10 +811,7 @@ export const processNewTicket = internalAction({
           return;
         }
         if (args.replayReservationKey && isReservationIdentityMismatch(error)) {
-          await failPendingGeneration(
-            formatActionId,
-            "Ticket content changed after the AI result was generated",
-          );
+          await failPendingGeneration(formatActionId, REPLAY_MISMATCH_MESSAGE);
           return;
         }
         throw error;
@@ -1129,10 +1133,7 @@ export const processNewTicket = internalAction({
           return;
         }
         if (args.replayReservationKey && isReservationIdentityMismatch(error)) {
-          await failPendingGeneration(
-            answerActionId,
-            "Ticket content changed after the AI result was generated",
-          );
+          await failPendingGeneration(answerActionId, REPLAY_MISMATCH_MESSAGE);
           return;
         }
         throw error;
@@ -1160,9 +1161,11 @@ export const processNewTicket = internalAction({
         return;
       }
 
-      const ticketContentChanged =
-        ticketAfterAnalysis.githubTitle !== issueTitle ||
-        (ticketAfterAnalysis.githubBody || "") !== rawIssueBody;
+      const ticketContentChanged = await hasTicketContentChanged(
+        ctx,
+        ticketAfterAnalysis,
+        { title: issueTitle, body: rawIssueBody },
+      );
       const readinessAfterAnalysis = repositoryAfterAnalysis
         ? getRepositoryAiReadiness(repositoryAfterAnalysis)
         : null;
@@ -1481,7 +1484,13 @@ export const executeAutoApprovedAction = internalAction({
       ) {
         const message =
           "Ticket content changed after this suggestion was generated. Regenerate it before execution.";
-        await failTerminalPreflight(message);
+        // An edit whose webhook has not arrived yet ends this action there and
+        // keeps its question, so only look again later.
+        const awaitsEditWebhook =
+          liveTicket.state === "open" &&
+          ticket.githubTitle === originalTitle &&
+          (ticket.githubBody ?? "") === originalBody;
+        if (!awaitsEditWebhook) await failTerminalPreflight(message);
         throw new Error(message);
       }
 

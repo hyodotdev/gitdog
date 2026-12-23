@@ -150,7 +150,7 @@ describe("admin AI log queries", () => {
     const now = Date.now();
     const admin = await asAdmin(t, [
       { createdAt: now - 60_000, status: "failed" },
-      ...Array.from({ length: 500 }, (_, index) => ({
+      ...Array.from({ length: 100 }, (_, index) => ({
         createdAt: now - index,
       })),
     ]);
@@ -158,8 +158,8 @@ describe("admin AI log queries", () => {
     const stats = await admin.query(api.admin.query.getAiLogStats, {});
     expect(stats).toMatchObject({
       isPartial: true,
-      total: 500,
-      success: 500,
+      total: 100,
+      success: 100,
       failed: 0,
     });
   });

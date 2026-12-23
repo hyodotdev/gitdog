@@ -25,6 +25,11 @@ export const MIN_SLOW_TIMEOUT_MS = 2 * 60_000;
 export const SLOW_REQUEST_MIN_MS = 90_000;
 export const OPTIONAL_PASS_CUTOFF_MS = 4 * 60_000;
 
+// Work that only reads GitHub, or writes it safely twice, and failed is tried
+// again this many times: after 30 seconds, then 2 and 8 minutes.
+export const GITHUB_RETRIES = 3;
+export const githubRetryDelayMs = (attempt: number) => 30_000 * 4 ** attempt;
+
 // Output tokens any review request may use; request size estimates add it
 // as room for the answer.
 export const REVIEW_OUTPUT_TOKENS = 16_384;

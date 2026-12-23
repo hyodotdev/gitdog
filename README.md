@@ -115,7 +115,8 @@ reviewed, no review thread from anyone is open, no reviewer has requested
 changes, and nothing from the discussion is left unaddressed. Anyone else's
 pull request, such as one from a fork, gets the same review as a comment,
 never an approval. A later push, including updating the
-branch, withdraws that approval until the new commits are reviewed.
+branch, withdraws that approval until the new commits are reviewed. This also
+happens while reviews are off or the repository is paused.
 
 ## Pull request commands
 
@@ -130,7 +131,7 @@ After that, ask for more in a pull request comment or from the CLI:
 | ----------------------- | ------------------------------------------- | ------------------------------------------------ |
 | `@gitdogai review`      | `gitdog reviews request <ticket-id>`        | Reviews the commits pushed since the last review |
 | `@gitdogai full review` | `gitdog reviews request <ticket-id> --full` | Reviews the whole pull request again             |
-| `@gitdogai resolve`     | `gitdog reviews resolve <ticket-id>`        | Resolves every Gitdog review thread              |
+| `@gitdogai resolve`     | `gitdog reviews resolve <ticket-id>`        | Resolves Gitdog's threads among the newest 100   |
 | `@gitdogai help`        | `gitdog reviews --help`                     | Lists the commands                               |
 
 - **Where**: a comment line in the pull request conversation that starts with
@@ -155,13 +156,14 @@ After that, ask for more in a pull request comment or from the CLI:
 
 In an issue or discussion, mention `@gitdogai` with a question to get a reply
 grounded in the repository. Mentions in quoted replies and code are ignored.
-Each new issue or discussion, content edit and mention counts toward the same
-per-person limit as pull request commands (10 an hour or 40 a day per
-repository, then a 24-hour pause). Edits are answered once they settle for 90
-seconds, and content written or edited by bots is ignored. A reply notifies
-only the issue author, the person it answers and the repository's maintainers;
-with approval off, a reply that mentions anyone else or contains an image or
-raw HTML still waits for your approval. When your token limit is reached,
+Each new issue or discussion, content edit and mention counts toward a
+per-person limit of 10 an hour or 40 a day per repository, then a 24-hour
+pause. Pull request commands are counted separately, and the repository owner,
+organization members and collaborators are not limited here. Edits are answered
+once they settle for 90 seconds, and content written or edited by bots is
+ignored. A reply notifies only the issue author, the person it answers and the
+repository's maintainers; with approval off, a reply that mentions anyone else
+or contains an image or raw HTML still waits for your approval. When your token limit is reached,
 Gitdog says so on at most one issue or discussion a day per repository,
 without your usage numbers.
 
@@ -169,7 +171,7 @@ without your usage numbers.
 
 Start with 100K one-time trial tokens, no credit card required. After that, use
 Pro (2.4M tokens a month), prepaid token packs, or your own Anthropic or OpenAI
-API key. Gitdog runs on Claude Opus 5.5, where each token counts as 2 Gitdog
+API key. Gitdog runs on Claude Opus 5.6, where each token counts as 2 Gitdog
 tokens, until 2027-01-17 15:00 UTC, and on GPT-6.2 Sol after that or when
 Claude credit runs out. Work on your own key never uses Gitdog tokens. See
 [AI models and pricing](docs/ai-models.md).

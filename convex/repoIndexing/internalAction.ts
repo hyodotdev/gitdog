@@ -271,7 +271,8 @@ export const getRepositoryFilesWithContent = internalAction({
  *
  * Race condition prevention:
  * - prepareIncrementalIndex mutation atomically checks status and sets to "pending"
- * - Only "completed" → "pending" transition is allowed
+ * - Only "completed" or "failed" → "pending" transitions are allowed, so a
+ *   failed index gets one attempt per push
  * - Convex mutations are serialized, so only one trigger can win
  */
 export const triggerIncrementalIndex = internalAction({
@@ -293,7 +294,7 @@ export const triggerIncrementalIndex = internalAction({
     console.log(`Incremental indexing triggered (reason: ${args.reason})`);
 
     // Atomically check status and set to "pending"
-    // Only "completed" status can transition - prevents race conditions
+    // Only a settled index can transition - prevents race conditions
     const prepareResult = await ctx.runMutation(
       internal.repoIndexing.mutation.prepareIncrementalIndex,
       {
@@ -302,6 +303,7 @@ export const triggerIncrementalIndex = internalAction({
         queueIfBusy: true,
         source: args.source,
         onlyIfIndexUsed: true,
+        allowFailedIndexRecovery: true,
       },
     );
 
@@ -371,7 +373,8 @@ export const dailySyncAllRepositories = internalAction({
     for (const repo of page.repositories) {
       try {
         // Push webhooks index every default-branch change; this daily pass
-        // only catches missed deliveries. An unchanged head costs two GitHub
+        // only catches missed deliveries and retries a failed index once a
+        // day. An unchanged head of a completed index costs two GitHub
         // requests and no database work, and a transient GitHub failure is
         // left for the next pass instead of forcing a blind reindex.
         const head = await fetchDefaultBranchHead({
@@ -391,6 +394,7 @@ export const dailySyncAllRepositories = internalAction({
           internal.repoIndexing.mutation.prepareIncrementalIndex,
           {
             repositoryId: repo._id,
+            allowFailedIndexRecovery: true,
             scheduleDelayMs: scheduled * 30_000,
             source: {
               commitSha: head.commitSha,

@@ -20,8 +20,8 @@ export const CLAUDE_API_ENDS_AT = Date.parse("2027-01-17T15:00:00Z");
 
 export const GENERATION_MODELS = {
   anthropic: {
-    modelId: "claude-opus-5-5",
-    name: "Claude Opus 5.5",
+    modelId: "claude-opus-5-6",
+    name: "Claude Opus 5.6",
     effort: "medium",
   },
   openai: {
@@ -58,6 +58,15 @@ export const CHAT_MODELS: Record<
     };
   }
 > = {
+  "claude-opus-5-6": {
+    name: "Claude Opus 5.6",
+    provider: "anthropic",
+    inputPer1M: 4,
+    outputPer1M: 20,
+    quotaWeight: 2,
+    cacheReadMultiplier: 0.05,
+  },
+  // Also a refusal fallback target for Opus 5.6, as are the two below it.
   "claude-opus-5-5": {
     name: "Claude Opus 5.5",
     provider: "anthropic",
@@ -66,7 +75,7 @@ export const CHAT_MODELS: Record<
     quotaWeight: 2,
     cacheReadMultiplier: 0.05,
   },
-  // Refusal fallback targets for Opus 5.5, priced only for recorded cost.
+  // Priced only for recorded cost.
   "claude-opus-5": {
     name: "Claude Opus 5",
     provider: "anthropic",
@@ -81,8 +90,25 @@ export const CHAT_MODELS: Record<
     outputPer1M: 25,
     quotaWeight: 2.5,
   },
+  "claude-sonnet-5-6": {
+    name: "Claude Sonnet 5.6",
+    provider: "anthropic",
+    inputPer1M: 2,
+    outputPer1M: 10,
+    quotaWeight: 1,
+    cacheReadMultiplier: 0.05,
+  },
   "claude-sonnet-5-5": {
     name: "Claude Sonnet 5.5",
+    provider: "anthropic",
+    inputPer1M: 2,
+    outputPer1M: 10,
+    quotaWeight: 1,
+    cacheReadMultiplier: 0.05,
+  },
+  // Priced only as a refusal fallback target for the Sonnet models above.
+  "claude-sonnet-5": {
+    name: "Claude Sonnet 5",
     provider: "anthropic",
     inputPer1M: 2,
     outputPer1M: 10,
@@ -120,6 +146,7 @@ export const CHAT_MODELS: Record<
     inputPer1M: 2,
     outputPer1M: 10,
     quotaWeight: 1,
+    cacheReadMultiplier: 0.05,
     longContext: {
       inputTokens: 272_000,
       inputMultiplier: 2,
@@ -213,13 +240,15 @@ function userKeyOption(
  * think for longer, such as Fable 5.1 or xhigh and max effort, are left out.
  */
 export const USER_KEY_MODELS: Record<"anthropic" | "openai", UserKeyModel[]> = {
+  // Keys saved without a chosen model were checked against the first entry,
+  // so a newer model is added below it instead of taking its place.
   anthropic: [
     userKeyOption("claude-opus-5-5", "medium"),
+    userKeyOption("claude-opus-5-6", "medium"),
+    userKeyOption("claude-sonnet-5-6", "medium"),
     userKeyOption("claude-sonnet-5-5", "high"),
     userKeyOption("claude-haiku-5-5", "medium"),
   ],
-  // Keys saved before GPT-6.2 Sol were checked against 6.1 and store no
-  // model, so 6.1 stays the default they resolve to.
   openai: [
     userKeyOption("gpt-6.1-sol", "high"),
     userKeyOption("gpt-6.2-sol", "high"),
@@ -283,7 +312,7 @@ export function getReservationQuotaWeight(now: number = Date.now()): number {
 export const TOKEN_LIMITS = {
   // One-time trial credit granted on sign-in (stored as prepaid tokens).
   // Enough for a few issue and discussion replies and small pull request
-  // reviews; Opus 5.5 counts twice. Large PRs are reviewed in batches that
+  // reviews; Opus 5.6 counts twice. Large PRs are reviewed in batches that
   // each hold reviewBatchTokenEstimate() (200K at Opus's weight) up front,
   // so a trial alone cannot start one; the owner's own key has no such limit.
   TRIAL_TOKENS: 100_000,

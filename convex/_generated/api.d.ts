@@ -19,7 +19,6 @@ import type * as _ai_issueFormatting_prompts from "../_ai/issueFormatting/prompt
 import type * as _ai_issueFormatting_types from "../_ai/issueFormatting/types.js";
 import type * as _ai_issueFormatting_workflow from "../_ai/issueFormatting/workflow.js";
 import type * as _ai_learning_extractLearning from "../_ai/learning/extractLearning.js";
-import type * as _ai_learning_fetchLinkContent from "../_ai/learning/fetchLinkContent.js";
 import type * as _ai_learning_prompts from "../_ai/learning/prompts.js";
 import type * as _ai_legacyEmbeddings from "../_ai/legacyEmbeddings.js";
 import type * as _ai_legalAttestation from "../_ai/legalAttestation.js";
@@ -62,6 +61,7 @@ import type * as github_accessVerification from "../github/accessVerification.js
 import type * as github_accessVerificationResult from "../github/accessVerificationResult.js";
 import type * as github_action from "../github/action.js";
 import type * as github_botIdentity from "../github/botIdentity.js";
+import type * as github_deferredEvents from "../github/deferredEvents.js";
 import type * as github_helpers from "../github/helpers.js";
 import type * as github_installationAccess from "../github/installationAccess.js";
 import type * as github_internalMutation from "../github/internalMutation.js";
@@ -178,6 +178,7 @@ import type * as ticketActions_internalAction from "../ticketActions/internalAct
 import type * as ticketActions_internalMutation from "../ticketActions/internalMutation.js";
 import type * as ticketActions_internalQuery from "../ticketActions/internalQuery.js";
 import type * as ticketActions_limitNotice from "../ticketActions/limitNotice.js";
+import type * as ticketActions_ownFormat from "../ticketActions/ownFormat.js";
 import type * as ticketActions_query from "../ticketActions/query.js";
 import type * as tickets_internalAction from "../tickets/internalAction.js";
 import type * as tickets_internalMutation from "../tickets/internalMutation.js";
@@ -218,7 +219,6 @@ declare const fullApi: ApiFromModules<{
   "_ai/issueFormatting/types": typeof _ai_issueFormatting_types;
   "_ai/issueFormatting/workflow": typeof _ai_issueFormatting_workflow;
   "_ai/learning/extractLearning": typeof _ai_learning_extractLearning;
-  "_ai/learning/fetchLinkContent": typeof _ai_learning_fetchLinkContent;
   "_ai/learning/prompts": typeof _ai_learning_prompts;
   "_ai/legacyEmbeddings": typeof _ai_legacyEmbeddings;
   "_ai/legalAttestation": typeof _ai_legalAttestation;
@@ -261,6 +261,7 @@ declare const fullApi: ApiFromModules<{
   "github/accessVerificationResult": typeof github_accessVerificationResult;
   "github/action": typeof github_action;
   "github/botIdentity": typeof github_botIdentity;
+  "github/deferredEvents": typeof github_deferredEvents;
   "github/helpers": typeof github_helpers;
   "github/installationAccess": typeof github_installationAccess;
   "github/internalMutation": typeof github_internalMutation;
@@ -377,6 +378,7 @@ declare const fullApi: ApiFromModules<{
   "ticketActions/internalMutation": typeof ticketActions_internalMutation;
   "ticketActions/internalQuery": typeof ticketActions_internalQuery;
   "ticketActions/limitNotice": typeof ticketActions_limitNotice;
+  "ticketActions/ownFormat": typeof ticketActions_ownFormat;
   "ticketActions/query": typeof ticketActions_query;
   "tickets/internalAction": typeof tickets_internalAction;
   "tickets/internalMutation": typeof tickets_internalMutation;

@@ -261,7 +261,7 @@ export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
         passReads,
       );
       candidateCount = candidates.length;
-      for (const item of rejected) {
+      for (const { item } of rejected) {
         const path = findingPath(item);
         for (const file of files)
           if (path === undefined || file.filename === path)

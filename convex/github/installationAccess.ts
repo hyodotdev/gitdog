@@ -69,3 +69,17 @@ export function isGitHubInstallationReconciliationPending(
     installation.repositoryAccessReconciliationPhase !== undefined
   );
 }
+
+/** Repositories are being removed, and an access sweep follows. */
+export function isGitHubRepositoryRemovalPending(
+  installation: InstallationAccessState | null | undefined,
+): boolean {
+  return (
+    installation !== null &&
+    installation !== undefined &&
+    installation.repositoryRemovalPendingAt !== undefined &&
+    installation.accessSuspendedAt === undefined &&
+    installation.repositoryAccessRemovalPhase === undefined &&
+    installation.repositoryAccessReconciliationFailure === undefined
+  );
+}

@@ -29,9 +29,10 @@ export function toPublicTicket(ticket: Doc<"tickets">) {
 }
 
 const PENDING_ACTIONS_PER_TICKET = 100;
-// listPendingApproval probes each open ticket once, so this stays well under
-// the number of index ranges a single query may read.
-const PENDING_APPROVAL_TICKET_SCAN_LIMIT = 1000;
+// Most tickets one query reads when no index covers its filter. Pending
+// approvals probe each open ticket once, so this also stays well under the
+// number of index ranges a single query may read.
+const FILTERED_TICKET_SCAN_LIMIT = 1000;
 
 /** The user's tickets, newest first, narrowed by index where one exists. */
 function ticketsByNewest(
@@ -114,7 +115,8 @@ function pendingApprovalActions(
 /**
  * The user's tickets, newest first. Reading stops one match past the
  * requested page, so the result says whether more tickets exist instead of
- * counting them all.
+ * counting them all. scanLimited says that older tickets were left unread
+ * before the page was full.
  */
 export async function listTicketPage(
   ctx: Pick<QueryCtx, "db">,
@@ -124,12 +126,21 @@ export async function listTicketPage(
   const limit = args.limit ?? 20;
   const offset = args.offset ?? 0;
 
+  const scanLimit =
+    args.search || args.ticketType
+      ? FILTERED_TICKET_SCAN_LIMIT
+      : MAX_COLLECT_LIMIT;
+
   const matching: Doc<"tickets">[] = [];
   let scanned = 0;
+  let scanLimited = false;
   for await (const ticket of ticketsByNewest(ctx, userId, args)) {
-    if (matchesTicketFilters(ticket, args)) matching.push(ticket);
-    if (matching.length > offset + limit || ++scanned >= MAX_COLLECT_LIMIT)
+    if (scanned++ >= scanLimit) {
+      scanLimited = true;
       break;
+    }
+    if (matchesTicketFilters(ticket, args)) matching.push(ticket);
+    if (matching.length > offset + limit) break;
   }
 
   // Only pending approvals are counted. Reading every action of a listed
@@ -146,7 +157,7 @@ export async function listTicketPage(
     }),
   );
 
-  return { items, hasMore: matching.length > offset + limit };
+  return { items, hasMore: matching.length > offset + limit, scanLimited };
 }
 
 /** List tickets for the current user (see listTicketPage). */
@@ -168,7 +179,7 @@ export const list = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      return { items: [], hasMore: false };
+      return { items: [], hasMore: false, scanLimited: false };
     }
     return await listTicketPage(ctx, userId, args);
   },
@@ -213,7 +224,10 @@ export const getById = query({
   },
 });
 
-/** The user's open tickets that wait for an approval, newest first. */
+/**
+ * The user's open tickets that wait for an approval, newest first. With
+ * scanLimited, older open tickets were not checked and total is a minimum.
+ */
 export async function listPendingApprovalPage(
   ctx: Pick<QueryCtx, "db">,
   userId: Id<"users">,
@@ -225,10 +239,11 @@ export async function listPendingApprovalPage(
   const openTickets = await ticketsByNewest(ctx, userId, {
     githubRepo: args.githubRepo,
     status: "open",
-  }).take(PENDING_APPROVAL_TICKET_SCAN_LIMIT);
-  const candidates = openTickets.filter((ticket) =>
-    matchesTicketFilters(ticket, args),
-  );
+  }).take(FILTERED_TICKET_SCAN_LIMIT + 1);
+  const scanLimited = openTickets.length > FILTERED_TICKET_SCAN_LIMIT;
+  const candidates = openTickets
+    .slice(0, FILTERED_TICKET_SCAN_LIMIT)
+    .filter((ticket) => matchesTicketFilters(ticket, args));
 
   // One existence check per open ticket; the pending actions themselves
   // are only loaded for the requested page.
@@ -254,7 +269,7 @@ export async function listPendingApprovalPage(
     }),
   );
 
-  return { items, total: pendingTickets.length };
+  return { items, total: pendingTickets.length, scanLimited };
 }
 
 /**
@@ -277,7 +292,7 @@ export const listPendingApproval = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
-      return { items: [], total: 0 };
+      return { items: [], total: 0, scanLimited: false };
     }
     return await listPendingApprovalPage(ctx, userId, args);
   },

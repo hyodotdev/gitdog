@@ -383,7 +383,7 @@ function parseTypeScript(
 
       // Find end of function/class (matching braces)
       let braceCount = 0;
-      let endLine = i;
+      let endLine = i + 1;
       let started = false;
 
       for (let j = i; j < lines.length; j++) {

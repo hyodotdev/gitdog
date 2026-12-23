@@ -3,6 +3,7 @@ import {
   getConfiguredGitHubAppSlug,
   getGitdogMentionNames,
   isGitdogBot,
+  isGitdogBotAuthor,
 } from "./botIdentity";
 import { withoutQuotesAndCode } from "../_utils/markdown";
 
@@ -34,6 +35,62 @@ export class GitHubAppRateLimitError extends Error {
     super(`${operation} was rate limited by GitHub (HTTP ${status})`);
     this.name = "GitHubAppRateLimitError";
   }
+}
+
+/**
+ * GitHub answered that it will not accept this request, however often it is
+ * sent, and wrote nothing. A timeout, a rate limit or a server error is never
+ * one: the request may have gone through or may work later.
+ */
+export class GitHubRefusalError extends Error {
+  constructor(
+    message: string,
+    /** The issue, discussion or comment no longer exists. */
+    readonly isGone: boolean,
+  ) {
+    super(message);
+  }
+}
+
+// GitHub also answers its abuse limits with a 403 or 422 without any header.
+const TEMPORARY_REFUSAL_PATTERN = /rate limit|abuse|too quickly|spam/i;
+
+async function readRestFailure(
+  operation: string,
+  response: Response,
+): Promise<Error> {
+  const body = await response.text().catch(() => null);
+  const message = `${operation} (HTTP ${response.status})`;
+  const refused =
+    [403, 404, 410, 422].includes(response.status) &&
+    getGitHubAppRateLimitRetryAt(response) === null &&
+    body !== null &&
+    !TEMPORARY_REFUSAL_PATTERN.test(body);
+  return refused
+    ? new GitHubRefusalError(message, [404, 410].includes(response.status))
+    : new Error(message);
+}
+
+type GitHubGraphQlError = { message: string; type?: string };
+
+function readGraphQlFailure(
+  message: string,
+  errors: GitHubGraphQlError[],
+): Error {
+  const refused =
+    errors.length > 0 &&
+    errors.every(
+      (error) =>
+        ["FORBIDDEN", "NOT_FOUND", "UNPROCESSABLE"].includes(
+          error.type ?? "",
+        ) && !TEMPORARY_REFUSAL_PATTERN.test(error.message),
+    );
+  return refused
+    ? new GitHubRefusalError(
+        message,
+        errors.every((error) => error.type === "NOT_FOUND"),
+      )
+    : new Error(message);
 }
 
 // Requests here may be retried, so each body must be safe to send twice.
@@ -495,31 +552,119 @@ export async function getGitHubInstallationAccessState(
   }
 }
 
-export type InstallationOwnerAccess = "granted" | "denied" | "unknown";
+/** What GitHub says an account may do in one repository. */
+export type RepositoryWriteAccess =
+  | "granted"
+  | "denied"
+  // The installation token cannot see the repository.
+  | "missing"
+  // GitHub did not answer: never a reason to pause, nor to let anyone in.
+  | "unknown";
 
-/** The permission GitHub reports, or null when it cannot see the repository. */
-async function readCollaboratorPermission(
+const REPOSITORY_ACCESS_CONCURRENCY = 10;
+
+/**
+ * The current login of an account. Logins change; the numeric account ID an
+ * installation is bound to does not.
+ */
+export async function readGitHubLogin(
+  token: string,
+  githubAccountId: string,
+): Promise<string> {
+  const account = await fetchGitHubAppJsonWithRetry<{ login?: unknown }>(
+    `https://api.github.com/user/${encodeURIComponent(githubAccountId)}`,
+    token,
+    "GitHub installation owner lookup",
+  );
+  if (typeof account.login !== "string" || account.login === "") {
+    throw new Error("GitHub installation owner lookup returned invalid data");
+  }
+  return account.login;
+}
+
+async function readCollaboratorAccess(
   token: string,
   githubRepo: string,
   login: string,
-): Promise<unknown> {
+): Promise<RepositoryWriteAccess> {
   const [owner, repo] = githubRepo.split("/");
   try {
-    const data = await fetchGitHubAppJsonWithRetry<{ permission?: unknown }>(
+    const { permission } = await fetchGitHubAppJsonWithRetry<{
+      permission?: unknown;
+    }>(
       `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo ?? "")}/collaborators/${encodeURIComponent(login)}/permission`,
       token,
       "GitHub installation owner permission lookup",
     );
-    return data.permission;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("HTTP 404")) {
-      return null;
+    switch (permission) {
+      case "admin":
+      case "write":
+        return "granted";
+      case "read":
+      case "none":
+        return "denied";
+      default:
+        return "unknown";
     }
-    throw error;
+  } catch (error) {
+    return error instanceof Error && error.message.includes("HTTP 404")
+      ? "missing"
+      : "unknown";
   }
 }
 
-async function readFirstInstallationRepository(
+/**
+ * Ask GitHub whether an account can write to each repository, using the
+ * Metadata permission every installation has. One request per repository, a
+ * few at a time; the answers keep the order of `githubRepos`.
+ */
+export async function readRepositoryWriteAccess(
+  token: string,
+  login: string,
+  githubRepos: string[],
+): Promise<RepositoryWriteAccess[]> {
+  const access: RepositoryWriteAccess[] = [];
+  for (
+    let index = 0;
+    index < githubRepos.length;
+    index += REPOSITORY_ACCESS_CONCURRENCY
+  ) {
+    access.push(
+      ...(await Promise.all(
+        githubRepos
+          .slice(index, index + REPOSITORY_ACCESS_CONCURRENCY)
+          .map((githubRepo) =>
+            readCollaboratorAccess(token, githubRepo, login),
+          ),
+      )),
+    );
+  }
+  return access;
+}
+
+/**
+ * Whether the account that installed the app can write to each repository. An
+ * organization installation also reaches repositories that account cannot; a
+ * personal one holds only the account's own.
+ */
+export async function readInstallerWriteAccess(
+  token: string,
+  installation: { targetType: string; ownerGithubAccountId: string },
+  githubRepos: string[],
+): Promise<RepositoryWriteAccess[]> {
+  if (githubRepos.length === 0 || installation.targetType === "User") {
+    return githubRepos.map(() => "granted");
+  }
+  let login: string;
+  try {
+    login = await readGitHubLogin(token, installation.ownerGithubAccountId);
+  } catch {
+    return githubRepos.map(() => "unknown");
+  }
+  return await readRepositoryWriteAccess(token, login, githubRepos);
+}
+
+export async function readFirstInstallationRepository(
   token: string,
 ): Promise<string | null> {
   const data = await fetchGitHubAppJsonWithRetry<{ repositories?: unknown }>(
@@ -537,58 +682,6 @@ async function readFirstInstallationRepository(
   return typeof fullName === "string" && fullName.split("/").length === 2
     ? fullName
     : null;
-}
-
-/**
- * Ask GitHub whether the account an organization installation is bound to can
- * still write to one of its repositories, using the Metadata permission every
- * installation has. Only a permission GitHub returns is an answer: any failed
- * request is "unknown", so an outage or rate limit never pauses an
- * installation.
- */
-export async function getInstallationOwnerAccess(
-  token: string,
-  ownerGithubAccountId: string,
-  githubRepo: string | null,
-): Promise<InstallationOwnerAccess> {
-  try {
-    // Logins change; the numeric account ID the installation was bound to
-    // does not.
-    const owner = await fetchGitHubAppJsonWithRetry<{ login?: unknown }>(
-      `https://api.github.com/user/${encodeURIComponent(ownerGithubAccountId)}`,
-      token,
-      "GitHub installation owner lookup",
-    );
-    if (typeof owner.login !== "string" || owner.login === "") {
-      return "unknown";
-    }
-
-    let permission =
-      githubRepo === null
-        ? null
-        : await readCollaboratorPermission(token, githubRepo, owner.login);
-    if (permission === null) {
-      // Nothing is connected, or the connected repository left the
-      // installation: any repository it still reaches answers the question.
-      const fallbackRepo = await readFirstInstallationRepository(token);
-      permission =
-        fallbackRepo === null
-          ? null
-          : await readCollaboratorPermission(token, fallbackRepo, owner.login);
-    }
-    switch (permission) {
-      case "admin":
-      case "write":
-        return "granted";
-      case "read":
-      case "none":
-        return "denied";
-      default:
-        return "unknown";
-    }
-  } catch {
-    return "unknown";
-  }
 }
 
 export type GitHubTreeItem = {
@@ -621,8 +714,7 @@ export async function addIssueComment(
   );
 
   if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error(`Failed to add issue comment (HTTP ${response.status})`);
+    throw await readRestFailure("Failed to add issue comment", response);
   }
 
   const data = (await response.json()) as { id: number };
@@ -706,8 +798,7 @@ export async function updateIssue(
   );
 
   if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error(`Failed to update GitHub issue (HTTP ${response.status})`);
+    throw await readRestFailure("Failed to update GitHub issue", response);
   }
 }
 
@@ -852,9 +943,9 @@ export async function findIssueCommentByExecutionMarker(
   const fetchPage = async (page: number) => {
     const response = await fetchGitHubApi(pageUrl(page), { headers });
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error(
-        `Failed to reconcile issue comments (HTTP ${response.status})`,
+      throw await readRestFailure(
+        "Failed to reconcile issue comments",
+        response,
       );
     }
     return {
@@ -924,8 +1015,7 @@ export async function getIssue(
   );
 
   if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error(`Failed to get issue (HTTP ${response.status})`);
+    throw await readRestFailure("Failed to get issue", response);
   }
 
   const data = (await response.json()) as {
@@ -1282,10 +1372,13 @@ export async function findDiscussionCommentByExecutionMarker(
     }
     const payload = (await response.json()) as {
       data?: T;
-      errors?: Array<{ message: string }>;
+      errors?: GitHubGraphQlError[];
     };
     if (payload.errors?.length || !payload.data) {
-      throw new Error("Failed to reconcile discussion comments");
+      throw readGraphQlFailure(
+        "Failed to reconcile discussion comments",
+        payload.errors ?? [],
+      );
     }
     return payload.data;
   };
@@ -1293,7 +1386,7 @@ export async function findDiscussionCommentByExecutionMarker(
   type MarkerNode = {
     id: string;
     body: string;
-    author: { login: string } | null;
+    author: { __typename: string; login: string } | null;
   };
   type MarkerConnection = {
     nodes: MarkerNode[];
@@ -1304,7 +1397,7 @@ export async function findDiscussionCommentByExecutionMarker(
       .reverse()
       .find(
         (comment) =>
-          isGitdogBot(comment.author?.login) && comment.body.includes(marker),
+          isGitdogBotAuthor(comment.author) && comment.body.includes(marker),
       );
 
   let rootCommentNodeId: string | undefined;
@@ -1323,7 +1416,10 @@ export async function findDiscussionCommentByExecutionMarker(
       { id: replyToCommentNodeId },
     );
     if (!target.node) {
-      throw new Error("Discussion reply target no longer exists");
+      throw new GitHubRefusalError(
+        "Discussion reply target no longer exists",
+        true,
+      );
     }
     rootCommentNodeId = target.node.replyTo?.id ?? target.node.id;
   }
@@ -1339,7 +1435,7 @@ export async function findDiscussionCommentByExecutionMarker(
           node(id: $id) {
             ... on DiscussionComment {
               replies(last: 100, before: $before) {
-                nodes { id body author { login } }
+                nodes { id body author { __typename login } }
                 pageInfo { hasPreviousPage startCursor }
               }
             }
@@ -1363,7 +1459,7 @@ export async function findDiscussionCommentByExecutionMarker(
           repository(owner: $owner, name: $repo) {
             discussion(number: $number) {
               comments(last: 100, before: $before) {
-                nodes { id body author { login } }
+                nodes { id body author { __typename login } }
                 pageInfo { hasPreviousPage startCursor }
               }
             }
@@ -1430,11 +1526,11 @@ async function getDiscussionNodeId(
         };
       };
     };
-    errors?: Array<{ message: string }>;
+    errors?: GitHubGraphQlError[];
   };
 
   if (data.errors) {
-    throw new Error("Unable to access discussion");
+    throw readGraphQlFailure("Unable to access discussion", data.errors);
   }
 
   if (!data.data?.repository?.discussion?.id) {
@@ -1514,10 +1610,10 @@ export async function getDiscussion(
         } | null;
       } | null;
     };
-    errors?: Array<{ message: string }>;
+    errors?: GitHubGraphQlError[];
   };
   if (data.errors?.length) {
-    throw new Error("Unable to read discussion");
+    throw readGraphQlFailure("Unable to read discussion", data.errors);
   }
 
   const discussion = data.data?.repository?.discussion;
@@ -1566,7 +1662,7 @@ export async function getDiscussionComment(
 
   const data = (await response.json()) as {
     data?: { node?: { id: string; body: string } | null };
-    errors?: Array<{ message: string }>;
+    errors?: GitHubGraphQlError[];
   };
   if (data.errors?.length) {
     throw new Error("Failed to get discussion comment");
@@ -1629,11 +1725,11 @@ export async function updateDiscussion(
 
   const data = (await response.json()) as {
     data?: unknown;
-    errors?: Array<{ message: string }>;
+    errors?: GitHubGraphQlError[];
   };
 
   if (data.errors) {
-    throw new Error("Unable to update discussion");
+    throw readGraphQlFailure("Unable to update discussion", data.errors);
   }
 }
 
@@ -1690,11 +1786,11 @@ export async function addDiscussionComment(
         };
       };
     };
-    errors?: Array<{ message: string }>;
+    errors?: GitHubGraphQlError[];
   };
 
-  if (data.errors) {
-    throw new Error("Unable to add discussion comment");
+  if (data.errors && !data.data?.addDiscussionComment?.comment) {
+    throw readGraphQlFailure("Unable to add discussion comment", data.errors);
   }
 
   if (!data.data?.addDiscussionComment?.comment?.id) {
@@ -1815,11 +1911,11 @@ export async function addDiscussionReply(
         };
       };
     };
-    errors?: Array<{ message: string }>;
+    errors?: GitHubGraphQlError[];
   };
 
-  if (data.errors) {
-    throw new Error("Unable to add discussion reply");
+  if (data.errors && !data.data?.addDiscussionComment?.comment) {
+    throw readGraphQlFailure("Unable to add discussion reply", data.errors);
   }
 
   if (!data.data?.addDiscussionComment?.comment?.id) {

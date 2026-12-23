@@ -868,6 +868,15 @@ test("account sync confirms instead of printing null", async () => {
   assert.match(ui.messages.at(-1), /Your Gitdog profile is ready/);
 });
 
+test("a list of only the newest tickets says so", (t) => {
+  const notices = [];
+  t.mock.method(process.stdout, "write", () => true);
+  t.mock.method(process.stderr, "write", (text) => notices.push(text));
+  new Ui(false).output({ items: [], hasMore: false, scanLimited: true });
+  t.mock.restoreAll();
+  assert.match(notices.join(""), /Only your newest tickets were checked/);
+});
+
 test("a confirmation that cannot be asked names --yes", async (t) => {
   await assert.rejects(
     new Ui(true).confirm("Revoke project API key abc?"),

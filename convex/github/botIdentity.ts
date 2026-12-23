@@ -48,3 +48,18 @@ export function isGitdogBot(
   const slug = getConfiguredGitHubAppSlug(configuredSlug);
   return Boolean(login && slug && login.toLowerCase() === `${slug}[bot]`);
 }
+
+/**
+ * The same check for a GraphQL author. GraphQL names an App without the
+ * "[bot]" suffix REST adds, so the account type has to rule out a user who
+ * took the App's name.
+ */
+export function isGitdogBotAuthor(
+  author: { __typename: string; login: string } | null | undefined,
+  configuredSlug?: string,
+): boolean {
+  return (
+    author?.__typename === "Bot" &&
+    isGitdogBot(`${author.login.replace(/\[bot\]$/i, "")}[bot]`, configuredSlug)
+  );
+}

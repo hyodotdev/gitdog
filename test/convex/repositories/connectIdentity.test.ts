@@ -20,6 +20,20 @@ let mockedToken: MockedFunction<
 
 const originalAppId = process.env.GITHUB_APP_ID;
 const originalPrivateKey = process.env.GITHUB_APP_PRIVATE_KEY;
+const originalFetch = globalThis.fetch;
+
+/** Answer the owner lookups of an organization installation. */
+function mockOwnerPermission(permission: () => Response) {
+  const requestedPaths: string[] = [];
+  globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+    const { pathname } = new URL(input.toString());
+    requestedPaths.push(pathname);
+    return pathname === "/user/verified-owner"
+      ? Response.json({ login: "renamed-owner" })
+      : permission();
+  }) as typeof fetch;
+  return requestedPaths;
+}
 
 const createRepository = internalMutation({
   args: {
@@ -88,6 +102,7 @@ const modules = {
 
 async function insertVerifiedInstallation(
   t: ReturnType<typeof convexTest>,
+  targetType: "Organization" | "User" = "Organization",
 ): Promise<Id<"users">> {
   return await t.run(async (ctx) => {
     const userId = await ctx.db.insert("users", {});
@@ -98,12 +113,58 @@ async function insertVerifiedInstallation(
       ownerGithubAccountId: "verified-owner",
       ownershipVerifiedAt: now,
       accountLogin: "owner",
-      accountType: "Organization",
-      targetType: "Organization",
+      accountType: targetType,
+      targetType,
       createdAt: now,
       updatedAt: now,
     });
     return userId;
+  });
+}
+
+async function insertReconnectTarget(
+  t: ReturnType<typeof convexTest>,
+  userId: Id<"users">,
+): Promise<Id<"repositories">> {
+  return await t.run(async (ctx) => {
+    const now = Date.now();
+    return await ctx.db.insert("repositories", {
+      indexSyncPending: false,
+      indexVersion: 1,
+      indexStatus: "completed",
+      indexProgressAt: Date.now(),
+      ragStatus: "completed",
+      ragTotalChunks: 0,
+      ragIndexedChunks: 0,
+      ragFailedChunks: 0,
+      userId,
+      installationId: 123,
+      githubRepositoryId: 457,
+      githubRepo: "owner/old-name",
+      githubRepoKey: "owner/old-name",
+      name: "old-name",
+      githubUrl: "https://github.com/owner/old-name",
+      isActive: false,
+      githubAccessRevokedAt: now,
+      isActiveBeforeAccessRevocation: true,
+      githubInstallationReconnectRequired: true,
+      settings: {
+        issueAssistantEnabled: true,
+        autoFormatIssue: true,
+        autoAnswerQuestions: true,
+        tagMaintainersForCodeChanges: true,
+        requireApproval: false,
+        discussionAssistantEnabled: true,
+        autoFormatDiscussion: true,
+        autoAnswerDiscussionQuestions: true,
+        tagMaintainersForDiscussionCodeChanges: true,
+        requireApprovalForDiscussions: false,
+      },
+      monthlyActions: 0,
+      lastResetAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
   });
 }
 
@@ -119,9 +180,11 @@ beforeEach(() => {
     githubHelpers,
     "fetchGitHubAppJsonWithRetry",
   ) as MockedFunction<typeof githubHelpers.fetchGitHubAppJsonWithRetry>;
+  mockOwnerPermission(() => Response.json({ permission: "admin" }));
 });
 
 afterEach(() => {
+  globalThis.fetch = originalFetch;
   if (originalAppId === undefined) {
     delete process.env.GITHUB_APP_ID;
   } else {
@@ -253,46 +316,7 @@ describe("repository connection identity", () => {
   it("accepts an owned installation reconnect target before the live identity lookup", async () => {
     const t = convexTest(schema, modules);
     const userId = await insertVerifiedInstallation(t);
-    const reconnectRepositoryId = await t.run(async (ctx) => {
-      const now = Date.now();
-      return await ctx.db.insert("repositories", {
-        indexSyncPending: false,
-        indexVersion: 1,
-        indexStatus: "completed",
-        indexProgressAt: Date.now(),
-        ragStatus: "completed",
-        ragTotalChunks: 0,
-        ragIndexedChunks: 0,
-        ragFailedChunks: 0,
-        userId,
-        installationId: 123,
-        githubRepositoryId: 457,
-        githubRepo: "owner/old-name",
-        githubRepoKey: "owner/old-name",
-        name: "old-name",
-        githubUrl: "https://github.com/owner/old-name",
-        isActive: false,
-        githubAccessRevokedAt: now,
-        isActiveBeforeAccessRevocation: true,
-        githubInstallationReconnectRequired: true,
-        settings: {
-          issueAssistantEnabled: true,
-          autoFormatIssue: true,
-          autoAnswerQuestions: true,
-          tagMaintainersForCodeChanges: true,
-          requireApproval: false,
-          discussionAssistantEnabled: true,
-          autoFormatDiscussion: true,
-          autoAnswerDiscussionQuestions: true,
-          tagMaintainersForDiscussionCodeChanges: true,
-          requireApprovalForDiscussions: false,
-        },
-        monthlyActions: 0,
-        lastResetAt: now,
-        createdAt: now,
-        updatedAt: now,
-      });
-    });
+    const reconnectRepositoryId = await insertReconnectTarget(t, userId);
     mockedFetch.mockResolvedValue({
       id: 457,
       full_name: "owner/new-name",
@@ -364,5 +388,111 @@ describe("repository connection identity", () => {
       }),
     ).rejects.toThrow("Repository reconnect target is not available");
     expect(mockedToken).not.toHaveBeenCalled();
+  });
+
+  describe("organization installation write access", () => {
+    const repositoryMetadata = {
+      id: 457,
+      full_name: "owner/payroll",
+      name: "payroll",
+      html_url: "https://github.com/owner/payroll",
+      stargazers_count: 0,
+    };
+
+    it("asks GitHub about the installer's current login on the exact repository", async () => {
+      const t = convexTest(schema, modules);
+      const userId = await insertVerifiedInstallation(t);
+      mockedFetch.mockResolvedValue(repositoryMetadata);
+      const requestedPaths = mockOwnerPermission(() =>
+        Response.json({ permission: "write" }),
+      );
+
+      await expect(
+        (await asUser(t, userId)).action(
+          api.repositories.action.createAndIndex,
+          { installationId: 123, githubRepositoryId: 457 },
+        ),
+      ).resolves.toEqual(expect.any(String));
+      expect(requestedPaths).toEqual([
+        "/user/verified-owner",
+        "/repos/owner/payroll/collaborators/renamed-owner/permission",
+      ]);
+    });
+
+    it.each([
+      [
+        "read access",
+        () => Response.json({ permission: "read" }),
+        "REPOSITORY_WRITE_REQUIRED",
+      ],
+      [
+        "no access",
+        () => Response.json({ permission: "none" }),
+        "REPOSITORY_WRITE_REQUIRED",
+      ],
+      [
+        "a server error",
+        () => new Response(null, { status: 500 }),
+        "REPOSITORY_ACCESS_UNCONFIRMED",
+      ],
+      [
+        "a rate limit",
+        () =>
+          new Response(null, { status: 429, headers: { "retry-after": "0" } }),
+        "REPOSITORY_ACCESS_UNCONFIRMED",
+      ],
+      [
+        "a 404",
+        () => new Response(null, { status: 404 }),
+        "REPOSITORY_ACCESS_UNCONFIRMED",
+      ],
+      [
+        "an unrecognized permission",
+        () => Response.json({ permission: "" }),
+        "REPOSITORY_ACCESS_UNCONFIRMED",
+      ],
+    ])(
+      "refuses to connect or reconnect on %s",
+      async (_name, permission, code) => {
+        const t = convexTest(schema, modules);
+        const userId = await insertVerifiedInstallation(t);
+        mockedFetch.mockResolvedValue(repositoryMetadata);
+        mockOwnerPermission(permission);
+        const identity = await asUser(t, userId);
+
+        await expect(
+          identity.action(api.repositories.action.createAndIndex, {
+            installationId: 123,
+            githubRepositoryId: 457,
+          }),
+        ).rejects.toMatchObject({ data: { code } });
+        const reconnectRepositoryId = await insertReconnectTarget(t, userId);
+        await expect(
+          identity.action(api.repositories.action.createAndIndex, {
+            installationId: 123,
+            githubRepositoryId: 457,
+            reconnectRepositoryId,
+          }),
+        ).rejects.toMatchObject({ data: { code } });
+
+        expect(
+          await t.run(async (ctx) => ctx.db.query("repositories").collect()),
+        ).toMatchObject([{ _id: reconnectRepositoryId, isActive: false }]);
+      },
+    );
+
+    it("does not ask about a personal installation, which is the account's own", async () => {
+      const t = convexTest(schema, modules);
+      const userId = await insertVerifiedInstallation(t, "User");
+      mockedFetch.mockResolvedValue(repositoryMetadata);
+
+      await expect(
+        (await asUser(t, userId)).action(
+          api.repositories.action.createAndIndex,
+          { installationId: 123, githubRepositoryId: 457 },
+        ),
+      ).resolves.toEqual(expect.any(String));
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
   });
 });

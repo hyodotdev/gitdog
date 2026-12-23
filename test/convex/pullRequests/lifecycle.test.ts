@@ -8,6 +8,7 @@ import { internal, api } from "../../../convex/_generated/api";
 import * as helpers from "../../../convex/github/helpers";
 import * as repositoryIdentity from "../../../convex/github/repositoryIdentity";
 import * as pullRequestGitHub from "../../../convex/pullRequests/github";
+import { handlePullRequestEvent } from "../../../convex/pullRequests/webhook";
 import * as reviewWorkflow from "../../../convex/pullRequests/workflow";
 import * as subscriptionQueries from "../../../convex/subscriptions/internalQuery";
 import {
@@ -656,7 +657,7 @@ describe("review commands", () => {
       ],
       [
         "an oversized pull request without a retry hint",
-        "Review covers at most 300 changed files; split this PR for complete coverage",
+        "Review covers fewer than 300 changed files; split this PR for complete coverage",
         "too large to review completely. Split it",
         "try again",
       ],
@@ -1342,7 +1343,7 @@ describe("PR review durable lifecycle", () => {
       ).toMatchObject({
         status: "failed",
         errorMessage:
-          "Review covers at most 300 changed files; split this PR for complete coverage",
+          "Review covers fewer than 300 changed files; split this PR for complete coverage",
         reviewFailureKind: "too_large",
       });
     });
@@ -1481,13 +1482,34 @@ describe("PR review durable lifecycle", () => {
       filesRead: [],
     });
     await f.t.finishAllScheduledFunctions(() => {});
+    // The deadline of the run that wrote it must not observe the push either.
+    await f.t.mutation(internal.pullRequests.internalMutation.expire, {
+      actionId,
+    });
     expect((await f.t.run((ctx) => ctx.db.get(actionId)))?.status).toBe(
       "pending_approval",
     );
     expect(
       await f.t.run((ctx) => ctx.db.query("ticketActions").collect()),
     ).toHaveLength(1);
+    expect(await observations(f)).toBe(0);
+    // Once the owner rejects it, the push is observed.
+    await f.t.mutation(
+      internal.ticketActions.internalMutation.rejectPendingApproval,
+      { actionId },
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await f.t.finishInProgressScheduledFunctions();
+    expect(await observations(f)).toBe(1);
   });
+  // How often a dropped push was observed again.
+  const observations = (f: Awaited<ReturnType<typeof fixture>>) =>
+    f.t.run(
+      async (ctx) =>
+        (await ctx.db.system.query("_scheduled_functions").collect()).filter(
+          (job) => job.name === "pullRequests/internalAction:observe",
+        ).length,
+    );
   it.each(["never ran", "gave up"])(
     "does not let an approved review whose post %s hold back later pushes",
     async (post) => {
@@ -2297,6 +2319,118 @@ it("publishes one COMMENT review with native suggestions against the exact head"
     (await f.t.run((ctx) => ctx.db.get(f.actionId)))?.executionResult,
   ).toMatchObject({ reviewId: 77, published: true });
 });
+describe("a post that cannot claim its review", () => {
+  const publish = (
+    f: Awaited<ReturnType<typeof publicationFixture>>,
+    manual: boolean,
+  ) =>
+    f.t.action(internal.pullRequests.internalAction.publish, {
+      actionId: f.actionId,
+      manual,
+    });
+  const action = (f: Awaited<ReturnType<typeof publicationFixture>>) =>
+    f.t.run((ctx) => ctx.db.get(f.actionId));
+  const outage = new Error(
+    "GitHub repository identity lookup failed after 2 attempts (HTTP 502)",
+  );
+  it("fails the review instead of leaving it approved for good", async () => {
+    const f = await publicationFixture(true);
+    await f.t.run(async (ctx) => {
+      const profile = (await ctx.db.query("userProfiles").first())!;
+      await ctx.db.patch(profile._id, { termsAcceptedVersion: "older" });
+    });
+    expect((await publish(f, false)).success).toBe(false);
+    expect(await action(f)).toMatchObject({
+      status: "failed",
+      errorMessage: expect.stringContaining("no review was published"),
+    });
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+  it("leaves an automatic post alone when the owner also approves", async () => {
+    const f = await publicationFixture(true);
+    expect((await publish(f, true)).success).toBe(false);
+    expect(await action(f)).toMatchObject({
+      status: "approved",
+      approvedAt: expect.any(Number),
+    });
+    expect(await publish(f, false)).toEqual({ success: true });
+  });
+  it("fails a review whose post never ran, once it can no longer claim", async () => {
+    const f = await publicationFixture(true);
+    const approvedAt = (await action(f))!.approvedAt!;
+    const jobs = await f.t.run((ctx) =>
+      ctx.db.system.query("_scheduled_functions").collect(),
+    );
+    expect(jobs).toContainEqual(
+      expect.objectContaining({
+        name: "pullRequests/internalMutation:expire",
+        args: [{ actionId: f.actionId, approvedAt }],
+      }),
+    );
+    const expire = (at: number) =>
+      f.t.mutation(internal.pullRequests.internalMutation.expire, {
+        actionId: f.actionId,
+        approvedAt: at,
+      });
+    // The deadline of an earlier attempt ends nothing.
+    await expire(approvedAt - 1);
+    expect((await action(f))?.status).toBe("approved");
+    await expire(approvedAt);
+    expect((await action(f))?.status).toBe("failed");
+  });
+  it("never expires a claimed post through its approval deadline", async () => {
+    const f = await publicationFixture(true);
+    const approvedAt = (await action(f))!.approvedAt!;
+    await f.t.mutation(internal.pullRequests.internalMutation.claim, {
+      actionId: f.actionId,
+      manual: false,
+    });
+    await f.t.mutation(internal.pullRequests.internalMutation.expire, {
+      actionId: f.actionId,
+      approvedAt,
+    });
+    expect((await action(f))?.status).toBe("approved");
+  });
+  it("posts once after GitHub was briefly unavailable", async () => {
+    const f = await publicationFixture(true);
+    f.live.mockRejectedValueOnce(outage);
+    expect((await publish(f, false)).success).toBe(false);
+    expect((await action(f))?.status).toBe("approved");
+    await drainScheduledFunctions(f.t);
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect(await action(f)).toMatchObject({
+      status: "completed",
+      executionResult: { published: true },
+    });
+  });
+  it("gives up after a bounded number of tries", async () => {
+    const f = await publicationFixture(true);
+    f.live.mockRejectedValue(outage);
+    await drainScheduledFunctions(f.t);
+    expect(f.live).toHaveBeenCalledTimes(4);
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect((await action(f))?.status).toBe("failed");
+  });
+  it("keeps an approval the owner gave during an outage retryable", async () => {
+    const f = await publicationFixture();
+    f.live.mockRejectedValueOnce(outage);
+    expect(await publish(f, true)).toMatchObject({
+      success: false,
+      reason: expect.stringContaining("still waits for your approval"),
+    });
+    expect((await action(f))?.status).toBe("pending_approval");
+    expect(await publish(f, true)).toEqual({ success: true });
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+  });
+  it("does not retry what another read of GitHub cannot change", async () => {
+    const f = await publicationFixture(true);
+    f.live.mockRejectedValueOnce(
+      new Error("Read pull request failed (HTTP 404)"),
+    );
+    await publish(f, false);
+    expect((await action(f))?.status).toBe("failed");
+  });
+});
 it("posts a summary review without inline comments when nothing was found", async () => {
   const f = await publicationFixture(true);
   const snapshot = vi.spyOn(
@@ -2672,15 +2806,135 @@ describe("approval", () => {
     await f.observe();
     expect((await ticket())?.pullRequestApprovedSha).toBe(source.headSha);
     const calls = await github([]);
-    await f.observe({ ...source, headSha: "e".repeat(40) });
+    const headSha = "e".repeat(40);
+    vi.spyOn(pullRequestGitHub, "getPullRequest").mockResolvedValue({
+      ...(await pullRequestGitHub.getPullRequest({} as never, 12)),
+      head: { sha: headSha },
+    });
+    await f.observe({ ...source, headSha });
     await drainScheduledFunctions(f.t);
     // Forgotten only once the dismissal ran.
     expect((await ticket())?.pullRequestApprovedSha).toBeUndefined();
-    expect(
-      calls.mock.calls.some(([url]) =>
-        url.endsWith("/pulls/12/reviews/5/dismissals"),
-      ),
-    ).toBe(true);
+    const dismissal = calls.mock.calls.find(([url]) =>
+      url.endsWith("/pulls/12/reviews/5/dismissals"),
+    );
+    expect(JSON.stringify(dismissal)).toContain("review to review them.");
+  });
+  describe("when a newer commit is pushed to a pull request Gitdog no longer reviews", () => {
+    async function approved() {
+      const f = await publicationFixture(true, 0);
+      await github([]);
+      await f.t.action(internal.pullRequests.internalAction.publish, {
+        actionId: f.actionId,
+        manual: false,
+      });
+      const ticket = async () =>
+        (await f.t.run((ctx) => ctx.db.query("tickets").first()))!;
+      expect((await ticket()).pullRequestApprovedSha).toBe(source.headSha);
+      const push = async (headSha = "e".repeat(40)) => {
+        const live = await pullRequestGitHub.getPullRequest({} as never, 12);
+        vi.spyOn(pullRequestGitHub, "getPullRequest").mockResolvedValue({
+          ...live,
+          head: { sha: headSha },
+        });
+        // The access check itself, instead of the fixture's stand-in.
+        vi.mocked(
+          repositoryIdentity.resolveVerifiedRepositoryAccess,
+        ).mockImplementation(async (_ctx, _id, options) => {
+          const repository = (await f.t.run((ctx) =>
+            ctx.db.get(f.repositoryId),
+          ))!;
+          if (!repository.isActive && !options?.allowPaused)
+            throw new Error("Repository installation access is not active");
+          return {
+            repository,
+            installation: {} as never,
+            githubRepositoryId: 123,
+            githubRepo: "owner/repo",
+            owner: "owner",
+            repo: "repo",
+            token: "fixture-token",
+          };
+        });
+        const calls = await github([], {
+          reviews: [{ ...ownApproval, id: 6, commit_id: source.headSha }],
+        });
+        calls.mockClear();
+        f.statusComments.add.mockClear();
+        await handlePullRequestEvent(
+          {
+            runQuery: (query: never, args: never) => f.t.query(query, args),
+            scheduler: {
+              runAfter: (_delay: number, action: never, args: never) =>
+                f.t.action(action, args),
+            },
+          } as never,
+          {
+            action: "synchronize",
+            repository: { id: 123 },
+            installation: { id: 42 },
+            pull_request: { number: 12 },
+          },
+        );
+        await drainScheduledFunctions(f.t);
+        const dismissals = calls.mock.calls.filter(([url]) =>
+          url.endsWith("/reviews/6/dismissals"),
+        );
+        // A review command would be ignored here, so none is suggested.
+        expect(JSON.stringify(dismissals)).not.toContain("Comment @");
+        return dismissals.length;
+      };
+      return { ...f, ticket, push };
+    }
+    type Approved = Awaited<ReturnType<typeof approved>>;
+    const states: Array<[string, (f: Approved) => Promise<void>]> = [
+      [
+        "the repository is paused",
+        (f) =>
+          f.t.run((ctx) => ctx.db.patch(f.repositoryId, { isActive: false })),
+      ],
+      [
+        "reviews are off",
+        (f) =>
+          f.t.run((ctx) =>
+            ctx.db.patch(f.repositoryId, {
+              settings: { ...settings, pullRequestReviewsEnabled: false },
+            }),
+          ),
+      ],
+      [
+        "its ticket was deleted",
+        async (f) => {
+          const { _id } = await f.ticket();
+          await f.t.run((ctx) => ctx.db.patch(_id, { deletedAt: 1 }));
+        },
+      ],
+    ];
+    it.each(states)("withdraws only the approval when %s", async (_, set) => {
+      const f = await approved();
+      await set(f);
+      const before = await f.ticket();
+      const reviews = await f.t.run((ctx) =>
+        ctx.db.query("ticketActions").collect(),
+      );
+      expect(await f.push()).toBe(1);
+      const { pullRequestApprovedSha, ...rest } = await f.ticket();
+      expect(pullRequestApprovedSha).toBeUndefined();
+      expect(before).toMatchObject(rest);
+      expect(
+        await f.t.run((ctx) => ctx.db.query("ticketActions").collect()),
+      ).toEqual(reviews);
+      expect(f.statusComments.add).not.toHaveBeenCalled();
+    });
+    it.each(states)(
+      "keeps an approval of the current commit when %s",
+      async (_, set) => {
+        const f = await approved();
+        await set(f);
+        expect(await f.push(source.headSha)).toBe(0);
+        expect((await f.ticket()).pullRequestApprovedSha).toBe(source.headSha);
+      },
+    );
   });
   it("only comments after a push was dropped during the review", async () => {
     const f = await publicationFixture(true, 0);
@@ -2892,15 +3146,18 @@ describe("approval", () => {
         ticketId,
         staleSha: "c".repeat(40),
       });
-    await f.t.run((ctx) =>
-      ctx.db.patch(ticketId, { pullRequestApprovedSha: "c".repeat(40) }),
-    );
+    await f.t.run(async (ctx) => {
+      // Only the withdrawal is under test, not the review's own post.
+      await ctx.db.patch(f.actionId, { status: "completed" });
+      await ctx.db.patch(ticketId, { pullRequestApprovedSha: "c".repeat(40) });
+    });
     f.live.mockRejectedValueOnce(new Error("GitHub unavailable"));
-    await expect(withdraw()).rejects.toThrow();
+    await withdraw();
     expect(
       (await f.t.run((ctx) => ctx.db.get(ticketId)))?.pullRequestApprovedSha,
     ).toBe("c".repeat(40));
-    await withdraw();
+    // Tried again without waiting for another push.
+    await drainScheduledFunctions(f.t);
     const dismissed = calls.mock.calls
       .map(([url]) => url)
       .filter((url) => url.includes("/dismissals"));
@@ -3015,12 +3272,14 @@ describe("approval", () => {
   });
   it("keeps tracking an approval GitHub refused to dismiss after a push", async () => {
     const f = await publicationFixture(true, 0);
-    await github([], { dismissFails: true });
+    const calls = await github([], { dismissFails: true });
     const ticketId = (await f.t.run((ctx) => ctx.db.query("tickets").first()))!
       ._id;
-    await f.t.run((ctx) =>
-      ctx.db.patch(ticketId, { pullRequestApprovedSha: "c".repeat(40) }),
-    );
+    await f.t.run(async (ctx) => {
+      // Only the withdrawal is under test, not the review's own post.
+      await ctx.db.patch(f.actionId, { status: "completed" });
+      await ctx.db.patch(ticketId, { pullRequestApprovedSha: "c".repeat(40) });
+    });
     await f.t.action(
       internal.pullRequests.internalAction.dismissStaleApproval,
       {
@@ -3030,6 +3289,10 @@ describe("approval", () => {
         staleSha: "c".repeat(40),
       },
     );
+    await drainScheduledFunctions(f.t);
+    expect(
+      calls.mock.calls.filter(([url]) => url.includes("/dismissals")),
+    ).toHaveLength(4);
     expect(
       (await f.t.run((ctx) => ctx.db.get(ticketId)))?.pullRequestApprovedSha,
     ).toBe("c".repeat(40));
@@ -3243,7 +3506,7 @@ describe("batched publication", () => {
         manual: true,
       }),
     ).toEqual({ success: true });
-    const options = f.snapshot.mock.calls[0][3] as {
+    const options = f.snapshot.mock.calls[0][2] as {
       findingPaths: Set<string>;
     };
     expect([...options.findingPaths].sort()).toEqual([
@@ -3329,6 +3592,15 @@ describe("batched publication", () => {
   });
   it("falls back to one body when GitHub rejects an inline comment", async () => {
     const f = await batchedPublication();
+    await f.t.run(async (ctx) => {
+      const action = (await ctx.db.get(f.actionId))!;
+      await ctx.db.patch(f.actionId, {
+        proposedChanges: {
+          ...action.proposedChanges,
+          openRequests: [{ author: "hyochan", request: "Add a cache test." }],
+        },
+      });
+    });
     f.fetch.mockResolvedValueOnce(new Response("{}", { status: 422 }));
     expect(
       await f.t.action(internal.pullRequests.internalAction.publish, {
@@ -3340,6 +3612,7 @@ describe("batched publication", () => {
     const retry = JSON.parse(f.fetch.mock.calls[1][1]!.body as string);
     expect(retry).not.toHaveProperty("comments");
     expect(retry.body).toContain("`src/main.ts:2`");
+    expect(retry.body).toContain("Add a cache test.");
     expect(retry.body).toContain(`<!-- gitdog-pr-review:${f.actionId} -->`);
     // Findings in one body have no threads to resolve.
     expect(
@@ -3718,7 +3991,6 @@ describe("explicit verification of failed reviews", () => {
     expect(snapshot).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ state: "closed" }),
-      true,
     );
     expect(chat).toHaveBeenCalledTimes(2);
     expect(await f.t.run((ctx) => ctx.db.get(actionId))).toMatchObject({

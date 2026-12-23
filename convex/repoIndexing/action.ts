@@ -2197,8 +2197,15 @@ export function getLanguageFromPath(path: string): string | undefined {
   const languageMap: Record<string, string> = {
     ts: "TypeScript",
     tsx: "TypeScript",
+    mts: "TypeScript",
+    cts: "TypeScript",
     js: "JavaScript",
     jsx: "JavaScript",
+    mjs: "JavaScript",
+    cjs: "JavaScript",
+    vue: "Vue",
+    svelte: "Svelte",
+    astro: "Astro",
     py: "Python",
     java: "Java",
     go: "Go",
@@ -2217,6 +2224,8 @@ export function getLanguageFromPath(path: string): string | undefined {
     m: "Objective-C",
     mm: "Objective-C++",
     rb: "Ruby",
+    podspec: "Ruby",
+    gemspec: "Ruby",
     php: "PHP",
     swift: "Swift",
     kt: "Kotlin",
@@ -2224,6 +2233,14 @@ export function getLanguageFromPath(path: string): string | undefined {
     gradle: "Gradle",
     groovy: "Groovy",
     scala: "Scala",
+    sbt: "Scala",
+    ex: "Elixir",
+    exs: "Elixir",
+    lua: "Lua",
+    tf: "Terraform",
+    proto: "Protocol Buffers",
+    graphql: "GraphQL",
+    gql: "GraphQL",
     md: "Markdown",
     mdc: "Markdown",
     json: "JSON",
@@ -2245,8 +2262,8 @@ export function isTextFile(path: string): boolean {
   const ext = path.split(".").pop()?.toLowerCase();
   const basename = path.split("/").pop() ?? "";
 
-  // Treat common extensionless text files as text
-  const extensionlessText = new Set([
+  // Common text files that only their full name identifies
+  const textFileNames = new Set([
     "README",
     "LICENSE",
     "CHANGELOG",
@@ -2255,21 +2272,31 @@ export function isTextFile(path: string): boolean {
     "CONTRIBUTORS",
     "Dockerfile",
     "Makefile",
+    "Gemfile",
+    "Podfile",
+    "Rakefile",
+    "go.mod",
     ".gitignore",
     ".gitattributes",
     ".dockerignore",
     ".editorconfig",
   ]);
 
-  if (!ext) {
-    return extensionlessText.has(basename);
-  }
+  if (textFileNames.has(basename)) return true;
+  if (!ext) return false;
 
   const textExtensions = [
     "ts",
     "tsx",
+    "mts",
+    "cts",
     "js",
     "jsx",
+    "mjs",
+    "cjs",
+    "vue",
+    "svelte",
+    "astro",
     "py",
     "java",
     "go",
@@ -2288,6 +2315,8 @@ export function isTextFile(path: string): boolean {
     "m",
     "mm",
     "rb",
+    "podspec",
+    "gemspec",
     "php",
     "swift",
     "kt",
@@ -2295,6 +2324,14 @@ export function isTextFile(path: string): boolean {
     "gradle",
     "groovy",
     "scala",
+    "sbt",
+    "ex",
+    "exs",
+    "lua",
+    "tf",
+    "proto",
+    "graphql",
+    "gql",
     "md",
     "mdc",
     "json",
@@ -2305,6 +2342,7 @@ export function isTextFile(path: string): boolean {
     "html",
     "css",
     "scss",
+    "less",
     "sql",
     "sh",
     "bash",

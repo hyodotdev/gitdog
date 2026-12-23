@@ -22,11 +22,10 @@ export const CONTINUATION = { page: CONTINUATION_PAGE, group: 0 } as const;
 export async function readContinuationDiff(
   access: VerifiedRepositoryAccess,
   pr: Pick<PullRequest, "head" | "base">,
-  verificationOnly: boolean,
   previous: Pick<BatchResult, "leftoverPaths" | "recoveredPatches">,
 ): Promise<ReviewSnapshot> {
   const paths = previous.leftoverPaths ?? [];
-  const data = await snapshot(access, pr, verificationOnly, {
+  const data = await snapshot(access, pr, {
     findingPaths: new Set(paths),
     patches: new Map(
       (previous.recoveredPatches ?? []).map(({ path, patch }) => [path, patch]),

@@ -127,7 +127,7 @@ export function helpText(slug: string): string {
     "Gitdog reviews a pull request once when it is opened or marked ready for review. After that, comment:",
     `- \`${mention} review\`: review the commits pushed since the last review`,
     `- \`${mention} full review\`: review the whole pull request again`,
-    `- \`${mention} resolve\`: resolve every Gitdog review thread`,
+    `- \`${mention} resolve\`: resolve Gitdog's review threads`,
     `- \`${mention} help\`: show this list`,
     "Collaborators can run every command; the pull request author can run `review` and `help`.",
     ...(others.length

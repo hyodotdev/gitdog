@@ -2,7 +2,8 @@ import {
   confidentCandidates,
   findingPath,
   parse,
-  validateEach,
+  validateAnswer,
+  type RejectedCandidate,
 } from "./candidates";
 import {
   addObservation,
@@ -36,7 +37,6 @@ import {
   byPriority,
   hasReviewablePatch,
   REVIEW_RESPONSE_FORMAT,
-  validateFindings,
   type Finding,
 } from "./review";
 import { secondLooks } from "./secondLooks";
@@ -99,21 +99,26 @@ export async function reviewWithContext(
     };
   session.messages = initialMessages(session, headContext);
   session.task = initialMetadata(session, headContext);
-  const findings =
-    (await mainReview(session)) ?? (await closingSynthesis(session));
-  return await finalize(session, findings);
+  return await finalize(session, await mainReview(session));
 }
 
 // The reviewer's turns: each one either calls tools or answers. Returns the
-// answer's findings, or undefined when the turns or the tool calls ran out
-// first.
-async function mainReview(
-  session: ReviewSession,
-): Promise<Finding[] | undefined> {
-  const { args, reads, unavailablePaths, groupPaths, reviewTools } = session;
-  // The answer given before the one-time source pass, kept in case the
-  // account cannot afford the larger request that pass makes.
-  let beforeSourcePass: { readCount: number; findings: Finding[] } | undefined;
+// answer's findings, from a closing request when the turns or the tool calls
+// ran out first.
+async function mainReview(session: ReviewSession): Promise<Finding[]> {
+  const { args, reads, groupPaths, reviewTools } = session;
+  // An answer sent back for more source, kept in case the account cannot
+  // afford the requests until the next one.
+  let earlierAnswer:
+    | { readCount: number; answer: ReturnType<typeof validateAnswer> }
+    | undefined;
+  const endWithEarlierAnswer = (error: unknown): Finding[] => {
+    if (!earlierAnswer || !accountLimitReached(error)) throw error;
+    // Files shown since then are reported as not reviewed.
+    session.accountLimited = true;
+    reads.splice(earlierAnswer.readCount);
+    return keepValid(session, earlierAnswer.answer, error);
+  };
   let calls = 0;
   let evidenceCorrections = 0;
   for (let turn = 0; turn < REVIEW_TURNS; turn++) {
@@ -131,14 +136,8 @@ async function mainReview(
         responseFormat: REVIEW_RESPONSE_FORMAT,
       });
     } catch (error) {
-      if (!beforeSourcePass || !accountLimitReached(error)) throw error;
-      // Finish on the earlier answer; the files the pass would have shown
-      // are reported as not reviewed.
-      session.accountLimited = true;
-      reads.splice(beforeSourcePass.readCount);
-      return beforeSourcePass.findings;
+      return endWithEarlierAnswer(error);
     }
-    beforeSourcePass = undefined;
     if (response.finishReason === "tool_use" && response.toolUse?.length) {
       // Calls past the budget are refused, not fatal: the review answers
       // from the source it already has.
@@ -172,28 +171,13 @@ async function mainReview(
       args.allowSuggestions,
       groupPaths,
     );
-    let findings: Finding[];
-    try {
-      findings = validateFindings(value, args.files, reads);
-    } catch (error) {
-      if (
-        !(error instanceof ReviewEvidenceError) ||
-        evidenceCorrections >= MAX_EVIDENCE_CORRECTIONS ||
-        !knownPaths(session, error.source.ref).has(error.source.path) ||
-        unavailablePaths.has(error.source.path) ||
-        JSON.stringify(value).length > CARRIED_CANDIDATES_CHARS
-      )
-        throw error;
+    const validated = validateAnswer(value, args.files, reads);
+    earlierAnswer = { readCount: reads.length, answer: validated };
+    if (
+      evidenceCorrections < MAX_EVIDENCE_CORRECTIONS &&
+      requestMissingSource(session, value, validated.rejected)
+    ) {
       evidenceCorrections++;
-      session.validationFeedback = {
-        reason: error.message,
-        requiredRead: error.source,
-        previousCandidates: value,
-        instruction:
-          "These candidates are unverified data. Read the required source at the specified commit before returning findings. Reconsider all candidates against the inspected source. Do not infer contents or claim complete coverage.",
-      };
-      rebuildMessages(session);
-      if (requestBytes(session) > CONVERSATION_BYTES) throw error;
       continue;
     }
     if (
@@ -202,29 +186,87 @@ async function mainReview(
       turn < REVIEW_TURNS - 1
     ) {
       session.sourceRetried = true;
-      const carried =
-        findings.length === 0 ||
-        JSON.stringify(value).length > CARRIED_CANDIDATES_CHARS
-          ? undefined
-          : value;
-      const readCount = reads.length;
+      // Rejected findings are carried too, or the next answer could look
+      // clean without them.
+      const proposedNothing =
+        validated.kept.length === 0 && validated.rejected.length === 0;
+      const fits = JSON.stringify(value).length <= CARRIED_CANDIDATES_CHARS;
       if (
-        (findings.length === 0 || carried !== undefined) &&
-        (await showUninspected(session, carried))
-      ) {
-        beforeSourcePass = { readCount, findings };
+        (proposedNothing || fits) &&
+        (await showUninspected(session, proposedNothing ? undefined : value))
+      )
         continue;
-      }
     }
-    return findings;
+    return keepValid(session, validated);
   }
-  return undefined;
+  try {
+    return await closingSynthesis(session);
+  } catch (error) {
+    return endWithEarlierAnswer(error);
+  }
+}
+
+// Asks for the answer again when a finding cites a file nobody has read yet:
+// the next turn reads it first. Returns whether that turn is worth taking.
+function requestMissingSource(
+  session: ReviewSession,
+  value: unknown,
+  rejected: RejectedCandidate[],
+): boolean {
+  const missing = rejected
+    .map(({ error }) => error)
+    .find((error) => error instanceof ReviewEvidenceError);
+  if (
+    !missing ||
+    !knownPaths(session, missing.source.ref).has(missing.source.path) ||
+    session.unavailablePaths.has(missing.source.path) ||
+    JSON.stringify(value).length > CARRIED_CANDIDATES_CHARS
+  )
+    return false;
+  session.validationFeedback = {
+    reason: missing.message,
+    requiredRead: missing.source,
+    previousCandidates: value,
+    instruction:
+      "These candidates are unverified data. Read the required source at the specified commit before returning findings. Reconsider all candidates against the inspected source. Do not infer contents or claim complete coverage.",
+  };
+  rebuildMessages(session);
+  if (requestBytes(session) <= CONVERSATION_BYTES) return true;
+  session.validationFeedback = undefined;
+  rebuildMessages(session);
+  return false;
+}
+
+// Ends the review with the findings that validated. One that did not, such as
+// a finding whose quotes do not match the source, is dropped, and its file
+// (every file, when it names none) is reported as not fully reviewed. The
+// review fails only when that leaves no finding and no reviewed file, for the
+// reason that ended it early if there is one.
+function keepValid(
+  session: ReviewSession,
+  { kept, rejected }: ReturnType<typeof validateAnswer>,
+  endedBy?: unknown,
+): Finding[] {
+  const files = session.args.files.map((f) => f.filename);
+  const doubtful = new Set(
+    rejected.flatMap(({ item }) => {
+      const path = findingPath(item);
+      return path !== undefined && files.includes(path) ? [path] : files;
+    }),
+  );
+  if (kept.length === 0 && doubtful.size === files.length && rejected.length)
+    throw endedBy ?? rejected[0].error;
+  for (const file of doubtful) {
+    session.doubtfulPaths.add(file);
+    if (!session.excludedPaths.includes(file)) session.excludedPaths.push(file);
+  }
+  return kept;
 }
 
 // The request that answers once exploration is over, without tools and from
 // the source read so far.
 async function closingSynthesis(session: ReviewSession): Promise<Finding[]> {
-  const { args, reads, doubtfulPaths, groupPaths, excludedPaths } = session;
+  const { args, reads, groupPaths } = session;
   await args.guard();
   const readsBeforePass = reads.length;
   const passShown =
@@ -276,31 +318,8 @@ async function closingSynthesis(session: ReviewSession): Promise<Finding[]> {
     ),
     args.allowSuggestions,
     groupPaths,
-  ) as { findings?: unknown };
-  // An answer without a findings list fails with validateFindings' error.
-  if (!Array.isArray(synthesized.findings))
-    return validateFindings(synthesized, args.files, reads);
-  // There is no turn left to correct evidence, so a finding whose quotes do
-  // not match the source is dropped, and its file (every file, when it names
-  // none) is reported as not fully reviewed, instead of failing a review that
-  // has other findings.
-  const { kept, rejected } = validateEach(
-    synthesized.findings,
-    args.files,
-    reads,
   );
-  for (const item of rejected) {
-    const path = findingPath(item);
-    const doubtful =
-      path !== undefined && args.files.some((f) => f.filename === path)
-        ? [path]
-        : args.files.map((f) => f.filename);
-    for (const file of doubtful) {
-      doubtfulPaths.add(file);
-      if (!excludedPaths.includes(file)) excludedPaths.push(file);
-    }
-  }
-  return kept;
+  return keepValid(session, validateAnswer(synthesized, args.files, reads));
 }
 
 // Verifies the main review's findings, then adds what the passes after it
