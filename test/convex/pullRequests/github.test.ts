@@ -188,6 +188,52 @@ describe("authoritative PR snapshots", () => {
       await snapshot(access, pr);
       expect(text).not.toHaveBeenCalled();
     });
+    it("reads the files GitHub cut off the end of a large listing", async () => {
+      const cut = (filename: string, status = "modified") => ({
+        filename,
+        status,
+        additions: 0,
+        deletions: 0,
+      });
+      const big = {
+        ...listed,
+        deletions: 0,
+        patch: `@@ -0,0 +1 @@\n+${"x".repeat(100_001)}`,
+      };
+      const files = [
+        cut("assets/early.png"),
+        big,
+        cut(large.filename),
+        cut("assets/late.png"),
+        cut("src/gone.ts", "removed"),
+      ];
+      const read = vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry");
+      const text = vi
+        .spyOn(helpers, "fetchGitHubAppTextWithRetry")
+        .mockResolvedValue(unified);
+      read.mockResolvedValueOnce(diff(files));
+      const paged = await snapshot(access, pr, { page: 1 });
+      expect(paged.files).toEqual([
+        files[0],
+        big,
+        { ...large, patch: expect.stringContaining("+let c = 4") },
+        files[3],
+        files[4],
+      ]);
+      expect(paged.files.filter(hasReviewablePatch)).toHaveLength(2);
+      expect(text).toHaveBeenCalledTimes(1);
+      // A follow-up of only that file still knows the listing was cut off.
+      read.mockResolvedValueOnce(diff(files));
+      const scoped = await snapshot(access, pr, {
+        findingPaths: new Set([large.filename]),
+      });
+      expect(scoped.files).toEqual([{ ...large, patch: expect.any(String) }]);
+      // Before the last listed patch, no patch means nothing to review.
+      text.mockClear();
+      read.mockResolvedValueOnce(diff([cut("assets/early.png"), big]));
+      await snapshot(access, pr, { page: 1 });
+      expect(text).not.toHaveBeenCalled();
+    });
     it("batches a review the recovered diff puts over the single-review budget", async () => {
       // About 85 KB recovered: under the one-file limit, over the whole budget
       // together with a 24 KB listed diff.
@@ -323,6 +369,50 @@ describe("authoritative PR snapshots", () => {
       expect(reviewFailureCause(failure)).toMatchObject({
         message: "HTTP 502",
       });
+    });
+    it("publishes a finding that quotes a cut-off file seen whole without its diff", async () => {
+      const quoted = "export const limit = 10;";
+      const big = {
+        ...listed,
+        deletions: 0,
+        patch: `@@ -0,0 +1 @@\n+${"x".repeat(100_001)}`,
+      };
+      vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry").mockImplementation(
+        async (url) =>
+          (url.includes("/compare/")
+            ? diff([
+                big,
+                { ...large, filename: "src/z.ts", additions: 0, deletions: 0 },
+              ])
+            : {
+                type: "file",
+                encoding: "base64",
+                content: btoa(quoted),
+                size: quoted.length,
+              }) as never,
+      );
+      const text = vi
+        .spyOn(helpers, "fetchGitHubAppTextWithRetry")
+        .mockRejectedValue(new Error("HTTP 406"));
+      await expect(
+        revalidateEvidence(access, pr, [
+          {
+            path: listed.filename,
+            line: 1,
+            priority: "P2" as const,
+            title: "Respect the shared limit",
+            body: "The new value ignores the shared limit, so callers can exceed what the server accepts.",
+            confidence: 0.95,
+            evidence: [listed.filename, "src/z.ts"].map((path) => ({
+              path,
+              ref: "head" as const,
+              quote: quoted,
+              windowed: false,
+            })),
+          },
+        ]),
+      ).resolves.toBeUndefined();
+      expect(text).not.toHaveBeenCalled();
     });
     it("stores the diffs findings anchor in first, within 150 KB of UTF-8", () => {
       // Two bytes a character, so each diff is twice its length in bytes.

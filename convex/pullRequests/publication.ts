@@ -47,12 +47,15 @@ export async function revalidateEvidence(
   if (findings.length === 0) return;
   // Re-read only the files the findings need, on the reviewed commit.
   // Evidence in a changed file is re-read around its diff when the review
-  // saw it that way, so its diff is needed too.
+  // saw it that way, so its diff is needed too. Evidence seen whole needs no
+  // diff, so one GitHub refuses cannot fail the review over a quoted file.
   const data = await snapshot(access, pr, {
     findingPaths: new Set(
       findings.flatMap((finding) => [
         finding.path,
-        ...finding.evidence.filter((e) => e.ref === "head").map((e) => e.path),
+        ...finding.evidence
+          .filter((e) => e.ref === "head" && e.windowed !== false)
+          .map((e) => e.path),
       ]),
     ),
     patches,
