@@ -163,13 +163,15 @@ function filePatches(diff: string, paths: ReadonlySet<string>) {
  * size limit, changes nothing. Patches recovered earlier for the same commits
  * are used without reading the diff again. A failed read leaves the files
  * unreviewed, unless `strict`: publication must not mistake it for a diff
- * without the lines a finding anchors in. Returns the characters added and
- * the patches recovered.
+ * without the lines a finding anchors in. `cutOff` files were listed without
+ * their line counts too, which are taken from the recovered patch. Returns the
+ * characters added and the patches recovered.
  */
 async function recoverOmittedPatches(
   access: VerifiedRepositoryAccess,
   pr: Pick<PullRequest, "head" | "base">,
   files: ChangedFile[],
+  cutOff: ReadonlySet<ChangedFile>,
   known: ReadonlyMap<string, string> = new Map(),
   strict = false,
 ): Promise<{ chars: number; patches: Map<string, string> }> {
@@ -178,7 +180,7 @@ async function recoverOmittedPatches(
     (file) =>
       file.patch === undefined &&
       file.status !== "removed" &&
-      file.additions + file.deletions > 0 &&
+      (file.additions + file.deletions > 0 || cutOff.has(file)) &&
       !isLockfileOrGenerated(file.filename),
   );
   if (!omitted.length) return recovered;
@@ -203,9 +205,16 @@ async function recoverOmittedPatches(
   }
   for (const file of omitted) {
     const patch = known.get(file.filename) ?? read.get(file.filename);
+    if (patch === undefined) continue;
+    const additions = addedLines(patch).size;
+    if (cutOff.has(file)) {
+      file.additions = additions;
+      file.deletions = patch
+        .split("\n")
+        .filter((line) => line.startsWith("-")).length;
+    }
     if (
-      patch === undefined ||
-      addedLines(patch).size !== file.additions ||
+      additions !== file.additions ||
       JSON.stringify({ ...file, patch }).length + 2 > REVIEW_DIFF_BUDGET
     )
       continue;
@@ -214,6 +223,26 @@ async function recoverOmittedPatches(
     recovered.chars += JSON.stringify(patch).length + ',"patch":'.length;
   }
   return recovered;
+}
+
+/**
+ * Past a total diff size, GitHub lists the remaining files with no patch and
+ * no line counts, as if nothing in them changed. Binary files and plain
+ * renames look the same, so only the end of a large listing counts as cut off.
+ */
+function cutOffFiles(
+  files: ChangedFile[],
+  listingChars: number,
+): ReadonlySet<ChangedFile> {
+  if (listingChars <= REVIEW_DIFF_BUDGET) return new Set();
+  const lastPatched = files
+    .map((file) => file.patch !== undefined)
+    .lastIndexOf(true);
+  return new Set(
+    files
+      .slice(lastPatched + 1)
+      .filter((file) => file.additions + file.deletions === 0),
+  );
 }
 
 /**
@@ -323,16 +352,18 @@ export async function snapshot(
     );
   } else if (findingPaths) files = scoped;
   const whole = batchPage === undefined && !findingPaths;
+  // Measured as GitHub returned it, before transport metadata is dropped.
+  const listingChars = JSON.stringify(rows).length;
   const overBudget = (recovered: number) =>
     whole &&
     (all.length > BATCH_REVIEW_THRESHOLD ||
-      // Measured as GitHub returned it, before transport metadata is dropped.
-      JSON.stringify(rows).length + recovered > REVIEW_DIFF_BUDGET);
+      listingChars + recovered > REVIEW_DIFF_BUDGET);
   if (overBudget(0)) throw new PullRequestDiffBudgetError(DIFF_LIMIT_MESSAGE);
   const recovered = await recoverOmittedPatches(
     access,
     pr,
     files,
+    cutOffFiles(all, listingChars),
     options.patches,
     options.strict,
   );

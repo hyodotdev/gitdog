@@ -188,6 +188,52 @@ describe("authoritative PR snapshots", () => {
       await snapshot(access, pr);
       expect(text).not.toHaveBeenCalled();
     });
+    it("reads the files GitHub cut off the end of a large listing", async () => {
+      const cut = (filename: string, status = "modified") => ({
+        filename,
+        status,
+        additions: 0,
+        deletions: 0,
+      });
+      const big = {
+        ...listed,
+        deletions: 0,
+        patch: `@@ -0,0 +1 @@\n+${"x".repeat(100_001)}`,
+      };
+      const files = [
+        cut("assets/early.png"),
+        big,
+        cut(large.filename),
+        cut("assets/late.png"),
+        cut("src/gone.ts", "removed"),
+      ];
+      const read = vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry");
+      const text = vi
+        .spyOn(helpers, "fetchGitHubAppTextWithRetry")
+        .mockResolvedValue(unified);
+      read.mockResolvedValueOnce(diff(files));
+      const paged = await snapshot(access, pr, { page: 1 });
+      expect(paged.files).toEqual([
+        files[0],
+        big,
+        { ...large, patch: expect.stringContaining("+let c = 4") },
+        files[3],
+        files[4],
+      ]);
+      expect(paged.files.filter(hasReviewablePatch)).toHaveLength(2);
+      expect(text).toHaveBeenCalledTimes(1);
+      // A follow-up of only that file still knows the listing was cut off.
+      read.mockResolvedValueOnce(diff(files));
+      const scoped = await snapshot(access, pr, {
+        findingPaths: new Set([large.filename]),
+      });
+      expect(scoped.files).toEqual([{ ...large, patch: expect.any(String) }]);
+      // Before the last listed patch, no patch means nothing to review.
+      text.mockClear();
+      read.mockResolvedValueOnce(diff([cut("assets/early.png"), big]));
+      await snapshot(access, pr, { page: 1 });
+      expect(text).not.toHaveBeenCalled();
+    });
     it("batches a review the recovered diff puts over the single-review budget", async () => {
       // About 85 KB recovered: under the one-file limit, over the whole budget
       // together with a 24 KB listed diff.
