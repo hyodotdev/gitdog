@@ -9,7 +9,7 @@
 **Gitdog** is an AI-powered GitHub pull request reviewer and issue and discussion assistant.
 
 - Repository-aware pull request reviews, issue and discussion formatting, answers, and maintainer tagging
-- Claude Opus 5.6 generation with GPT-6.2 Sol fallback (see [docs/ai-models.md](docs/ai-models.md))
+- Claude Opus 5.6 generation (see [docs/ai-models.md](docs/ai-models.md))
 - Keyword repository index plus AI repository tools (search, read file) for code search
 - Team workspace: owners invite members to their repositories (`repositoryMembers`, `invitations`)
 - Free and Pro token quotas with optional prepaid token packs

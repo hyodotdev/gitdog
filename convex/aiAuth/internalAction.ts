@@ -1,6 +1,5 @@
 import { v } from "convex/values";
 import { internalAction } from "../_generated/server";
-import { CLAUDE_API_ENDS_AT } from "../_ai/config";
 import { createAnthropicFederationAuthorizer } from "../_ai/federation";
 import { ChatProviderRequestError } from "../_ai/providerErrors";
 import { ClaudeProvider } from "../_ai/providers";
@@ -16,9 +15,6 @@ export const checkClaudeFederation = internalAction({
   handler: async () => {
     try {
       const headers = await createAnthropicFederationAuthorizer()();
-      if (Date.now() >= CLAUDE_API_ENDS_AT) {
-        return { ok: false, error: "Claude API access has ended" };
-      }
       const response = await fetch(
         "https://api.anthropic.com/v1/models?limit=1",
         {

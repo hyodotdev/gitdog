@@ -2727,7 +2727,6 @@ export function createMeteredProvider(
     return new CreditFallbackProvider(
       wrap(args.provider.primary),
       wrap(args.provider.fallback),
-      args.provider.options,
     );
   }
   let fallbackCallIndex = 0;

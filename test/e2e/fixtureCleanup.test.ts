@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { createMeteredProvider } from "../../convex/_ai/chatBilling";
-import { GENERATION_MODELS } from "../../convex/_ai/config";
+import { GENERATION_MODEL } from "../../convex/_ai/config";
 import type { Id, TableNames } from "../../convex/_generated/dataModel";
 import type { ActionCtx } from "../../convex/_generated/server";
 import schema from "../../convex/schema";
@@ -39,9 +39,9 @@ async function useTokens(
       operation: "fixture-cleanup",
       requirePendingTicketAction: true,
       provider: {
-        name: GENERATION_MODELS.openai.name,
-        providerId: "openai",
-        modelId: GENERATION_MODELS.openai.modelId,
+        name: GENERATION_MODEL.name,
+        providerId: "anthropic",
+        modelId: GENERATION_MODEL.modelId,
         chat: async () => ({
           content: "Answer",
           finishReason: "stop",

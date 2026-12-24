@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  CLAUDE_API_ENDS_AT,
   getChatModel,
   getReservationQuotaWeight,
 } from "../../../convex/_ai/config";
@@ -77,15 +76,12 @@ describe("Claude and OpenAI generation pricing", () => {
       "Unsupported chat pricing",
     );
   });
-  it("weighs Opus twice and reserves at the highest routed weight", () => {
+  it("weighs Opus twice and reserves at that weight", () => {
     expect(getChatModel("claude-opus-5-6", "anthropic").quotaWeight).toBe(2);
     expect(getChatModel("claude-opus-5-5", "anthropic").quotaWeight).toBe(2);
     expect(getChatModel("gpt-6.1-sol", "openai").quotaWeight).toBe(1);
     expect(getChatModel("gpt-6.2-sol", "openai").quotaWeight).toBe(1);
-    expect(getReservationQuotaWeight(CLAUDE_API_ENDS_AT - 1)).toBe(2);
-  });
-  it("reserves at the fallback weight once the Claude route has ended", () => {
-    expect(getReservationQuotaWeight(CLAUDE_API_ENDS_AT)).toBe(1);
+    expect(getReservationQuotaWeight()).toBe(2);
   });
   it("does not apply long-context pricing to Claude", () => {
     expect(

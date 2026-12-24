@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { GENERATION_MODELS, USER_KEY_MODELS } from "../convex/_ai/config";
+import { GENERATION_MODEL, USER_KEY_MODELS } from "../convex/_ai/config";
 import {
   createDevWorkspace,
   deployment,
@@ -22,7 +22,7 @@ const only = process.argv.slice(2);
 const models = new Map<string, Model>();
 for (const provider of ["anthropic", "openai"] as const) {
   for (const model of [
-    GENERATION_MODELS[provider],
+    ...(provider === "anthropic" ? [GENERATION_MODEL] : []),
     ...USER_KEY_MODELS[provider].map((m) => ({
       ...m,
       effort: m.defaultEffort,
@@ -43,7 +43,7 @@ for (const provider of ["anthropic", "openai"] as const) {
 const missing = only.filter((id) => !models.has(id));
 if (missing.length > 0)
   throw new Error(
-    `Not in GENERATION_MODELS or USER_KEY_MODELS: ${missing.join(", ")}`,
+    `Not in GENERATION_MODEL or USER_KEY_MODELS: ${missing.join(", ")}`,
   );
 
 const report: Record<string, unknown> = { deployment };

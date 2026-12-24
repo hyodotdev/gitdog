@@ -3,12 +3,7 @@ const MAX_WALLET_ROWS = 100;
 import { query } from "../_generated/server";
 import { getAuthUserId } from "../_utils/auth";
 import { userError } from "../_utils/userError";
-import {
-  PRICING,
-  CHAT_MODELS,
-  CLAUDE_API_ENDS_AT,
-  GENERATION_MODELS,
-} from "../_ai/config";
+import { PRICING, CHAT_MODELS, GENERATION_MODEL } from "../_ai/config";
 import {
   getSafeQuotaTokenLimit,
   hasValidPurchasedTokenDebitCoverage,
@@ -358,10 +353,6 @@ export const calculateOverage = query({
 export const getPricingInfo = query({
   args: {},
   handler: async () => {
-    const generation =
-      GENERATION_MODELS[
-        Date.now() < CLAUDE_API_ENDS_AT ? "anthropic" : "openai"
-      ];
     return {
       plans: {
         free: {
@@ -409,10 +400,10 @@ export const getPricingInfo = query({
         },
       },
       tokenPricing: {
-        inputPer1M: CHAT_MODELS[generation.modelId].inputPer1M,
-        outputPer1M: CHAT_MODELS[generation.modelId].outputPer1M,
-        quotaWeight: CHAT_MODELS[generation.modelId].quotaWeight,
-        model: generation.name,
+        inputPer1M: CHAT_MODELS[GENERATION_MODEL.modelId].inputPer1M,
+        outputPer1M: CHAT_MODELS[GENERATION_MODEL.modelId].outputPer1M,
+        quotaWeight: CHAT_MODELS[GENERATION_MODEL.modelId].quotaWeight,
+        model: GENERATION_MODEL.name,
       },
     };
   },

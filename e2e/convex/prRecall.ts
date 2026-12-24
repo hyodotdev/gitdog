@@ -3,10 +3,9 @@ import {
   internalAction,
   internalMutation,
 } from "../../convex/_generated/server";
-import { CLAUDE_API_ENDS_AT, PRICING } from "../../convex/_ai/config";
+import { PRICING } from "../../convex/_ai/config";
 import { createMeteredProvider } from "../../convex/_ai/chatBilling";
 import { getDefaultAiModel } from "../../convex/_ai/model";
-import { CreditFallbackProvider } from "../../convex/_ai/providers";
 import { reviewWithContext } from "../../convex/pullRequests/workflow";
 import {
   ReviewContextLimitError,
@@ -127,18 +126,13 @@ export const replayReview = internalAction({
       !/^[a-f0-9]{40}$/.test(args.baseSha)
     )
       throw new Error("Invalid replay source");
-    const route = getDefaultAiModel();
-    if (!(route instanceof CreditFallbackProvider))
-      throw new Error("Unexpected provider route");
-    // One provider for the whole replay, so a score belongs to one model.
     const provider = createMeteredProvider(ctx, {
       userId: args.userId,
       repositoryId: args.repositoryId,
       ticketActionId: args.actionId,
       generationKey: `pr-recall/${args.actionId}/${args.headSha}`,
       operation: "pr-review-recall",
-      provider:
-        Date.now() < CLAUDE_API_ENDS_AT ? route.primary : route.fallback,
+      provider: getDefaultAiModel(),
       requirePendingTicketAction: true,
     });
     const files = args.files as ChangedFile[];

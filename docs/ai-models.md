@@ -1,28 +1,24 @@
 # AI Models & Pricing
 
-Gitdog uses Claude for issue, discussion and pull request generation and
-OpenAI as the credit fallback. Repository search is keyword-based; Gitdog does
-not create embeddings. All model calls run on the server (Convex); the web app
-and CLI never store provider keys.
+Gitdog uses Claude for issue, discussion and pull request generation. OpenAI
+models run only on an owner's own key. Repository search is keyword-based;
+Gitdog does not create embeddings. All model calls run on the server (Convex);
+the web app and CLI never store provider keys.
 
 ## Generation routing
 
-- Primary: **Claude Opus 5.6** (`claude-opus-5-6`) at `medium` effort, with
+- Gitdog's key: **Claude Opus 5.6** (`claude-opus-5-6`) at `medium` effort, with
   Anthropic's server-side refusal fallback.
-- Fallback: **GPT-6.2 Sol** (`gpt-6.2-sol`) at `high` reasoning effort through
-  the OpenAI Responses API.
-- Claude is used strictly before **2027-01-18 00:00 Asia/Seoul**
-  (`2027-01-17T15:00:00Z`); after that, new requests go to OpenAI.
-- Only confirmed credit exhaustion or a provider spending limit selects OpenAI.
-  Rate limits, invalid credentials, content rejection and ambiguous network
-  failures do not silently switch providers.
-- One exception: when Claude's safety filter declines a pull request review,
-  or one batch group of it, even after Anthropic's own refusal fallback, the
-  review runs once more on OpenAI while its action has time to finish. This
-  applies when OpenAI is the second route: Gitdog's keys, or an owner with
-  both keys and Anthropic first. The run has its own billing key, the review
-  says how many files OpenAI reviewed, and if the OpenAI run fails the group
-  stays reported as declined and its record's last trace step says why. More
+- Gitdog has no second provider of its own. When its Claude credit runs out,
+  work on Gitdog's key fails with an error until credit returns, and pull
+  request files Claude's safety filter declines are reported as not reviewed.
+- An owner who saved both keys has a second route, described below. If
+  Anthropic runs first and Claude's safety filter declines a pull request
+  review, or one batch group of it, even after Anthropic's own refusal
+  fallback, the review runs once more on the owner's OpenAI key while its
+  action has time to finish. The run has its own billing key, the review says
+  how many files OpenAI reviewed, and if the OpenAI run fails the group stays
+  reported as declined and its record's last trace step says why. More
   than five declined groups end the review unless most of its groups were
   reviewed. A recovered run's `reviewRecords` row has
   `providerId: "openai"`, `outcome: "proposed"` and the decline's
@@ -35,7 +31,6 @@ and CLI never store provider keys.
   Gitdog-key call whose outcome is still unknown after a week is
   released unbilled (`ambiguous_expired_unbilled`); an admin reconciling a
   billed call above its reservation charges it at the reservation ceiling.
-- `AI_GENERATION_ROUTE=claude-openai` is the only supported route.
 
 ## Your own provider keys
 
@@ -60,7 +55,6 @@ those keys instead of Gitdog's:
   falls back to the default.
 - With one working key, only that key runs: an Anthropic-only owner never
   falls back to OpenAI and an OpenAI-only owner never falls back to Claude.
-  Claude on the user's key is not affected by Gitdog's Claude deadline.
 - With both, the owner chooses which runs first (web settings or
   `gitdog provider-keys priority`, stored in `providerKeyPreferences`;
   Anthropic first by default). The other key is used only if the first is
@@ -94,7 +88,6 @@ those keys instead of Gitdog's:
 
 ## Authentication
 
-- OpenAI uses a restricted API key per environment (`OPENAI_API_KEY`).
 - Claude supports `ANTHROPIC_AUTH_MODE=api-key` (default) or `federation`.
   Federation signs a short-lived workload assertion inside Convex and exchanges
   it with Anthropic, so no static Anthropic key is stored. See
@@ -124,17 +117,15 @@ indexing costs no AI tokens.
 | ----------------- | ------------------- | -------------------- | ------------ |
 | Claude Opus 5.6   | $4.00               | $20.00               | 2            |
 | Claude Opus 5.5   | $4.00               | $20.00               | 2 (own keys) |
-| GPT-6.2 Sol       | $2.00               | $10.00               | 1            |
-| GPT-6.1 Sol       | $2.00               | $10.00               | 1            |
+| GPT-6.2 Sol       | $2.00               | $10.00               | 1 (own keys) |
+| GPT-6.1 Sol       | $2.00               | $10.00               | 1 (own keys) |
 | Claude Sonnet 5.6 | $2.00               | $10.00               | 1 (own keys) |
 | Claude Sonnet 5.5 | $2.00               | $10.00               | 1 (own keys) |
 | Claude Haiku 5.5  | $0.10               | $0.50                | own keys     |
 
 On Gitdog's keys, each provider token counts as its model's quota weight in
 Gitdog tokens: an Opus 5.6 call with 30K input and 5K output tokens uses 70K.
-Every reservation holds the highest weight a request could be routed to, so a
-call that falls back to Sol holds 2x but is charged 1x; once the Claude route
-ends, new reservations hold Sol's 1x. A call is charged the
+Every reservation holds that weight up front. A call is charged the
 lower of its model's weight and its reservation's, so a reservation made before
 weights existed is charged at most 1x. Usage on your own key is billed by the
 provider and is never weighted.
@@ -214,7 +205,7 @@ Model and pricing constants live in
 [`convex/_ai/config.ts`](../convex/_ai/config.ts).
 
 Before moving to a new model, add its price and weight there, list it in
-`GENERATION_MODELS` or `USER_KEY_MODELS`, and run
+`GENERATION_MODEL` or `USER_KEY_MODELS`, and run
 `bun run test:e2e:models` ([e2e/README.md](../e2e/README.md)): it sends every
 offered model the request shapes Gitdog relies on. Claude rejects a turn whose
 earlier thinking was produced under another system prompt, tool list or

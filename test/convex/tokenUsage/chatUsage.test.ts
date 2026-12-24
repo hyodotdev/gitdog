@@ -25,10 +25,7 @@ import {
   OpenAIProvider,
   CreditFallbackProvider,
 } from "../../../convex/_ai/providers";
-import {
-  CLAUDE_API_ENDS_AT,
-  GENERATION_MODELS,
-} from "../../../convex/_ai/config";
+import { GENERATION_MODEL, userKeyModel } from "../../../convex/_ai/config";
 import { asUser } from "../../helpers/auth";
 
 const modules = {
@@ -178,7 +175,7 @@ function reservationArgs(
     attemptToken: `${reservationKey}:attempt:${attempt}`,
     generationKey: `generation:${reservationKey}`,
     operation: "test-chat",
-    model: GENERATION_MODELS.anthropic.modelId,
+    model: GENERATION_MODEL.modelId,
     provider: "anthropic" as const,
     requestFingerprint: "0".repeat(64),
     inputTokenLimit: limits.inputTokenLimit ?? 2_000,
@@ -282,7 +279,7 @@ function exactUsageProvider(
 ): AiProvider {
   return {
     name: "AI test provider",
-    modelId: GENERATION_MODELS.anthropic.modelId,
+    modelId: GENERATION_MODEL.modelId,
     providerId: "anthropic",
     chat,
   };
@@ -291,7 +288,7 @@ function exactUsageProvider(
 function failingProvider(error: ChatProviderRequestError): AiProvider {
   return {
     name: "AI test provider",
-    modelId: GENERATION_MODELS.anthropic.modelId,
+    modelId: GENERATION_MODEL.modelId,
     providerId: "anthropic",
     chat: vi.fn(async () => {
       throw error;
@@ -381,7 +378,7 @@ async function insertEndedProPeriod(
       baseCostCents: 1,
       serviceFeeCents: PRICING.PLATFORM_FEE_PRO,
       totalCostCents: 1 + PRICING.PLATFORM_FEE_PRO,
-      model: GENERATION_MODELS.anthropic.modelId,
+      model: GENERATION_MODEL.modelId,
       provider: "anthropic",
       serviceFeeRate: PRICING.PLATFORM_FEE_PRO,
       createdAt: periodEnd - 1,
@@ -580,7 +577,7 @@ describe("AI chat usage reservations", () => {
         baseCostCents: 0,
         serviceFeeCents: 0,
         totalCostCents: 0,
-        model: GENERATION_MODELS.anthropic.modelId,
+        model: GENERATION_MODEL.modelId,
         provider: "anthropic",
         serviceFeeRate: PRICING.PLATFORM_FEE_PRO,
         createdAt: now,
@@ -695,7 +692,7 @@ describe("AI chat usage reservations", () => {
           ticketActionProposalVersion: 0,
           generationKey: reservationKey,
           operation: "terminal-test",
-          model: GENERATION_MODELS.anthropic.modelId,
+          model: GENERATION_MODEL.modelId,
           provider: "anthropic",
           requestFingerprint: "3".repeat(64),
           inputTokenLimit: 100,
@@ -909,7 +906,7 @@ describe("AI chat usage reservations", () => {
       const usage = await t.run((ctx) => ctx.db.query("tokenUsage").first());
       // Quota stays bound to the requested model's weight.
       expect(usage).toMatchObject({
-        model: GENERATION_MODELS.anthropic.modelId,
+        model: GENERATION_MODEL.modelId,
         totalTokens: 280,
         quotaWeight: 2,
         servedModel,
@@ -3126,7 +3123,7 @@ describe("AI chat usage reservations", () => {
 });
 
 describe("metered multi-provider replay", () => {
-  it.each(["fallback-replenished", "primary-expired"])(
+  it.each(["fallback-replenished", "primary-answered"])(
     "replays %s without a second billed request",
     async (scenario) => {
       const now = Date.now();
@@ -3141,7 +3138,7 @@ describe("metered multi-provider replay", () => {
           operation: "answer",
           provider: new CreditFallbackProvider(
             new ClaudeProvider("claude-test"),
-            new OpenAIProvider("openai-test"),
+            new OpenAIProvider("openai-test", userKeyModel("openai")),
           ),
         });
       const fetch = vi.spyOn(globalThis, "fetch");
@@ -3182,8 +3179,6 @@ describe("metered multi-provider replay", () => {
         billingLabel: "answer",
       });
       const calls = fetch.mock.calls.length;
-      if (scenario === "primary-expired")
-        vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT);
       const retry = makeProvider();
       expect(await retry.chat(messages, { billingLabel: "answer" })).toEqual(
         result,
@@ -3211,37 +3206,16 @@ describe("metered multi-provider replay", () => {
   );
 });
 
-it("keeps a deadline-crossing in-flight request retryable without dispatching another provider", async () => {
-  const now = CLAUDE_API_ENDS_AT - 1_000;
-  vi.spyOn(Date, "now").mockReturnValue(now);
+it("keeps an in-flight request retryable without dispatching another one", async () => {
   const t = convexTest(schema, modules);
   const fixture = await insertFixture(t);
-  // Free periods after the monthly allowance ended need prepaid tokens.
-  await t.run(async (dbCtx) => {
-    const date = new Date(now);
-    await dbCtx.db.insert("subscriptions", {
-      userId: fixture.userId,
-      plan: "free",
-      status: "active",
-      includedTokens: 0,
-      purchasedTokens: PRICING.TRIAL_TOKENS,
-      serviceFeeRate: PRICING.PLATFORM_FEE_FREE,
-      periodStart: Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1),
-      periodEnd: Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1),
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
   const ctx = { runMutation: t.mutation.bind(t) } as unknown as ActionCtx;
   const makeProvider = () =>
     createMeteredProvider(ctx, {
       ...fixture,
-      generationKey: "deadline-crossing-pending",
+      generationKey: "in-flight-pending",
       operation: "answer",
-      provider: new CreditFallbackProvider(
-        new ClaudeProvider("test"),
-        new OpenAIProvider("test"),
-      ),
+      provider: new ClaudeProvider("test"),
     });
   let resolveResponse!: (value: Response) => void;
   let signalStarted!: () => void;
@@ -3257,7 +3231,6 @@ it("keeps a deadline-crossing in-flight request retryable without dispatching an
   const messages = [{ role: "user" as const, content: "Question" }];
   const first = makeProvider().chat(messages, { billingLabel: "answer" });
   await started;
-  vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT);
   await expect(
     makeProvider().chat(messages, { billingLabel: "answer" }),
   ).rejects.toMatchObject({ reason: "provider_attempt_in_progress" });

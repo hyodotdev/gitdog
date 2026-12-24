@@ -1,10 +1,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  CLAUDE_API_ENDS_AT,
-  GENERATION_MODELS,
-} from "../../../convex/_ai/config";
+import { GENERATION_MODEL } from "../../../convex/_ai/config";
 import { internal } from "../../../convex/_generated/api";
 import schema from "../../../convex/schema";
 import {
@@ -42,8 +39,7 @@ async function reservedTokensAt(now: number) {
   const scope = await insertTicketScope(t, userId);
   const args = {
     ...reservationArgs(scope, "weighted"),
-    model: GENERATION_MODELS.openai.modelId,
-    provider: "openai" as const,
+    model: GENERATION_MODEL.modelId,
   };
   await expect(
     t.mutation(internal._ai.chatBilling.reserveChatUsage, args),
@@ -55,15 +51,10 @@ async function reservedTokensAt(now: number) {
 }
 
 describe("reservation quota weight", () => {
-  it("holds twice the bound while Claude can still serve", async () => {
-    await expect(reservedTokensAt(CLAUDE_API_ENDS_AT - 60_000)).resolves.toBe(
-      8_000,
-    );
-  });
-
-  it("holds the bound once only the fallback model can serve", async () => {
-    await expect(reservedTokensAt(CLAUDE_API_ENDS_AT + 60_000)).resolves.toBe(
-      4_000,
-    );
-  });
+  it.each(["2027-01-10T00:00:00Z", "2027-02-10T00:00:00Z"])(
+    "holds twice the bound for Opus on %s",
+    async (date) => {
+      await expect(reservedTokensAt(Date.parse(date))).resolves.toBe(8_000);
+    },
+  );
 });

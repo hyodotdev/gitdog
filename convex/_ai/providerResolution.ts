@@ -202,10 +202,7 @@ async function userKeyLeaf(
     row.userId,
     row.provider,
     row.provider === "anthropic"
-      ? new ClaudeProvider(apiKey, undefined, {
-          enforceAccessDeadline: false,
-          model,
-        })
+      ? new ClaudeProvider(apiKey, undefined, model)
       : new OpenAIProvider(apiKey, model),
     row.iv,
   );
@@ -265,11 +262,7 @@ export async function resolveGenerationProvider(
     else leaves.set(row.provider, leaf);
   }
   const [first, second] = order.map((provider) => leaves.get(provider));
-  // Gitdog's Claude deadline never applies to owner keys, whichever runs first.
-  if (first && second)
-    return new CreditFallbackProvider(first, second, {
-      enforceClaudeDeadline: false,
-    });
+  if (first && second) return new CreditFallbackProvider(first, second);
   const only = first ?? second;
   if (only) return only;
   if (serviceUnavailable)
@@ -282,9 +275,9 @@ export async function resolveGenerationProvider(
 }
 
 /**
- * Where a review Claude's safety filter declined may run instead: Gitdog's
- * OpenAI fallback, or the owner's OpenAI key when it is their second key.
- * One key, or OpenAI first, has none.
+ * Where a review Claude's safety filter declined may run instead: the owner's
+ * OpenAI key when it is their second key. Gitdog's own key, a single key, or
+ * OpenAI first has none.
  */
 export function declineFallback(provider: AiProvider): AiProvider | undefined {
   return provider instanceof CreditFallbackProvider &&

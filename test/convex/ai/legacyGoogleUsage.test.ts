@@ -10,6 +10,7 @@ import {
   getReservationQuotaWeight,
 } from "../../../convex/_ai/config";
 import { getDefaultAiModel } from "../../../convex/_ai/model";
+import { ClaudeProvider } from "../../../convex/_ai/providers";
 import {
   CURRENT_PRIVACY_POLICY_VERSION,
   CURRENT_TERMS_VERSION,
@@ -18,7 +19,6 @@ import { CODE_EMBEDDING_KEY } from "../../../convex/ragV2/action";
 const modules = import.meta.glob("../../../convex/**/*.ts");
 beforeEach(() => {
   vi.stubEnv("SITE_URL", "https://gitdog.hyo.dev");
-  vi.stubEnv("OPENAI_API_KEY", "");
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -159,11 +159,8 @@ function startArgs(a: ReturnType<typeof argsFor>) {
 }
 
 describe("legacy Google usage", () => {
-  it("rejects a removed generation route", () => {
-    vi.stubEnv("AI_GENERATION_ROUTE", "gemini");
-    expect(() => getDefaultAiModel()).toThrow(
-      "Unsupported AI_GENERATION_ROUTE",
-    );
+  it("runs Gitdog's key on Claude alone", () => {
+    expect(getDefaultAiModel()).toBeInstanceOf(ClaudeProvider);
   });
   it("allows Claude after a legacy Google hold without fabricating settlement", async () => {
     const t = convexTest(schema, modules);

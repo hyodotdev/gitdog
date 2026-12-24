@@ -15,20 +15,11 @@ export const LEGACY_GOOGLE_MODELS = {
   chatOutputPer1M: 2.5,
 } as const;
 
-// 2027-01-18 00:00 Asia/Seoul. This is an exclusive, immutable deadline.
-export const CLAUDE_API_ENDS_AT = Date.parse("2027-01-17T15:00:00Z");
-
-export const GENERATION_MODELS = {
-  anthropic: {
-    modelId: "claude-opus-5-6",
-    name: "Claude Opus 5.6",
-    effort: "medium",
-  },
-  openai: {
-    modelId: "gpt-6.2-sol",
-    name: "GPT-6.2 Sol",
-    effort: "high",
-  },
+/** The only model that runs on Gitdog's own key. */
+export const GENERATION_MODEL = {
+  modelId: "claude-opus-5-6",
+  name: "Claude Opus 5.6",
+  effort: "medium",
 } as const;
 
 /**
@@ -282,27 +273,9 @@ export function userKeyModel(
   };
 }
 
-function generationQuotaWeight(modelId: string): number {
-  const entry = CHAT_MODELS[modelId];
-  if (!entry) throw new Error(`${modelId} has no chat pricing`);
-  return entry.quotaWeight;
-}
-
-/**
- * Quota weight held by a new chat reservation: the highest weight among the
- * models a Gitdog request may be routed to at `now`, so the reservation stays
- * valid whichever provider serves it. Once the Claude route has ended only
- * the fallback model can serve.
- */
-export function getReservationQuotaWeight(now: number = Date.now()): number {
-  if (now >= CLAUDE_API_ENDS_AT) {
-    return generationQuotaWeight(GENERATION_MODELS.openai.modelId);
-  }
-  return Math.max(
-    ...Object.values(GENERATION_MODELS).map((model) =>
-      generationQuotaWeight(model.modelId),
-    ),
-  );
+/** Quota weight held by a new chat reservation on Gitdog's key. */
+export function getReservationQuotaWeight(): number {
+  return CHAT_MODELS[GENERATION_MODEL.modelId].quotaWeight;
 }
 
 // ============================================

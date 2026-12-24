@@ -33,7 +33,7 @@ temporary directory). No API keys or JWTs are written to reports.
 ## PR review evaluation
 
 `bun run test:e2e:pr-review` evaluates the current working tree on the fixed
-development deployment with real Claude and OpenAI requests. It uses virtual
+development deployment with real Claude requests. It uses virtual
 source fixtures to check an introduced cache-key defect, its corrected version,
 and untrusted PR text. It does not read or write GitHub issues, PRs or comments.
 Settled usage, synthetic account/project data and temporary functions are cleaned
@@ -58,9 +58,8 @@ holds 4 commits from PRs 25, 26 and 28 with 30 expected issues; without
 arguments all of them run. Titles are printed in the report because a file-level
 hit still needs a person to confirm it is the same issue.
 
-Each replay uses one model from start to finish and reports which: Claude until
-Gitdog's Claude access ends (`CLAUDE_API_ENDS_AT` in `convex/_ai/config.ts`),
-then OpenAI. These are full reviews with real, paid provider calls on the
+Each replay runs on Gitdog's model (`GENERATION_MODEL` in
+`convex/_ai/config.ts`) and reports it. These are full reviews with real, paid provider calls on the
 development deployment. The code is read from public GitHub through `gh`;
 nothing is written there. Compare the scores before and after a model or prompt
 change, and expect them to vary between runs.

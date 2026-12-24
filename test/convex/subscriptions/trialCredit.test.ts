@@ -6,7 +6,7 @@ import type { ActionCtx } from "../../../convex/_generated/server";
 import { createMeteredProvider } from "../../../convex/_ai/chatBilling";
 import {
   FREE_MONTHLY_ALLOWANCE_ENDS_AT,
-  GENERATION_MODELS,
+  GENERATION_MODEL,
   getFreeIncludedTokens,
   LEGACY_FREE_MONTHLY_TOKENS,
   PRICING,
@@ -220,7 +220,7 @@ function reservationArgs(
     requirePendingTicketAction: true,
     generationKey: `generation:${key}`,
     operation: "answer",
-    model: GENERATION_MODELS.anthropic.modelId,
+    model: GENERATION_MODEL.modelId,
     provider: "anthropic" as const,
     requestFingerprint: "0".repeat(64),
     inputTokenLimit: 2_000,
@@ -306,7 +306,7 @@ describe("trial grant rules", () => {
         requirePendingTicketAction: true,
         provider: {
           name: "test",
-          modelId: GENERATION_MODELS.anthropic.modelId,
+          modelId: GENERATION_MODEL.modelId,
           providerId: "anthropic",
           chat: async () => {
             // The provider answers after the free allowance has ended.

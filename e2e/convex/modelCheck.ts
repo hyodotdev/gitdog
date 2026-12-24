@@ -46,7 +46,7 @@ export const checkModel = internalAction({
         ? new ClaudeProvider(
             federated ? "" : (process.env.ANTHROPIC_API_KEY ?? ""),
             federated ? createAnthropicFederationAuthorizer() : undefined,
-            { model },
+            model,
           )
         : new OpenAIProvider(process.env.OPENAI_API_KEY ?? "", model);
     const steps: Step[] = [];

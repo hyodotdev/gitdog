@@ -193,12 +193,10 @@ describe("Convex production deploy preflight", () => {
     );
   });
 
-  it("has no Gemini credential dependency or rollback route", () => {
+  it("requires only Claude credentials for generation", () => {
     expect(workflowSource).not.toContain("GEMINI_");
-    expect(workflowSource).toContain(
-      "AI_GENERATION_ROUTE must be claude-openai.",
-    );
-    expect(workflowSource).toContain("generation_keys=(OPENAI_API_KEY)");
+    expect(workflowSource).not.toContain("OPENAI_API_KEY");
+    expect(workflowSource).toContain("generation_keys=(ANTHROPIC_API_KEY)");
   });
 
   it("validates production SITE_URL without printing it", () => {

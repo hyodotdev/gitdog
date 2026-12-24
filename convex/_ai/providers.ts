@@ -1,8 +1,4 @@
-import {
-  CLAUDE_API_ENDS_AT,
-  GENERATION_MODELS,
-  cacheAdjustedInputTokens,
-} from "./config";
+import { GENERATION_MODEL, cacheAdjustedInputTokens } from "./config";
 import { createAnthropicFederationAuthorizer } from "./federation";
 import type {
   AiProvider,
@@ -56,15 +52,12 @@ async function request(
   url: string,
   headers: Record<string, string>,
   body: RecordValue,
-  deadline?: number,
   options?: { timeoutMs?: number; endBy?: number; minTimeMs?: number },
 ): Promise<{ data: RecordValue; requestId?: string }> {
   let started = false;
   let requestId: string | undefined;
   try {
     const serialized = JSON.stringify(body);
-    if (deadline !== undefined && Date.now() >= deadline)
-      throw unavailable("Claude API access has ended");
     const limit = options?.timeoutMs ?? REQUEST_TIMEOUT_MS;
     const timeoutMs =
       options?.endBy === undefined
@@ -200,7 +193,7 @@ function parseTool(value: RecordValue, input: unknown): ToolUseContent {
   return { type: "tool_use", id: value.id, name: value.name, input };
 }
 
-/** The model and effort a provider runs with; Gitdog's own by default. */
+/** The model and effort a provider runs with. */
 export type ProviderModel = { modelId: string; name: string; effort: string };
 
 export class ClaudeProvider implements AiProvider {
@@ -211,29 +204,18 @@ export class ClaudeProvider implements AiProvider {
   constructor(
     private readonly apiKey: string,
     private readonly authorize?: () => Promise<Record<string, string>>,
-    // Gitdog's own Claude access ends at CLAUDE_API_ENDS_AT; a user's own
-    // key is not affected by that deadline, and may choose its model.
-    private readonly routing: {
-      enforceAccessDeadline?: boolean;
-      model?: ProviderModel;
-    } = {},
+    // A user's own key may choose its model.
+    model: ProviderModel = GENERATION_MODEL,
   ) {
-    const model = routing.model ?? GENERATION_MODELS.anthropic;
     this.name = model.name;
     this.modelId = model.modelId;
     this.effort = model.effort;
-  }
-
-  private get enforceDeadline() {
-    return this.routing.enforceAccessDeadline !== false;
   }
 
   async chat(
     messages: ChatMessage[],
     options?: ChatCompletionOptions,
   ): Promise<ChatCompletionResult> {
-    if (this.enforceDeadline && Date.now() >= CLAUDE_API_ENDS_AT)
-      throw unavailable("Claude API access has ended");
     if (!this.authorize && !this.apiKey.trim())
       throw unavailable("Anthropic API key is not configured");
     const system = systemPrompt(messages);
@@ -318,7 +300,6 @@ export class ClaudeProvider implements AiProvider {
             }
           : {}),
       },
-      this.enforceDeadline ? CLAUDE_API_ENDS_AT : undefined,
       options,
     );
     const counts = record(data.usage) ? data.usage : {};
@@ -475,7 +456,7 @@ export class OpenAIProvider implements AiProvider {
   private readonly effort: string;
   constructor(
     private readonly apiKey: string,
-    model: ProviderModel = GENERATION_MODELS.openai,
+    model: ProviderModel,
   ) {
     this.name = model.name;
     this.modelId = model.modelId;
@@ -576,7 +557,6 @@ export class OpenAIProvider implements AiProvider {
             }
           : {}),
       },
-      undefined,
       options,
     );
     const counts = record(data.usage) ? data.usage : {};
@@ -707,6 +687,7 @@ export class OpenAIProvider implements AiProvider {
   }
 }
 
+/** An owner's two keys: the second serves once the first cannot. */
 export class CreditFallbackProvider implements AiProvider {
   private active: AiProvider;
   private callIndex = 0;
@@ -716,15 +697,8 @@ export class CreditFallbackProvider implements AiProvider {
   constructor(
     readonly primary: AiProvider,
     readonly fallback: AiProvider,
-    readonly options: { enforceClaudeDeadline?: boolean } = {},
   ) {
-    this.active = this.primaryEnabled() ? primary : fallback;
-  }
-  private primaryEnabled() {
-    return (
-      this.options.enforceClaudeDeadline === false ||
-      Date.now() < CLAUDE_API_ENDS_AT
-    );
+    this.active = primary;
   }
   get keySource() {
     return this.primary.keySource === "user" &&
@@ -750,7 +724,7 @@ export class CreditFallbackProvider implements AiProvider {
       ...options,
       billingLabel: options?.billingLabel ?? `route/${this.callIndex++}`,
     };
-    if (this.primaryEnabled() && !this.primaryExhausted) {
+    if (!this.primaryExhausted) {
       try {
         this.active = this.primary;
         const result = await this.primary.chat(messages, callOptions);
@@ -771,15 +745,12 @@ export class CreditFallbackProvider implements AiProvider {
   }
 }
 
-export function getCreditFallbackProvider(): AiProvider {
+/** Claude on Gitdog's own key, for owners without a saved key. */
+export function createGitdogProvider(): AiProvider {
   const mode = process.env.ANTHROPIC_AUTH_MODE ?? "api-key";
   if (mode !== "api-key" && mode !== "federation")
     throw new Error("Unsupported ANTHROPIC_AUTH_MODE");
-  return new CreditFallbackProvider(
-    new ClaudeProvider(
-      mode === "api-key" ? (process.env.ANTHROPIC_API_KEY ?? "") : "",
-      mode === "federation" ? createAnthropicFederationAuthorizer() : undefined,
-    ),
-    new OpenAIProvider(process.env.OPENAI_API_KEY ?? ""),
-  );
+  return mode === "federation"
+    ? new ClaudeProvider("", createAnthropicFederationAuthorizer())
+    : new ClaudeProvider(process.env.ANTHROPIC_API_KEY ?? "");
 }

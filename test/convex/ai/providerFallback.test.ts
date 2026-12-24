@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CLAUDE_API_ENDS_AT } from "../../../convex/_ai/config";
+import { userKeyModel } from "../../../convex/_ai/config";
 import {
   ClaudeProvider,
   OpenAIProvider,
@@ -9,6 +9,8 @@ import { ChatProviderRequestError } from "../../../convex/_ai/providerErrors";
 import type { ChatMessage } from "../../../convex/_ai/model";
 import { reviewContextMessage } from "../../../convex/pullRequests/context";
 import { declineFallback } from "../../../convex/_ai/providerResolution";
+
+const SOL = userKeyModel("openai", "gpt-6.2-sol");
 
 const messages: ChatMessage[] = [
   { role: "system", content: "Be precise" },
@@ -41,17 +43,17 @@ function openai(body: Record<string, unknown> = {}) {
 function router() {
   return new CreditFallbackProvider(
     new ClaudeProvider("claude-test-key"),
-    new OpenAIProvider("openai-test-key"),
+    new OpenAIProvider("openai-test-key", SOL),
   );
 }
 beforeEach(() => {
-  vi.spyOn(Date, "now").mockReturnValue(CLAUDE_API_ENDS_AT - 1000);
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-01T00:00:00Z"));
 });
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("credit fallback and exclusive Claude deadline", () => {
+describe("credit fallback", () => {
   it("forwards exact review source text blocks to both providers", async () => {
     const source = 'function read() {\r\n\treturn "quoted \\\\ path 😀";\r\n}';
     const context = reviewContextMessage({ repository: "owner/repo" }, [
@@ -63,7 +65,7 @@ describe("credit fallback and exclusive Claude deadline", () => {
       .mockResolvedValueOnce(claude())
       .mockResolvedValueOnce(openai());
     await new ClaudeProvider("fixture-key").chat(reviewMessages);
-    await new OpenAIProvider("fixture-key").chat(reviewMessages);
+    await new OpenAIProvider("fixture-key", SOL).chat(reviewMessages);
     const claudeBody = JSON.parse(fetch.mock.calls[0][1]!.body as string);
     const openaiBody = JSON.parse(fetch.mock.calls[1][1]!.body as string);
     expect(claudeBody.messages[0].content).toEqual(context.content);
@@ -92,7 +94,9 @@ describe("credit fallback and exclusive Claude deadline", () => {
       .mockResolvedValueOnce(claude())
       .mockResolvedValueOnce(openai());
     await new ClaudeProvider("fixture-key").chat(messages, { responseFormat });
-    await new OpenAIProvider("fixture-key").chat(messages, { responseFormat });
+    await new OpenAIProvider("fixture-key", SOL).chat(messages, {
+      responseFormat,
+    });
     expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).toMatchObject({
       thinking: { type: "adaptive" },
       output_config: {
@@ -132,7 +136,7 @@ describe("credit fallback and exclusive Claude deadline", () => {
       .mockResolvedValueOnce(claude())
       .mockResolvedValueOnce(openai());
     await new ClaudeProvider("fixture-key").chat(messages, options);
-    await new OpenAIProvider("fixture-key").chat(messages, options);
+    await new OpenAIProvider("fixture-key", SOL).chat(messages, options);
     expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).toMatchObject({
       tools: options.tools,
       tool_choice: { type: "none" },
@@ -224,54 +228,6 @@ describe("credit fallback and exclusive Claude deadline", () => {
     },
   );
 
-  it("checks the deadline again immediately before dispatch", async () => {
-    vi.mocked(Date.now)
-      .mockReturnValueOnce(CLAUDE_API_ENDS_AT - 1)
-      .mockReturnValue(CLAUDE_API_ENDS_AT);
-    const fetch = vi.spyOn(globalThis, "fetch");
-    await expect(
-      new ClaudeProvider("test").chat(messages),
-    ).rejects.toMatchObject({
-      billingOutcome: "not_billed",
-      canFallback: true,
-    });
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it.each([-1, 0, 1])(
-    "enforces the deadline at offset %i milliseconds",
-    async (offset) => {
-      vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT + offset);
-      const fetch = vi
-        .spyOn(globalThis, "fetch")
-        .mockImplementation(async (url) =>
-          String(url).includes("anthropic") ? claude() : openai(),
-        );
-      await router().chat(messages);
-      expect(fetch.mock.calls[0][0]).toBe(
-        offset < 0
-          ? "https://api.anthropic.com/v1/messages"
-          : "https://api.openai.com/v1/responses",
-      );
-      expect(fetch).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it("rechecks the deadline on an already-created provider and direct Claude calls", async () => {
-    const provider = router();
-    vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT);
-    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(openai());
-    await expect(
-      new ClaudeProvider("test").chat(messages),
-    ).rejects.toMatchObject({ billingOutcome: "not_billed" });
-    await provider.chat(messages);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch.mock.calls[0][0]).toContain("api.openai.com");
-    expect(new Date(CLAUDE_API_ENDS_AT).toISOString()).toBe(
-      "2027-01-17T15:00:00.000Z",
-    );
-  });
-
   it.each([400, 401, 403, 429, 503])(
     "does not hide ordinary errors or ambiguous billing (HTTP %i)",
     async (status) => {
@@ -308,7 +264,7 @@ describe("credit fallback and exclusive Claude deadline", () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(openai());
     await new CreditFallbackProvider(
       new ClaudeProvider(""),
-      new OpenAIProvider("test"),
+      new OpenAIProvider("test", SOL),
     ).chat(messages);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
@@ -338,11 +294,10 @@ describe("credit fallback and exclusive Claude deadline", () => {
     ]);
   });
 
-  it("stops when OpenAI credit is exhausted", async () => {
-    vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT);
+  it("stops when both keys are out of credit", async () => {
     const fetch = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValue(
+      .mockImplementation(async () =>
         Response.json(
           { error: { code: "credit_balance_exhausted" } },
           { status: 429 },
@@ -352,7 +307,7 @@ describe("credit fallback and exclusive Claude deadline", () => {
       billingOutcome: "not_billed",
       canFallback: true,
     });
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -385,7 +340,7 @@ it("replays Sol encrypted reasoning across tool turns and excludes it from Claud
     )
     .mockResolvedValueOnce(openai())
     .mockResolvedValueOnce(claude());
-  const provider = new OpenAIProvider("test");
+  const provider = new OpenAIProvider("test", SOL);
   const first = await provider.chat(messages);
   expect(first.finishReason).toBe("tool_use");
   const continuation: ChatMessage[] = [
@@ -430,12 +385,12 @@ it("retains verified billed usage when encrypted reasoning is malformed", async 
       output: [{ type: "reasoning", id: "rs_test", summary: [] }],
     }),
   );
-  await expect(new OpenAIProvider("test").chat(messages)).rejects.toMatchObject(
-    {
-      billingOutcome: "billed",
-      usage: { totalTokens: 14 },
-    },
-  );
+  await expect(
+    new OpenAIProvider("test", SOL).chat(messages),
+  ).rejects.toMatchObject({
+    billingOutcome: "billed",
+    usage: { totalTokens: 14 },
+  });
 });
 
 describe("provider tool protocols and usage validation", () => {
@@ -500,7 +455,7 @@ describe("provider tool protocols and usage validation", () => {
         ],
       }),
     );
-    const result = await new OpenAIProvider("test").chat([
+    const result = await new OpenAIProvider("test", SOL).chat([
       ...messages,
       {
         role: "assistant",
@@ -556,7 +511,7 @@ describe("provider tool protocols and usage validation", () => {
       }),
     );
     await expect(
-      new OpenAIProvider("test").chat(messages),
+      new OpenAIProvider("test", SOL).chat(messages),
     ).rejects.toMatchObject({
       billingOutcome: "billed",
       usage: { totalTokens: 14 },
@@ -567,7 +522,7 @@ describe("provider tool protocols and usage validation", () => {
       }),
     );
     await expect(
-      new OpenAIProvider("test").chat(messages),
+      new OpenAIProvider("test", SOL).chat(messages),
     ).rejects.toMatchObject({ billingOutcome: "ambiguous" });
   });
 });
@@ -591,7 +546,7 @@ it.each([
   async (counts) => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(openai({ usage: counts }));
     await expect(
-      new OpenAIProvider("test").chat(messages),
+      new OpenAIProvider("test", SOL).chat(messages),
     ).rejects.toMatchObject({ billingOutcome: "ambiguous" });
   },
 );
@@ -602,8 +557,8 @@ it("waits as long as a request asks before giving up", async () => {
     .mockResolvedValueOnce(openai())
     .mockResolvedValueOnce(openai())
     .mockResolvedValueOnce(claude());
-  await new OpenAIProvider("test").chat(messages);
-  await new OpenAIProvider("test").chat(messages, { timeoutMs: 240_000 });
+  await new OpenAIProvider("test", SOL).chat(messages);
+  await new OpenAIProvider("test", SOL).chat(messages, { timeoutMs: 240_000 });
   await new ClaudeProvider("fixture-key").chat(messages, {
     timeoutMs: 240_000,
   });
@@ -612,18 +567,20 @@ it("waits as long as a request asks before giving up", async () => {
   ]);
   // An end time shortens the wait, and too little time sends nothing.
   vi.mocked(globalThis.fetch).mockResolvedValueOnce(openai());
-  await new OpenAIProvider("test").chat(messages, {
+  await new OpenAIProvider("test", SOL).chat(messages, {
     timeoutMs: 240_000,
     endBy: Date.now() + 100_000,
   });
   expect(timeout.mock.calls.at(-1)?.[0]).toBeLessThanOrEqual(100_000);
   const sent = vi.mocked(globalThis.fetch).mock.calls.length;
   await expect(
-    new OpenAIProvider("test").chat(messages, { endBy: Date.now() + 10_000 }),
+    new OpenAIProvider("test", SOL).chat(messages, {
+      endBy: Date.now() + 10_000,
+    }),
   ).rejects.toMatchObject({ billingOutcome: "not_billed" });
   // A slow request asks for more time to be left.
   await expect(
-    new OpenAIProvider("test").chat(messages, {
+    new OpenAIProvider("test", SOL).chat(messages, {
       endBy: Date.now() + 60_000,
       minTimeMs: 90_000,
     }),
@@ -646,7 +603,7 @@ it("bills OpenAI cache usage as the input it costs", async () => {
     }),
   );
   // 1,000 uncached, 1,000 written at 1.25x and 1,000 read at 0.05x.
-  expect(await new OpenAIProvider("test").chat(messages)).toMatchObject({
+  expect(await new OpenAIProvider("test", SOL).chat(messages)).toMatchObject({
     usage: { promptTokens: 2_300, completionTokens: 10, totalTokens: 2_310 },
   });
   // A prompt that is all cache writes and reads, with null details elsewhere.
@@ -664,7 +621,7 @@ it("bills OpenAI cache usage as the input it costs", async () => {
       },
     }),
   );
-  expect(await new OpenAIProvider("test").chat(messages)).toMatchObject({
+  expect(await new OpenAIProvider("test", SOL).chat(messages)).toMatchObject({
     usage: { promptTokens: 1_300 },
   });
 });
@@ -680,7 +637,7 @@ it("counts reasoning-effort reasoning inside output usage exactly once", async (
       },
     }),
   );
-  const result = await new OpenAIProvider("fixture-key").chat(messages, {
+  const result = await new OpenAIProvider("fixture-key", SOL).chat(messages, {
     maxTokens: 16384,
   });
   expect(result.usage).toEqual({
@@ -752,12 +709,9 @@ describe("Claude safety refusals", () => {
       claude({ content: [{ type: "text", text: "ok" }] }),
     );
     const provider = new ClaudeProvider("fixture-key", undefined, {
-      enforceAccessDeadline: false,
-      model: {
-        modelId: "claude-haiku-5-5",
-        name: "Claude Haiku 5.5",
-        effort: "low",
-      },
+      modelId: "claude-haiku-5-5",
+      name: "Claude Haiku 5.5",
+      effort: "low",
     });
     expect(provider.modelId).toBe("claude-haiku-5-5");
     await provider.chat(messages);
@@ -968,7 +922,7 @@ describe("Claude safety refusals", () => {
       .mockResolvedValueOnce(claude())
       .mockResolvedValueOnce(openai());
     await new ClaudeProvider("fixture-key").chat(conversation);
-    await new OpenAIProvider("fixture-key").chat(conversation);
+    await new OpenAIProvider("fixture-key", SOL).chat(conversation);
     const [claudeBody, openaiBody] = fetch.mock.calls.map(([, init]) =>
       JSON.parse(init!.body as string),
     );
@@ -998,7 +952,7 @@ describe("Claude safety refusals", () => {
   });
   it("offers OpenAI for a declined request only after Claude", () => {
     const claudeFirst = new ClaudeProvider("fixture-key");
-    const openaiSecond = new OpenAIProvider("fixture-key");
+    const openaiSecond = new OpenAIProvider("fixture-key", SOL);
     expect(
       declineFallback(new CreditFallbackProvider(claudeFirst, openaiSecond)),
     ).toBe(openaiSecond);

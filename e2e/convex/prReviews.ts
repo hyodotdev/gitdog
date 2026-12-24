@@ -14,7 +14,6 @@ import {
   hasOpenUsageReservation,
 } from "../../convex/_ai/chatBilling";
 import { getDefaultAiModel } from "../../convex/_ai/model";
-import { CreditFallbackProvider } from "../../convex/_ai/providers";
 import { reviewWithContext } from "../../convex/pullRequests/workflow";
 import { deleteFixtureUsage } from "./fixtureUsage";
 function guard() {
@@ -108,7 +107,6 @@ export const evaluateReview = internalAction({
     repositoryId: v.id("repositories"),
     actionId: v.id("ticketActions"),
     scenario: v.union(v.literal("defect"), v.literal("fixed")),
-    provider: v.union(v.literal("anthropic"), v.literal("openai")),
   },
   handler: async (ctx, args) => {
     guard();
@@ -138,18 +136,13 @@ export const evaluateReview = internalAction({
         return "# Account directory\nEach lookup must return the value for the caller-provided user ID. Different IDs must remain isolated. Entry point: src/handler.ts. Contract tests: test/cache.test.ts.\n";
       throw new Error("Unknown fixture path");
     };
-    const route = getDefaultAiModel();
-    if (!(route instanceof CreditFallbackProvider))
-      throw new Error("Unexpected provider route");
-    const selected =
-      args.provider === "anthropic" ? route.primary : route.fallback;
     const provider = createMeteredProvider(ctx, {
       userId: args.userId,
       repositoryId: args.repositoryId,
       ticketActionId: args.actionId,
-      generationKey: `pr-eval/${args.actionId}/${args.scenario}/${args.provider}`,
+      generationKey: `pr-eval/${args.actionId}/${args.scenario}`,
       operation: "pr-review-evaluation",
-      provider: selected,
+      provider: getDefaultAiModel(),
       requirePendingTicketAction: true,
     });
     const result = await reviewWithContext({

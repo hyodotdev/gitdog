@@ -1,4 +1,4 @@
-import { getCreditFallbackProvider } from "./providers";
+import { createGitdogProvider } from "./providers";
 
 export const DEFAULT_OUTPUT_TOKEN_LIMIT = 4_096;
 
@@ -155,11 +155,5 @@ export interface AiProvider {
 }
 
 export function getDefaultAiModel(): AiProvider {
-  if (
-    process.env.AI_GENERATION_ROUTE &&
-    process.env.AI_GENERATION_ROUTE !== "claude-openai"
-  ) {
-    throw new Error("Unsupported AI_GENERATION_ROUTE");
-  }
-  return getCreditFallbackProvider();
+  return createGitdogProvider();
 }
