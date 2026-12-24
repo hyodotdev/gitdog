@@ -370,6 +370,50 @@ describe("authoritative PR snapshots", () => {
         message: "HTTP 502",
       });
     });
+    it("publishes a finding that quotes a cut-off file seen whole without its diff", async () => {
+      const quoted = "export const limit = 10;";
+      const big = {
+        ...listed,
+        deletions: 0,
+        patch: `@@ -0,0 +1 @@\n+${"x".repeat(100_001)}`,
+      };
+      vi.spyOn(helpers, "fetchGitHubAppJsonWithRetry").mockImplementation(
+        async (url) =>
+          (url.includes("/compare/")
+            ? diff([
+                big,
+                { ...large, filename: "src/z.ts", additions: 0, deletions: 0 },
+              ])
+            : {
+                type: "file",
+                encoding: "base64",
+                content: btoa(quoted),
+                size: quoted.length,
+              }) as never,
+      );
+      const text = vi
+        .spyOn(helpers, "fetchGitHubAppTextWithRetry")
+        .mockRejectedValue(new Error("HTTP 406"));
+      await expect(
+        revalidateEvidence(access, pr, [
+          {
+            path: listed.filename,
+            line: 1,
+            priority: "P2" as const,
+            title: "Respect the shared limit",
+            body: "The new value ignores the shared limit, so callers can exceed what the server accepts.",
+            confidence: 0.95,
+            evidence: [listed.filename, "src/z.ts"].map((path) => ({
+              path,
+              ref: "head" as const,
+              quote: quoted,
+              windowed: false,
+            })),
+          },
+        ]),
+      ).resolves.toBeUndefined();
+      expect(text).not.toHaveBeenCalled();
+    });
     it("stores the diffs findings anchor in first, within 150 KB of UTF-8", () => {
       // Two bytes a character, so each diff is twice its length in bytes.
       const wide = (chars: number) => "é".repeat(chars);
