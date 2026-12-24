@@ -113,6 +113,7 @@ import type * as pullRequests_group from "../pullRequests/group.js";
 import type * as pullRequests_internalAction from "../pullRequests/internalAction.js";
 import type * as pullRequests_internalMutation from "../pullRequests/internalMutation.js";
 import type * as pullRequests_internalQuery from "../pullRequests/internalQuery.js";
+import type * as pullRequests_lessons from "../pullRequests/lessons.js";
 import type * as pullRequests_limits from "../pullRequests/limits.js";
 import type * as pullRequests_preload from "../pullRequests/preload.js";
 import type * as pullRequests_proposal from "../pullRequests/proposal.js";
@@ -180,6 +181,7 @@ import type * as ticketActions_internalQuery from "../ticketActions/internalQuer
 import type * as ticketActions_limitNotice from "../ticketActions/limitNotice.js";
 import type * as ticketActions_ownFormat from "../ticketActions/ownFormat.js";
 import type * as ticketActions_query from "../ticketActions/query.js";
+import type * as ticketActions_restarts from "../ticketActions/restarts.js";
 import type * as tickets_internalAction from "../tickets/internalAction.js";
 import type * as tickets_internalMutation from "../tickets/internalMutation.js";
 import type * as tickets_internalQuery from "../tickets/internalQuery.js";
@@ -314,6 +316,7 @@ declare const fullApi: ApiFromModules<{
   "pullRequests/internalAction": typeof pullRequests_internalAction;
   "pullRequests/internalMutation": typeof pullRequests_internalMutation;
   "pullRequests/internalQuery": typeof pullRequests_internalQuery;
+  "pullRequests/lessons": typeof pullRequests_lessons;
   "pullRequests/limits": typeof pullRequests_limits;
   "pullRequests/preload": typeof pullRequests_preload;
   "pullRequests/proposal": typeof pullRequests_proposal;
@@ -381,6 +384,7 @@ declare const fullApi: ApiFromModules<{
   "ticketActions/limitNotice": typeof ticketActions_limitNotice;
   "ticketActions/ownFormat": typeof ticketActions_ownFormat;
   "ticketActions/query": typeof ticketActions_query;
+  "ticketActions/restarts": typeof ticketActions_restarts;
   "tickets/internalAction": typeof tickets_internalAction;
   "tickets/internalMutation": typeof tickets_internalMutation;
   "tickets/internalQuery": typeof tickets_internalQuery;

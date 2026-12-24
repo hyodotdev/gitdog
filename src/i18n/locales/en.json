@@ -1050,7 +1050,7 @@
       "description": "Privacy Policy for Gitdog - AI-powered GitHub assistant",
       "heading": "Privacy Policy",
       "companyInfo": "Hyo Dev",
-      "lastUpdated": "Last updated: November 18, 2026",
+      "lastUpdated": "Last updated: December 24, 2026",
       "intro": "Hyo Dev (\"we\", \"our\", \"us\") provides Gitdog, an AI-powered GitHub assistant platform. We are committed to protecting your privacy and handling your information responsibly. This Privacy Policy explains what information we collect, how we use it, and your rights.",
       "section1": {
         "title": "1. Information We Collect",
@@ -1173,7 +1173,7 @@
           "Account data for as long as your account is active",
           "Repository index data while repositories are connected",
           "Pull request review records while the repository is connected: the model and key type used, how long each review run took, how many files it read, and how many findings it proposed and how many passed verification. The file paths and titles of the candidate findings each review step considered are kept for 30 days, then deleted",
-          "Action history for 12 months for your reference",
+          "Action history for 12 months after its last use, for your reference. For a pull request review, the review text, findings, and conversation are then deleted. Its commit identifiers, status, result or failure reason, number of findings and unreviewed files, and dates are kept while the repository is connected, so an old pull request is not reviewed again without a request, and are deleted within 12 months after the repository is disconnected",
           "Normalized payment transaction, entitlement-change, and refund/audit records are ordinarily retained for 5 years, then deleted unless a longer legal, security, accounting, or unresolved manual-review hold applies",
           "A non-content, non-reversible settlement fingerprint may be retained indefinitely to prevent duplicate credits or charges; it contains no raw payload, card, or contact data",
           "Logs and diagnostics for a limited time for security and debugging"
