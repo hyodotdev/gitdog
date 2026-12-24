@@ -7,7 +7,6 @@ import {
   SignJWT,
   type JWK,
 } from "jose";
-import { CLAUDE_API_ENDS_AT } from "./config";
 import { ChatProviderRequestError } from "./providerErrors";
 
 export const ANTHROPIC_WORKLOAD_AUDIENCE = "https://api.anthropic.com";
@@ -33,18 +32,6 @@ function federationError(message: string): ChatProviderRequestError {
   // Federation never invokes inference. An auth/network failure cannot have
   // consumed generation tokens and must not leave an ambiguous billing hold.
   return new ChatProviderRequestError(message, "not_billed");
-}
-
-function requireBeforeDeadline(now: number): void {
-  if (now >= CLAUDE_API_ENDS_AT) {
-    throw new ChatProviderRequestError(
-      "Claude API access has ended",
-      "not_billed",
-      {
-        unavailable: true,
-      },
-    );
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -125,7 +112,6 @@ export async function createWorkloadAssertion(
   environment: FederationEnvironment,
   now: number = Date.now(),
 ): Promise<string> {
-  requireBeforeDeadline(now);
   try {
     const identity = getWorkloadIdentity(environment.CONVEX_SITE_URL ?? "");
     const jwks = await getWorkloadJwks(environment.JWKS ?? "");
@@ -141,19 +127,13 @@ export async function createWorkloadAssertion(
     const publicKey = jwks.keys.find((candidate) => candidate.kid === kid);
     if (!publicKey) throw new Error("Signing key does not match public keys");
     const issuedAt = Math.floor(now / 1000);
-    const expiresAt = Math.min(
-      issuedAt + ASSERTION_LIFETIME_SECONDS,
-      Math.floor(CLAUDE_API_ENDS_AT / 1000),
-    );
-    if (expiresAt <= issuedAt)
-      throw new Error("Workload assertion would already be expired");
     const assertion = await new SignJWT({ workload: "gitdog-ai" })
       .setProtectedHeader({ alg: "RS256", kid })
       .setIssuer(identity.issuer)
       .setSubject(identity.subject)
       .setAudience(identity.audience)
       .setIssuedAt(issuedAt)
-      .setExpirationTime(expiresAt)
+      .setExpirationTime(issuedAt + ASSERTION_LIFETIME_SECONDS)
       .setJti(crypto.randomUUID())
       .sign(key);
     await jwtVerify(assertion, await importJWK(publicKey, "RS256"), {
@@ -181,7 +161,6 @@ async function exchangeWithRetry(
 ): Promise<{ response: Response; startedAt: number }> {
   for (let attempt = 0; ; attempt++) {
     const body = JSON.stringify(await createBody());
-    requireBeforeDeadline(Date.now());
     const startedAt = Date.now();
     const response = await fetch("https://api.anthropic.com/v1/oauth/token", {
       method: "POST",
@@ -213,7 +192,6 @@ export function createAnthropicFederationAuthorizer(
 ): () => Promise<Record<string, string>> {
   let cached: { token: string; expiresAt: number } | undefined;
   return async () => {
-    requireBeforeDeadline(Date.now());
     if (cached && cached.expiresAt > Date.now() + 30_000) {
       return { Authorization: `Bearer ${cached.token}` };
     }
@@ -274,7 +252,6 @@ export function createAnthropicFederationAuthorizer(
           "Claude identity exchange returned invalid credentials",
         );
       }
-      requireBeforeDeadline(Date.now());
       cached = {
         token: body.access_token,
         expiresAt: exchangeStartedAt + (body.expires_in as number) * 1000,

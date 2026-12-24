@@ -5,8 +5,7 @@ import { api, internal } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { ActionCtx } from "../../../convex/_generated/server";
 import {
-  CLAUDE_API_ENDS_AT,
-  GENERATION_MODELS,
+  GENERATION_MODEL,
   PRICING,
   getFreeIncludedTokens,
 } from "../../../convex/_ai/config";
@@ -20,7 +19,10 @@ import {
   resolveGenerationProvider,
   UserApiKeyError,
 } from "../../../convex/_ai/providerResolution";
-import { CreditFallbackProvider } from "../../../convex/_ai/providers";
+import {
+  ClaudeProvider,
+  CreditFallbackProvider,
+} from "../../../convex/_ai/providers";
 import { encryptProviderKey } from "../../../convex/providerApiKeys/crypto";
 import { OUT_OF_CREDIT_RETRY_MS } from "../../../convex/providerApiKeys/usability";
 import {
@@ -224,7 +226,7 @@ async function exhaustFreeQuota(
       baseCostCents: 0,
       serviceFeeCents: 0,
       totalCostCents: 0,
-      model: GENERATION_MODELS.anthropic.modelId,
+      model: GENERATION_MODEL.modelId,
       provider: "anthropic",
       serviceFeeRate: PRICING.PLATFORM_FEE_FREE,
       createdAt: Date.now(),
@@ -242,7 +244,7 @@ function actionCtx(t: ReturnType<typeof convexTest>): ActionCtx {
 function userKeyProvider(): AiProvider {
   return {
     name: "User key provider",
-    modelId: GENERATION_MODELS.anthropic.modelId,
+    modelId: GENERATION_MODEL.modelId,
     providerId: "anthropic",
     keySource: "user",
     chat: vi.fn(async () => ({
@@ -270,7 +272,7 @@ function reservation(
     requirePendingTicketAction: true,
     generationKey: `generation:${key}`,
     operation: "test-chat",
-    model: GENERATION_MODELS.anthropic.modelId,
+    model: GENERATION_MODEL.modelId,
     provider: "anthropic" as const,
     requestFingerprint: "0".repeat(64),
     inputTokenLimit: 2_000,
@@ -702,24 +704,23 @@ function sentKeys(fetch: ReturnType<typeof vi.spyOn>) {
 }
 
 describe("provider resolution with user keys", () => {
-  it("uses Gitdog's route when the owner saved no key", async () => {
+  it("uses Claude on Gitdog's key when the owner saved no key", async () => {
     const t = convexTest(schema, modules);
     const fixture = await insertFixture(t);
     const provider = await resolveGenerationProvider(actionCtx(t), {
       userId: fixture.userId,
     });
-    expect(provider).toBeInstanceOf(CreditFallbackProvider);
+    expect(provider).toBeInstanceOf(ClaudeProvider);
     expect(provider.keySource).toBeUndefined();
   });
 
-  it("runs Claude on the owner's key even after Gitdog's Claude deadline", async () => {
+  it("runs Claude on the owner's key", async () => {
     const t = convexTest(schema, modules);
     const fixture = await insertFixture(t);
     await saveKey(t, fixture.userId, "anthropic", ANTHROPIC_KEY);
     const provider = await resolveGenerationProvider(actionCtx(t), {
       userId: fixture.userId,
     });
-    vi.spyOn(Date, "now").mockReturnValue(CLAUDE_API_ENDS_AT + 1_000);
     const fetch = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(claudeResponse());
@@ -870,8 +871,6 @@ describe("provider resolution with user keys", () => {
     await owner.mutation(api.providerApiKeys.mutation.setPriority, {
       primaryProvider: "openai",
     });
-    // Gitdog's Claude deadline never reorders owner keys.
-    vi.spyOn(Date, "now").mockReturnValue(CLAUDE_API_ENDS_AT + 1_000);
     const provider = await resolveGenerationProvider(actionCtx(t), {
       userId: fixture.userId,
     });
@@ -1094,7 +1093,7 @@ describe("provider resolution with user keys", () => {
     ).rejects.toMatchObject({ code: "removed" });
   });
 
-  it("keeps the user-key route options through the billing wrapper", async () => {
+  it("keeps the user-key route through the billing wrapper", async () => {
     const t = convexTest(schema, modules);
     const fixture = await insertFixture(t);
     await saveKey(t, fixture.userId, "anthropic", ANTHROPIC_KEY);
@@ -1110,9 +1109,6 @@ describe("provider resolution with user keys", () => {
       requirePendingTicketAction: true,
     });
     expect(metered).toBeInstanceOf(CreditFallbackProvider);
-    expect((metered as CreditFallbackProvider).options).toEqual({
-      enforceClaudeDeadline: false,
-    });
     expect(metered.keySource).toBe("user");
   });
 });
@@ -1135,7 +1131,7 @@ describe("usage reporting for user keys", () => {
       baseCostCents: 3,
       serviceFeeCents: 0,
       totalCostCents: 3,
-      model: GENERATION_MODELS.anthropic.modelId,
+      model: GENERATION_MODEL.modelId,
       provider: "anthropic" as const,
       serviceFeeRate: 0,
       createdAt: now,
@@ -1222,7 +1218,7 @@ describe("usage reporting for user keys", () => {
       await insertTokenUsage(ctx, {
         ...row,
         keySource: undefined,
-        model: GENERATION_MODELS.anthropic.modelId,
+        model: GENERATION_MODEL.modelId,
         provider: "anthropic",
         totalTokens: 2_200,
         ticketActionId: review,
@@ -1280,7 +1276,7 @@ describe("usage reporting for user keys", () => {
           quotaTokens: 0,
         }),
         gitdog: expect.objectContaining({
-          models: [GENERATION_MODELS.anthropic.name],
+          models: [GENERATION_MODEL.name],
           quotaTokens: 2_200,
         }),
       },

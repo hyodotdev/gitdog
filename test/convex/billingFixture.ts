@@ -1,7 +1,7 @@
 import type { convexTest } from "convex-test";
 import { vi } from "vitest";
 
-import { GENERATION_MODELS, PRICING } from "../../convex/_ai/config";
+import { GENERATION_MODEL, PRICING } from "../../convex/_ai/config";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import {
   createSettlementFingerprintKeyAttestation,
@@ -169,7 +169,7 @@ export function reservationArgs(
     attemptToken: `${reservationKey}:attempt:1`,
     generationKey: `generation:${reservationKey}`,
     operation: "test-chat",
-    model: GENERATION_MODELS.anthropic.modelId,
+    model: GENERATION_MODEL.modelId,
     provider: "anthropic" as const,
     requestFingerprint: "0".repeat(64),
     inputTokenLimit: limits.inputTokenLimit ?? 2_000,

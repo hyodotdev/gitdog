@@ -172,8 +172,7 @@ without your usage numbers.
 Start with 100K one-time trial tokens, no credit card required. After that, use
 Pro (2.4M tokens a month), prepaid token packs, or your own Anthropic or OpenAI
 API key. Gitdog runs on Claude Opus 5.6, where each token counts as 2 Gitdog
-tokens, until 2027-01-17 15:00 UTC, and on GPT-6.2 Sol after that or when
-Claude credit runs out. Work on your own key never uses Gitdog tokens. See
+tokens. Work on your own key never uses Gitdog tokens. See
 [AI models and pricing](docs/ai-models.md).
 
 ## Your Anthropic and OpenAI keys

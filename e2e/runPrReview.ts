@@ -3,11 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import type { RegisteredQuery } from "convex/server";
-import {
-  CHAT_MODELS,
-  CLAUDE_API_ENDS_AT,
-  GENERATION_MODELS,
-} from "../convex/_ai/config";
+import { CHAT_MODELS, GENERATION_MODEL } from "../convex/_ai/config";
 import type { reviewUsage } from "./convex/prReviews";
 import {
   createDevWorkspace,
@@ -25,12 +21,6 @@ type UsageRows =
     ? Awaited<Rows>
     : never;
 
-const providers =
-  Date.now() < CLAUDE_API_ENDS_AT
-    ? (["anthropic", "openai"] as const)
-    : (["openai"] as const);
-if (providers.length === 1)
-  console.log("Claude API access has ended; evaluating OpenAI only.");
 const runId = randomUUID();
 const dev = createDevWorkspace("pr-review", [
   "prReviews.ts",
@@ -68,40 +58,33 @@ try {
     "prReviews:seedReview",
     { runId },
   );
-  for (const provider of providers) {
-    for (const scenario of ["defect", "fixed"] as const) {
-      const result: {
-        scenario: string;
-        provider: string;
-        findings: Array<{ path: string; line: number; suggestion?: unknown }>;
-      } = dev.call<{
-        scenario: string;
-        provider: string;
-        findings: Array<{ path: string; line: number; suggestion?: unknown }>;
-      }>("prReviews:evaluateReview", {
-        ...seeded,
-        scenario,
-        provider,
-      });
-      (report.scenarios as unknown[]).push(result);
-      assert.equal(result.provider, provider);
-      if (scenario === "defect")
-        assert(
-          result.findings.some(
-            (f) => f.path === "src/cache.ts" && f.line === 2,
-          ),
-          `${provider} missed the introduced cache-key defect`,
-        );
-      else
-        assert.equal(
-          result.findings.length,
-          0,
-          `${provider} flagged a defect that is already fixed`,
-        );
-      console.log(
-        `${provider}/${scenario}: passed (${result.findings.length} findings)`,
+  for (const scenario of ["defect", "fixed"] as const) {
+    const result: {
+      scenario: string;
+      provider: string;
+      findings: Array<{ path: string; line: number; suggestion?: unknown }>;
+    } = dev.call<{
+      scenario: string;
+      provider: string;
+      findings: Array<{ path: string; line: number; suggestion?: unknown }>;
+    }>("prReviews:evaluateReview", {
+      ...seeded,
+      scenario,
+    });
+    (report.scenarios as unknown[]).push(result);
+    assert.equal(result.provider, "anthropic");
+    if (scenario === "defect")
+      assert(
+        result.findings.some((f) => f.path === "src/cache.ts" && f.line === 2),
+        `Claude missed the introduced cache-key defect`,
       );
-    }
+    else
+      assert.equal(
+        result.findings.length,
+        0,
+        `Claude flagged a defect that is already fixed`,
+      );
+    console.log(`${scenario}: passed (${result.findings.length} findings)`);
   }
   const usageRows = dev.call<UsageRows>("prReviews:reviewUsage", {
     userId: seeded.userId,
@@ -110,13 +93,8 @@ try {
   report.usage = usageRows;
   assert(usageRows.length > 0, "Expected settled provider usage");
   for (const row of usageRows) {
-    assert(["anthropic", "openai"].includes(row.provider));
-    assert.equal(
-      row.model,
-      row.provider === "anthropic"
-        ? GENERATION_MODELS.anthropic.modelId
-        : GENERATION_MODELS.openai.modelId,
-    );
+    assert.equal(row.provider, "anthropic");
+    assert.equal(row.model, GENERATION_MODEL.modelId);
     // Some models count more than once against quota on Gitdog's key.
     assert.equal(
       row.totalTokens,

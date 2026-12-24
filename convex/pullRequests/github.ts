@@ -493,10 +493,9 @@ export async function changedSince(
 }
 
 // Production reviews of up to 60 files used a median of about 90k provider
-// tokens. The hold is in quota tokens, so it scales with the weight of the
-// models that can serve the review at `now`.
-export function reviewBatchTokenEstimate(now: number = Date.now()): number {
-  return 100_000 * getReservationQuotaWeight(now);
+// tokens. The hold is in quota tokens, so it scales with the model's weight.
+export function reviewBatchTokenEstimate(): number {
+  return 100_000 * getReservationQuotaWeight();
 }
 
 export function minimumReviewBatches(changedFiles: number): number {

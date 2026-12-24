@@ -20,12 +20,7 @@ import {
   getWorkloadJwks,
   getWorkloadIdentity,
 } from "../../../convex/_ai/federation";
-import { CLAUDE_API_ENDS_AT } from "../../../convex/_ai/config";
-import {
-  ClaudeProvider,
-  CreditFallbackProvider,
-  OpenAIProvider,
-} from "../../../convex/_ai/providers";
+import { ClaudeProvider } from "../../../convex/_ai/providers";
 import { convexTest } from "convex-test";
 import schema from "../../../convex/schema";
 import { internal } from "../../../convex/_generated/api";
@@ -116,20 +111,6 @@ describe("Convex workload identity", () => {
       })(),
     ).rejects.toMatchObject({ billingOutcome: "not_billed" });
     expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it("caps assertions at the exclusive deadline", async () => {
-    const assertion = await createWorkloadAssertion(
-      environment,
-      CLAUDE_API_ENDS_AT - 10_000,
-    );
-    expect(decodeJwt(assertion).exp).toBe(CLAUDE_API_ENDS_AT / 1000);
-    await expect(
-      createWorkloadAssertion(environment, CLAUDE_API_ENDS_AT),
-    ).rejects.toMatchObject({
-      billingOutcome: "not_billed",
-      canFallback: true,
-    });
   });
 });
 
@@ -307,63 +288,6 @@ describe("Anthropic federation exchange", () => {
       createAnthropicFederationAuthorizer(environment)(),
     ).rejects.toMatchObject({ billingOutcome: "not_billed" });
   });
-
-  it("does not use cached credentials at or after the deadline", async () => {
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(credentials());
-    vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT - 60_000);
-    const authorize = createAnthropicFederationAuthorizer(environment);
-    await authorize();
-    vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT);
-    await expect(authorize()).rejects.toMatchObject({ canFallback: true });
-    expect(fetch).toHaveBeenCalledTimes(1);
-  });
-
-  it("can authenticate during the final 30 seconds before cutoff", async () => {
-    vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT - 20_000);
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(credentials(60));
-    const authorize = createAnthropicFederationAuthorizer(environment);
-    expect(await authorize()).toEqual({
-      Authorization: "Bearer sk-ant-oat01-test",
-    });
-    await authorize();
-    expect(fetch).toHaveBeenCalledTimes(1);
-    vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT);
-    await expect(authorize()).rejects.toMatchObject({ canFallback: true });
-  });
-
-  it("switches to OpenAI if the deadline crosses during exchange", async () => {
-    vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT - 60_000);
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementationOnce(async () => {
-        vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT);
-        return credentials();
-      })
-      .mockResolvedValueOnce(
-        Response.json({
-          status: "completed",
-          output: [
-            { type: "message", content: [{ type: "output_text", text: "ok" }] },
-          ],
-          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-        }),
-      );
-    const router = new CreditFallbackProvider(
-      new ClaudeProvider("", createAnthropicFederationAuthorizer(environment)),
-      new OpenAIProvider("test"),
-    );
-    expect((await router.chat([{ role: "user", content: "Hi" }])).content).toBe(
-      "ok",
-    );
-    expect(fetch.mock.calls.map((call) => call[0])).toEqual([
-      "https://api.anthropic.com/v1/oauth/token",
-      "https://api.openai.com/v1/responses",
-    ]);
-  });
 });
 
 describe("deployment-admin authentication diagnostic", () => {
@@ -391,18 +315,6 @@ describe("deployment-admin authentication diagnostic", () => {
       "https://api.anthropic.com/v1/models?limit=1",
     ]);
     expect(JSON.stringify(result)).not.toContain("sk-ant-");
-  });
-
-  it("makes no authentication or model request at the cutoff", async () => {
-    vi.mocked(Date.now).mockReturnValue(CLAUDE_API_ENDS_AT);
-    const fetch = vi.spyOn(globalThis, "fetch");
-    expect(
-      await convexTest(schema, modules).action(
-        internal.aiAuth.internalAction.checkClaudeFederation,
-        {},
-      ),
-    ).toEqual({ ok: false, error: "Claude API access has ended" });
-    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("bounds explicit inference QA and returns usage without response content", async () => {

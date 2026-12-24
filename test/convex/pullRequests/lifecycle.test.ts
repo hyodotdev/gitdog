@@ -18,11 +18,7 @@ import {
 import { CONTINUATION } from "../../../convex/pullRequests/continuation";
 import { drainScheduledFunctions } from "../scheduling";
 import { reviewBatchTokenEstimate } from "../../../convex/pullRequests/github";
-import {
-  CLAUDE_API_ENDS_AT,
-  PRICING,
-  getFreeIncludedTokens,
-} from "../../../convex/_ai/config";
+import { PRICING, getFreeIncludedTokens } from "../../../convex/_ai/config";
 import { encryptProviderKey } from "../../../convex/providerApiKeys/crypto";
 import { asUser } from "../../helpers/auth";
 const modules = import.meta.glob("../../../convex/**/*.ts");
@@ -164,6 +160,22 @@ const findings = [
     ],
   },
 ];
+/** The owner's own keys, Anthropic first, so OpenAI takes what it declines. */
+async function saveBothKeys(f: Awaited<ReturnType<typeof fixture>>) {
+  vi.stubEnv("BYOK_ENCRYPTION_KEY", btoa("k".repeat(32)));
+  for (const [provider, prefix] of [
+    ["anthropic", "sk-ant-api03-"],
+    ["openai", "sk-proj-"],
+  ] as const) {
+    const apiKey = prefix + "b".repeat(40);
+    await f.t.mutation(internal.providerApiKeys.internalMutation.upsert, {
+      userId: f.userId,
+      provider,
+      ...(await encryptProviderKey(f.userId, provider, apiKey)),
+      last4: apiKey.slice(-4),
+    });
+  }
+}
 describe("review commands", () => {
   async function reviewed() {
     const f = await fixture();
@@ -2421,7 +2433,10 @@ async function publicationFixture(
   );
   return { ...f, actionId, live, fetch, pullRequest };
 }
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 it("publishes one COMMENT review with native suggestions against the exact head", async () => {
   const f = await publicationFixture();
   expect(
@@ -4529,13 +4544,6 @@ describe("batched PR reviews", () => {
     ).toBeNull();
   });
 
-  it("holds batches at the weight of the models that serve reviews now", async () => {
-    vi.setSystemTime(CLAUDE_API_ENDS_AT);
-    const f = await batchFixture(undefined, 2, 10_000_000, [], 3);
-    await f.generate();
-    // Only the fallback model, at weight 1, serves once the Claude route ends.
-    expect((await f.getAction())?.reviewQuotaHold).toBe(2 * 100_000);
-  });
   it("reviews a 3-file PR over the diff budget in batches and publishes one review", async () => {
     const f = await batchFixture(undefined, 2, 10_000_000, [], 3);
     await f.generate();
@@ -5296,12 +5304,9 @@ describe("batched PR reviews", () => {
     for (const page of [undefined, 2, 3, 4, 5]) await f.generate(page);
     await drainScheduledFunctions(f.t);
     const action = await f.getAction();
-    // A decline is about content, so it is not retried on Claude, only once
-    // on the fallback model, which declines too here.
-    expect(f.batches.some((key) => key.endsWith("/retry"))).toBe(false);
-    expect(
-      f.batches.filter((key) => key.endsWith("/openai")).length,
-    ).toBeGreaterThan(0);
+    // A decline is about content, so it is not retried, and Gitdog's key has
+    // no other model to ask.
+    expect(f.batches.some((key) => ASKED_AGAIN.test(key))).toBe(false);
     // Declines are about content, so they do not stop the review.
     expect(action).toMatchObject({
       status: "completed",
@@ -5311,7 +5316,6 @@ describe("batched PR reviews", () => {
     expect(request.body).toContain("were not fully reviewed");
     // The category carries across batches to the published review.
     expect(request.body).toContain("(category: `cyber`)");
-    // A declined group whose fallback failed is recorded on Claude's route.
     const records = await f.t.run((ctx) =>
       ctx.db
         .query("reviewRecords")
@@ -5323,7 +5327,7 @@ describe("batched PR reviews", () => {
       providerId: "anthropic",
     });
   });
-  it("reviews declined batches on the fallback model", async () => {
+  it("reviews declined batches on the owner's OpenAI key", async () => {
     const { ChatProviderRequestError } =
       await import("../../../convex/_ai/providerErrors");
     const f = await batchFixture(
@@ -5338,6 +5342,7 @@ describe("batched PR reviews", () => {
         }),
       false,
     );
+    await saveBothKeys(f);
     for (const page of [undefined, 2, 3, 4]) await f.generate(page);
     await drainScheduledFunctions(f.t);
     const action = await f.getAction();
@@ -5373,7 +5378,7 @@ describe("batched PR reviews", () => {
       inspectedFiles: 16,
     });
   });
-  it("reviews a declined single review on the fallback model", async () => {
+  it("reviews a declined single review on the owner's OpenAI key", async () => {
     const { ChatProviderRequestError } =
       await import("../../../convex/_ai/providerErrors");
     const f = await batchFixture(
@@ -5390,6 +5395,7 @@ describe("batched PR reviews", () => {
         ),
       false,
     );
+    await saveBothKeys(f);
     await f.generate();
     await drainScheduledFunctions(f.t);
     expect(f.batches).toEqual([
@@ -5447,6 +5453,7 @@ describe("batched PR reviews", () => {
           refusal: "general_harms",
         }),
     );
+    await saveBothKeys(f);
     for (let page = 1; page <= 14; page++)
       await f.generate(page === 1 ? undefined : page);
     await drainScheduledFunctions(f.t);
@@ -5964,6 +5971,7 @@ describe("continuation of files the passes left", () => {
       undefined,
       "cyber",
     );
+    await saveBothKeys(f);
     await f.generate();
     await f.generate(0, 0);
     const records = await f.t.run((ctx) =>
@@ -5991,8 +5999,6 @@ describe("continuation of files the passes left", () => {
   });
 
   it("reports a declined coverage pass when no other model can review it", async () => {
-    const resolution = await import("../../../convex/_ai/providerResolution");
-    vi.spyOn(resolution, "declineFallback").mockReturnValue(undefined);
     const f = await continuationFixture(
       [],
       undefined,
