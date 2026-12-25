@@ -109,7 +109,9 @@ diff out of the file list, it is taken from the full diff of the same commits
 (up to 5 MB). Lockfiles, generated files, quoted paths and recovered diffs
 over 100,000 characters are skipped. When a single review cannot hold
 them all, the rest are reviewed in coverage passes of their own, implementation
-files first; a batched review covers files through its groups instead. Passes
+files first; a batched review covers files through its groups instead. A new
+file too large for a pass with both its diff and its source is reviewed alone
+from its source, which holds the same lines. Passes
 stop at the account's token limit, at a provider error, or four minutes into
 the review. Files with a diff they did not reach (not lockfiles or generated
 files), and files of a pass the safety filter declined when the owner's second

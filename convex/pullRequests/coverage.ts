@@ -123,6 +123,9 @@ function coverageMessages(
   session: ReviewSession,
   files: ChangedFile[],
   sources: ReadEvidence[],
+  // Leaves out the diffs of files the pull request adds, which only repeat
+  // their source.
+  omitDiffs: boolean,
 ): ChatMessage[] {
   const { args, guideContext } = session;
   // Only the decisions about this pass's files.
@@ -150,6 +153,12 @@ function coverageMessages(
         descriptionTruncated: session.description.length < args.body.length,
         changedFiles: files.map((file) => ({
           ...file,
+          ...(omitDiffs
+            ? {
+                patch:
+                  "Omitted: this file is new, so every line of its SOURCE block is an added line.",
+              }
+            : {}),
           addedLineAnchors: lineAnchors(
             file,
             sources.find((s) => s.path === file.filename)?.content,
@@ -189,6 +198,7 @@ export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
     const files: ChangedFile[] = [];
     const sources: ReadEvidence[] = [];
     let content: string | null;
+    let omitDiffs = false;
     for (const file of pending) {
       try {
         content = await readOptionalContext(session, file.filename, "head");
@@ -204,17 +214,28 @@ export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
         ref: "head" as const,
         content,
       };
-      const fits =
+      const fits = (withoutDiffs: boolean) =>
         JSON.stringify([...sources, evidence]).length <= COVERAGE_PASS_SOURCE &&
         chatRequestBytes(
-          coverageMessages(session, [...files, file], [...sources, evidence]),
+          coverageMessages(
+            session,
+            [...files, file],
+            [...sources, evidence],
+            withoutDiffs,
+          ),
           { responseFormat: REVIEW_RESPONSE_FORMAT },
         ) +
           REVIEW_OUTPUT_TOKENS <=
           COVERAGE_PASS_REQUEST;
-      if (fits) {
+      if (fits(false)) {
         files.push(file);
         sources.push(evidence);
+      } else if (files.length === 0 && file.status === "added" && fits(true)) {
+        // A large new file is reviewed alone, from its source.
+        files.push(file);
+        sources.push(evidence);
+        omitDiffs = true;
+        break;
       } else if (files.length === 0) {
         // Too large to review alone: reported as not reviewed.
         skipped.add(file.filename);
@@ -231,7 +252,7 @@ export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
     try {
       const response = await chat(
         session,
-        coverageMessages(session, files, sources),
+        coverageMessages(session, files, sources, omitDiffs),
         {
           maxTokens: REVIEW_OUTPUT_TOKENS,
           billingLabel: `pr-review/coverage/${pass}`,
