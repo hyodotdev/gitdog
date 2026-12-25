@@ -1500,6 +1500,49 @@ describe("bounded review workflow", () => {
       expect(labels).toContain("pr-review/coverage/1");
       expect(labels).toContain("pr-review/coverage/1/critique");
     });
+    it.each([
+      { status: "added", covered: true },
+      { status: "modified", covered: false },
+    ])(
+      "reviews a large $status file alone only when its source repeats its diff",
+      async ({ status, covered }) => {
+        // Too large for the main conversation once sent as diff, source and
+        // line anchors.
+        const lines = Array.from({ length: 820 }, (_, index) =>
+          `const value${index} = ${index};`.padEnd(60, "/"),
+        );
+        const large: ChangedFile = {
+          filename: "src/large.ts",
+          status,
+          additions: lines.length,
+          deletions: 0,
+          patch: `@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join("\n")}`,
+        };
+        const passes: ChatMessage[][] = [];
+        const p = scripted((messages) => {
+          passes.push(messages);
+          return stop([]);
+        });
+        const result = await run(
+          p,
+          vi.fn(async (path: string) =>
+            path === large.filename ? lines.join("\n") : source,
+          ),
+          { files: [file, large], paths: [file.filename, large.filename] },
+        );
+        expect(passes.map(passFiles)).toEqual(
+          covered ? [[large.filename]] : [],
+        );
+        expect(result.excludedPaths).toEqual(covered ? [] : [large.filename]);
+        if (!covered) return;
+        const { changedFiles } = reviewState(passes[0]) as {
+          changedFiles: Array<{ patch: string; addedLineAnchors: unknown[] }>;
+        };
+        expect(changedFiles[0].patch).toContain("this file is new");
+        expect(changedFiles[0].addedLineAnchors).toHaveLength(lines.length);
+        expect(JSON.stringify(passes[0])).toContain(lines.at(-1));
+      },
+    );
     it("shows a coverage pass the replies on its own files only", async () => {
       const shown: Array<{
         files: string[];
