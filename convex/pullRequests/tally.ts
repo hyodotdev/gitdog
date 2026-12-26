@@ -41,6 +41,14 @@ export type ReviewTally = {
   leftoverChars: number;
 };
 
+export async function sha256Base64(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+}
+
 export function createTally(previous: BatchResult | undefined): ReviewTally {
   return {
     previous,
@@ -86,14 +94,14 @@ export function addUnreviewable(tally: ReviewTally, files: ChangedFile[]) {
  * Adds one reviewed group's findings and coverage, and returns how many of
  * its changed files the review inspected and left uncovered.
  */
-export function addGroup(
+export async function addGroup(
   tally: ReviewTally,
   files: ChangedFile[],
   result: ReviewResult,
   windowedPaths: ReadonlySet<string>,
   // Whether a fallback model can review files Claude declined.
   continueDeclined = false,
-): { inspected: number; uncovered: number } {
+): Promise<{ inspected: number; uncovered: number }> {
   // Each review group decides windowing for its own reads, so the way each
   // quoted file was seen travels with the evidence itself.
   tally.findings.push(
@@ -108,6 +116,14 @@ export function addGroup(
   const inspected = new Set(
     result.reads.filter((r) => r.ref === "head").map((r) => r.path),
   );
+  // Only its own group decides whether a changed file is covered; another
+  // group may just have failed to load it as context.
+  for (const path of result.excludedPaths)
+    if (
+      files.some((f) => f.filename === path) ||
+      !tally.fileKeys.has(await sha256Base64(path))
+    )
+      tally.excludedPaths.add(path);
   const counts = { inspected: 0, uncovered: 0 };
   for (const file of files) {
     if (file.status === "removed") continue;
@@ -115,8 +131,9 @@ export function addGroup(
     if (hasReviewablePatch(file) && inspected.has(file.filename)) {
       tally.inspectedFiles++;
       counts.inspected++;
-      // A file declined earlier and reviewed now is no longer declined.
+      // A file declined or left out earlier is covered once it is reviewed.
       tally.refusedPaths.delete(file.filename);
+      tally.excludedPaths.delete(file.filename);
     } else {
       tally.uncoveredFiles++;
       counts.uncovered++;
@@ -144,7 +161,6 @@ export function addGroup(
     tally.leftoverPaths.add(path);
     tally.leftoverChars = size;
   }
-  for (const path of result.excludedPaths) tally.excludedPaths.add(path);
   for (const read of result.reads)
     tally.filesRead.add(`${read.ref}:${read.path}`);
   return counts;
