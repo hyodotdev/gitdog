@@ -57,6 +57,7 @@ import {
   batchProgress,
   createTally,
   reopenLeftovers,
+  sha256Base64,
 } from "./tally";
 import {
   generationFailure,
@@ -381,13 +382,6 @@ const REVIEW_ACTIVE_PROVIDER_WAIT_MS = 90_000;
 // How long a review waits for replies to Gitdog's earlier findings.
 const FINDING_REPLIES_WAIT_MS = 15_000;
 
-async function sha256Base64(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(text),
-  );
-  return btoa(String.fromCharCode(...new Uint8Array(digest)));
-}
 export const generate = internalAction({
   args: {
     actionId: v.id("ticketActions"),
@@ -549,7 +543,7 @@ export const generate = internalAction({
         await postReviewingStatus(ctx, access, initial, data);
       const tally = createTally(previous);
       const { fileKeys } = tally;
-      if (kind === "batch") {
+      if (kind !== "continuation") {
         // Keep the complete file inventory bounded even when paths are long.
         const keys = await Promise.all(
           data.files.map(({ filename }) => sha256Base64(filename)),
@@ -780,7 +774,7 @@ export const generate = internalAction({
         record.refusal ??= result.refusalCategory;
         run.findings = result.findings.length;
         run.openRequests = result.openRequests.length;
-        const counts = addGroup(
+        const counts = await addGroup(
           tally,
           selected,
           result,
