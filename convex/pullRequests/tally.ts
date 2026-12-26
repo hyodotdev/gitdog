@@ -108,6 +108,14 @@ export function addGroup(
   const inspected = new Set(
     result.reads.filter((r) => r.ref === "head").map((r) => r.path),
   );
+  // A file an earlier group read stays covered when this group could not load
+  // it as context.
+  for (const path of result.excludedPaths)
+    if (
+      files.some((f) => f.filename === path) ||
+      !tally.filesRead.has(`head:${path}`)
+    )
+      tally.excludedPaths.add(path);
   const counts = { inspected: 0, uncovered: 0 };
   for (const file of files) {
     if (file.status === "removed") continue;
@@ -115,8 +123,9 @@ export function addGroup(
     if (hasReviewablePatch(file) && inspected.has(file.filename)) {
       tally.inspectedFiles++;
       counts.inspected++;
-      // A file declined earlier and reviewed now is no longer declined.
+      // A file declined or left out earlier is covered once it is reviewed.
       tally.refusedPaths.delete(file.filename);
+      tally.excludedPaths.delete(file.filename);
     } else {
       tally.uncoveredFiles++;
       counts.uncovered++;
@@ -144,7 +153,6 @@ export function addGroup(
     tally.leftoverPaths.add(path);
     tally.leftoverChars = size;
   }
-  for (const path of result.excludedPaths) tally.excludedPaths.add(path);
   for (const read of result.reads)
     tally.filesRead.add(`${read.ref}:${read.path}`);
   return counts;
