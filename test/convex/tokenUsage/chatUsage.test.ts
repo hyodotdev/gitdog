@@ -3306,14 +3306,14 @@ it("waits for another request on the account when given a wait budget", async ()
       provider: slow,
     }).chat(messages, { billingLabel: "answer", maxTokens: 20 });
     await started;
-    const second = (activeProviderWaitMs?: number) =>
+    const second = (activeProviderWaitMs?: number, endBy?: number) =>
       createMeteredProvider(ctx, {
         ...fixture,
         generationKey: "concurrent-second",
         operation: "answer",
         provider: exactUsageProvider(fast),
         activeProviderWaitMs,
-      }).chat(messages, { billingLabel: "answer", maxTokens: 20 });
+      }).chat(messages, { billingLabel: "answer", maxTokens: 20, endBy });
 
     await expect(second()).rejects.toMatchObject({
       reason: "provider_attempt_in_progress",
@@ -3325,6 +3325,11 @@ it("waits for another request on the account when given a wait budget", async ()
     });
     expect([await poll(), await poll()]).toEqual([2_000, 2_000]);
     await expired;
+    // A request past its end time does not wait, whatever budget is left.
+    await expect(second(17_000, Date.now())).rejects.toMatchObject({
+      reason: "provider_attempt_in_progress",
+    });
+    expect(polls).toHaveLength(0);
     expect(fast).not.toHaveBeenCalled();
 
     const waiting = second(17_000);

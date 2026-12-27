@@ -2715,6 +2715,7 @@ export function createMeteredProvider(
     recoveryTarget?: ChatRecoveryTarget;
     // Total time this provider may wait for other work on the account
     // instead of failing a request that found a provider attempt in flight.
+    // No request waits past its own endBy.
     activeProviderWaitMs?: number;
   },
 ): AiProvider {
@@ -2731,13 +2732,17 @@ export function createMeteredProvider(
   }
   let fallbackCallIndex = 0;
   let activeProviderWaitMs = args.activeProviderWaitMs ?? 0;
-  const waitForActiveProvider = async (poll: number): Promise<boolean> => {
-    if (activeProviderWaitMs <= 0) return false;
+  const waitForActiveProvider = async (
+    poll: number,
+    endBy = Infinity,
+  ): Promise<boolean> => {
+    const waitMs = Math.min(activeProviderWaitMs, endBy - Date.now());
+    if (waitMs <= 0) return false;
     const delay = Math.min(
       ACTIVE_PROVIDER_POLL_DELAYS_MS[
         Math.min(poll, ACTIVE_PROVIDER_POLL_DELAYS_MS.length - 1)
       ],
-      activeProviderWaitMs,
+      waitMs,
     );
     activeProviderWaitMs -= delay;
     await new Promise((resolve) => setTimeout(resolve, delay));
@@ -2788,7 +2793,7 @@ export function createMeteredProvider(
       while (
         !reservation.allowed &&
         reservation.reason === "provider_attempt_in_progress" &&
-        (await waitForActiveProvider(polls++))
+        (await waitForActiveProvider(polls++, options?.endBy))
       ) {
         reservation = await reserve();
       }
@@ -2821,7 +2826,7 @@ export function createMeteredProvider(
         while (
           !providerStart.started &&
           providerStart.reason === "provider_attempt_in_progress" &&
-          (await waitForActiveProvider(polls++))
+          (await waitForActiveProvider(polls++, options?.endBy))
         ) {
           providerStart = await startProvider();
         }

@@ -377,8 +377,10 @@ export const reviewOpenPullRequests = internalAction({
 });
 
 // Reviews of one account share a single provider slot. Wait this long per
-// attempt for other work to release it before failing the review.
-const REVIEW_ACTIVE_PROVIDER_WAIT_MS = 90_000;
+// attempt, all its requests together, for other work to release it before
+// failing the review: two overlapping reviews take turns, so each waits for
+// most of the other's requests.
+const REVIEW_ACTIVE_PROVIDER_WAIT_MS = 3 * 60_000;
 // How long a review waits for replies to Gitdog's earlier findings.
 const FINDING_REPLIES_WAIT_MS = 15_000;
 
