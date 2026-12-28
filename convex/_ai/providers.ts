@@ -118,6 +118,12 @@ async function request(
           /credit balance is too low|you have reached your specified (?:workspace )?API usage limits|(?:monthly|organization|workspace|account).*spend(?:ing)? (?:limit|cap)|spend limit.*(?:organization|workspace)/i.test(
             error.message,
           ));
+      // Anthropic refuses Opus 5.6 to an organization without data retention.
+      const modelUnavailable =
+        response.status === 404 ||
+        (response.status === 400 &&
+          typeof error?.message === "string" &&
+          /to access this model.*data retention/i.test(error.message));
       const notBilled = [400, 401, 402, 403, 404, 409, 413, 422, 429].includes(
         response.status,
       );
@@ -128,6 +134,7 @@ async function request(
           httpStatus: response.status,
           providerRequestId: requestId,
           creditExhausted,
+          modelUnavailable,
         },
       );
     }

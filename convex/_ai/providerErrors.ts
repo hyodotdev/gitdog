@@ -14,6 +14,8 @@ export class ChatProviderRequestError extends Error {
       usage?: ProviderUsage;
       creditExhausted?: boolean;
       unavailable?: boolean;
+      // The key works, but cannot use the requested model.
+      modelUnavailable?: boolean;
       // Set when the provider's safety classifiers declined the request; the
       // refusal category when the provider reports one, otherwise "unknown".
       refusal?: string;

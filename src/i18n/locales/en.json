@@ -661,7 +661,8 @@
         "primary": "Runs reviews",
         "backup": "Backup"
       },
-      "defaultModel": "Default",
+      "defaultModel": "Default ({{model}})",
+      "defaultModelHint": "Follows Gitdog's default model and effort when they change. Choosing an effort below keeps this model.",
       "price": "{{input}} in · {{output}} out per 1M tokens",
       "longContextPrice": "Higher rate above {{tokens}} input tokens",
       "efforts": {

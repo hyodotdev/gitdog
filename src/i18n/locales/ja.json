@@ -656,7 +656,8 @@
         "primary": "レビューに使用中",
         "backup": "予備"
       },
-      "defaultModel": "デフォルト",
+      "defaultModel": "デフォルト（{{model}}）",
+      "defaultModelHint": "Gitdog のデフォルトのモデルと推論の強さが変わると一緒に変わります。下で強さを選ぶとこのモデルに固定されます。",
       "price": "100万トークンあたり 入力 {{input}} · 出力 {{output}}",
       "longContextPrice": "入力 {{tokens}} トークン超は高い料金",
       "efforts": {

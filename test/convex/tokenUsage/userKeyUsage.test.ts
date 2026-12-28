@@ -1006,6 +1006,70 @@ describe("provider resolution with user keys", () => {
     ).rejects.toBeInstanceOf(UserApiKeyError);
   });
 
+  it("asks for another model when the key cannot use its model", async () => {
+    const t = convexTest(schema, modules);
+    const fixture = await insertFixture(t);
+    await saveKey(t, fixture.userId, "anthropic", ANTHROPIC_KEY);
+    const provider = await resolveGenerationProvider(actionCtx(t), {
+      userId: fixture.userId,
+    });
+    expect(provider.modelId).toBe(GENERATION_MODEL.modelId);
+    const fetch = vi.spyOn(globalThis, "fetch");
+    for (const [status, type, message] of [
+      [404, "not_found_error", "model: claude-opus-5-6"],
+      [
+        400,
+        "invalid_request_error",
+        "In order to access this model, your organization or workspace must have data retention enabled.",
+      ],
+    ] as const) {
+      fetch.mockResolvedValueOnce(
+        Response.json({ type: "error", error: { type, message } }, { status }),
+      );
+      await expect(provider.chat(question)).rejects.toMatchObject({
+        name: "UserApiKeyError",
+        code: "no_model_access",
+        billingOutcome: "not_billed",
+      });
+    }
+    // Any other invalid request is not blamed on the model.
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        {
+          type: "error",
+          error: { type: "invalid_request_error", message: "" },
+        },
+        { status: 400 },
+      ),
+    );
+    await expect(provider.chat(question)).rejects.not.toBeInstanceOf(
+      UserApiKeyError,
+    );
+    // The key itself works, so it is neither paused nor reported.
+    const { key, notifications } = await t.run(async (ctx) => ({
+      key: await ctx.db.query("providerApiKeys").first(),
+      notifications: await ctx.db.query("notifications").collect(),
+    }));
+    expect(key).toMatchObject({ status: "active" });
+    expect(notifications).toEqual([]);
+
+    // An owner with a second key keeps working on that one.
+    await saveKey(t, fixture.userId, "openai", OPENAI_KEY);
+    const both = await resolveGenerationProvider(actionCtx(t), {
+      userId: fixture.userId,
+    });
+    expect(both).toBeInstanceOf(CreditFallbackProvider);
+    fetch.mockReset();
+    fetch
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 500 }));
+    await expect(both.chat(question)).rejects.toThrow("HTTP 500");
+    expect(fetch.mock.calls.map(([url]) => new URL(String(url)).host)).toEqual([
+      "api.anthropic.com",
+      "api.openai.com",
+    ]);
+  });
+
   it("falls back to the owner's OpenAI key when Anthropic rejects it mid-request", async () => {
     const t = convexTest(schema, modules);
     const fixture = await insertFixture(t);

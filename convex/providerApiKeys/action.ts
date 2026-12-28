@@ -3,7 +3,11 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { action, type ActionCtx } from "../_generated/server";
-import { USER_KEY_MODELS, userKeyModel } from "../_ai/config";
+import {
+  FOLLOW_DEFAULT_MODEL,
+  USER_KEY_MODELS,
+  userKeyModel,
+} from "../_ai/config";
 import type { ApiErrorCode } from "../apiKeys/security";
 import {
   decryptProviderKey,
@@ -255,8 +259,9 @@ export const revalidate = action({
 });
 
 /**
- * Choose the model and effort generation uses on the owner's own key. The
- * key must have access to that model; the provider bills the usage.
+ * Choose the model and effort generation uses on the owner's own key, or
+ * "default" to follow Gitdog's default whenever it changes. The key must have
+ * access to that model; the provider bills the usage.
  */
 export const setModel = action({
   args: {
@@ -267,24 +272,31 @@ export const setModel = action({
   handler: async (
     ctx,
     args,
-  ): Promise<{ provider: KeyProvider; modelId: string; effort: string }> => {
+  ): Promise<{
+    provider: KeyProvider;
+    modelId: string;
+    effort: string;
+    followsDefault: boolean;
+  }> => {
     const userId = await getAuthUserId(ctx);
     if (!userId)
       keyError("UNAUTHORIZED", "unauthorized", "Sign in to choose a model.");
+    const followDefault = args.modelId === FOLLOW_DEFAULT_MODEL;
     const offered = USER_KEY_MODELS[args.provider].find(
       (m) => m.modelId === args.modelId,
     );
+    // The default sets its own effort, so none can be chosen with it.
+    const efforts: readonly string[] = offered?.efforts ?? [];
     if (
-      !offered ||
-      (args.effort !== undefined &&
-        !(offered.efforts as readonly string[]).includes(args.effort))
+      (!offered && !followDefault) ||
+      (args.effort !== undefined && !efforts.includes(args.effort))
     )
       keyError(
         "BAD_REQUEST",
         "unknown_model",
         `Choose one of: ${USER_KEY_MODELS[args.provider]
           .map((m) => `${m.modelId} (${m.efforts.join(", ")})`)
-          .join("; ")}.`,
+          .join("; ")}; or ${FOLLOW_DEFAULT_MODEL}, without an effort.`,
       );
     const row = await ctx.runQuery(
       internal.providerApiKeys.internalQuery.getEncryptedKey,
@@ -332,13 +344,13 @@ export const setModel = action({
       userId,
       provider: args.provider,
       keyIv: row.iv,
-      modelId: model.modelId,
-      effort: model.effort,
+      ...(!followDefault && { modelId: model.modelId, effort: model.effort }),
     });
     return {
       provider: args.provider,
       modelId: model.modelId,
       effort: model.effort,
+      followsDefault: model.followsDefault,
     };
   },
 });

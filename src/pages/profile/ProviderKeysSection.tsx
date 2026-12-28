@@ -29,6 +29,7 @@ type SavedKey = {
   lastValidatedAt: number;
   modelId: string;
   effort: string;
+  followsDefault: boolean;
 };
 
 type ModelOption = FunctionReturnType<
@@ -206,7 +207,19 @@ function ProviderKeyCard({
         : saved.status;
   const healthy = status === "active";
   const showForm = !saved || editing;
-  const chosen = models?.find((m) => m.modelId === saved?.modelId);
+  const current = models?.find((m) => m.modelId === saved?.modelId);
+  // The default comes first and keeps following Gitdog's own choice; every
+  // model below it stays as chosen.
+  const modelChoices = models?.length
+    ? [
+        { choice: "default", model: models[0], followsDefault: true },
+        ...models.map((model) => ({
+          choice: model.modelId,
+          model,
+          followsDefault: false,
+        })),
+      ]
+    : [];
   const chooseModel = async (modelId: string, effort?: string) => {
     setModelSaved(false);
     if (await run(() => setModel({ provider, modelId, effort })))
@@ -278,11 +291,13 @@ function ProviderKeyCard({
             <legend className={cn("mb-2 text-sm font-medium")}>
               {t("profile.providerKeys.modelLabel")}
             </legend>
-            {models.map((model, index) => {
-              const selected = model.modelId === saved.modelId;
+            {modelChoices.map(({ choice, model, followsDefault }) => {
+              const selected = followsDefault
+                ? saved.followsDefault
+                : !saved.followsDefault && choice === saved.modelId;
               return (
                 <label
-                  key={model.modelId}
+                  key={choice}
                   className={cn(
                     choiceClass,
                     "gap-3 px-3 py-2",
@@ -294,25 +309,30 @@ function ProviderKeyCard({
                   <input
                     type="radio"
                     name={`model-${provider}`}
-                    value={model.modelId}
+                    value={choice}
                     checked={selected}
-                    onChange={() => void chooseModel(model.modelId)}
+                    onChange={() => void chooseModel(choice)}
                     className="sr-only"
                   />
                   <SquareMark checked={selected} />
                   <span className={cn("flex flex-1 flex-col")}>
                     <span className="font-medium">
-                      {model.name}
-                      {index === 0 && (
-                        <span
-                          className={cn(
-                            "ml-2 text-xs font-normal text-gray-500",
-                          )}
-                        >
-                          {t("profile.providerKeys.defaultModel")}
-                        </span>
-                      )}
+                      {followsDefault
+                        ? t("profile.providerKeys.defaultModel", {
+                            model: model.name,
+                          })
+                        : model.name}
                     </span>
+                    {followsDefault && (
+                      <span
+                        className={cn(
+                          "text-xs text-gray-600",
+                          "dark:text-gray-400",
+                        )}
+                      >
+                        {t("profile.providerKeys.defaultModelHint")}
+                      </span>
+                    )}
                     <span
                       className={cn(
                         "text-xs text-gray-600 tabular-nums",
@@ -333,12 +353,12 @@ function ProviderKeyCard({
               );
             })}
           </fieldset>
-          <fieldset disabled={busy || !chosen} className={cn("flex flex-col")}>
+          <fieldset disabled={busy || !current} className={cn("flex flex-col")}>
             <legend className={cn("mb-2 text-sm font-medium")}>
               {t("profile.providerKeys.effortLabel")}
             </legend>
             <div className={cn("flex")}>
-              {(chosen?.efforts ?? [saved.effort]).map((effort) => {
+              {(current?.efforts ?? [saved.effort]).map((effort) => {
                 const selected = effort === saved.effort;
                 return (
                   <label

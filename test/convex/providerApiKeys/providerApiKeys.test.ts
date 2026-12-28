@@ -12,6 +12,11 @@ import {
   isUsableProviderKey,
   OUT_OF_CREDIT_RETRY_MS,
 } from "../../../convex/providerApiKeys/usability";
+import {
+  GENERATION_MODEL,
+  USER_KEY_MODELS,
+  userKeyModel,
+} from "../../../convex/_ai/config";
 import schema from "../../../convex/schema";
 import { asUser } from "../../helpers/auth";
 
@@ -130,7 +135,7 @@ describe("provider key management", () => {
       provider: "anthropic",
       last4: ANTHROPIC_KEY.slice(-4),
       status: "active",
-      modelId: "claude-opus-5-5",
+      modelId: GENERATION_MODEL.modelId,
     });
     const [url, init] = fetch.mock.calls[0];
     expect(String(url)).toContain("/v1/models/");
@@ -369,11 +374,11 @@ describe("provider key model choice", () => {
     });
     // The default model is checked first.
     expect(String(fetch.mock.calls[0][0])).toContain(
-      "/v1/models/claude-opus-5-5",
+      `/v1/models/${GENERATION_MODEL.modelId}`,
     );
     expect(
       (await as.query(api.providerApiKeys.query.list, {}))[0],
-    ).toMatchObject({ modelId: "claude-opus-5-5", effort: "medium" });
+    ).toMatchObject({ modelId: GENERATION_MODEL.modelId, effort: "medium" });
 
     await expect(
       as.action(api.providerApiKeys.action.setModel, {
@@ -385,6 +390,7 @@ describe("provider key model choice", () => {
       provider: "anthropic",
       modelId: "claude-sonnet-5-5",
       effort: "high",
+      followsDefault: false,
     });
     expect(String(fetch.mock.calls[1][0])).toContain(
       "/v1/models/claude-sonnet-5-5",
@@ -418,13 +424,74 @@ describe("provider key model choice", () => {
         provider: "anthropic",
         apiKey: ANTHROPIC_KEY,
       }),
-    ).resolves.toMatchObject({ modelId: "claude-opus-5-5" });
+    ).resolves.toMatchObject({ modelId: GENERATION_MODEL.modelId });
     expect(String(fetch.mock.calls[4][0])).toContain(
-      "/v1/models/claude-opus-5-5",
+      `/v1/models/${GENERATION_MODEL.modelId}`,
     );
     expect(
       (await as.query(api.providerApiKeys.query.list, {}))[0],
-    ).toMatchObject({ modelId: "claude-opus-5-5", effort: "medium" });
+    ).toMatchObject({ modelId: GENERATION_MODEL.modelId, effort: "medium" });
+  });
+
+  it("follows Gitdog's default until the owner chooses a model, and again after", async () => {
+    const t = convexTest(schema, modules);
+    const { as } = await signedIn(t);
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => new Response("{}", { status: 200 }),
+    );
+    await as.action(api.providerApiKeys.action.save, {
+      provider: "anthropic",
+      apiKey: ANTHROPIC_KEY,
+    });
+    const saved = async () => ({
+      listed: (await as.query(api.providerApiKeys.query.list, {}))[0],
+      row: (await t.run(async (ctx) =>
+        ctx.db.query("providerApiKeys").first(),
+      ))!,
+    });
+    const setModel = (modelId: string, effort?: string) =>
+      as.action(api.providerApiKeys.action.setModel, {
+        provider: "anthropic",
+        modelId,
+        effort,
+      });
+    const gitdogDefault = {
+      modelId: GENERATION_MODEL.modelId,
+      effort: GENERATION_MODEL.effort,
+      followsDefault: true,
+    };
+    // Nothing is stored, so a later default applies to this key too.
+    let state = await saved();
+    expect(state.listed).toMatchObject(gitdogDefault);
+    expect(state.row).not.toHaveProperty("modelId");
+
+    // Choosing the model that is the default today keeps it for good.
+    await setModel(GENERATION_MODEL.modelId);
+    state = await saved();
+    expect(state.listed).toMatchObject({
+      ...gitdogDefault,
+      followsDefault: false,
+    });
+    expect(state.row).toMatchObject({ modelId: GENERATION_MODEL.modelId });
+
+    await setModel("claude-sonnet-5-6", "low");
+    await expect(setModel("default", "low")).rejects.toThrow(
+      "or default, without an effort",
+    );
+    await expect(setModel("default")).resolves.toMatchObject(gitdogDefault);
+    state = await saved();
+    expect(state.listed).toMatchObject(gitdogDefault);
+    expect(state.row).not.toHaveProperty("modelId");
+    expect(state.row).not.toHaveProperty("effort");
+  });
+
+  it("runs the default when a chosen model is no longer offered", () => {
+    expect(userKeyModel("anthropic", "claude-opus-4-1", "high")).toEqual(
+      userKeyModel("anthropic"),
+    );
+    // Each model is offered once, whichever of them is the default.
+    for (const models of Object.values(USER_KEY_MODELS))
+      expect(new Set(models.map((m) => m.modelId)).size).toBe(models.length);
   });
 
   it("reports a server encryption problem on a model change as unavailable checks", async () => {
@@ -488,7 +555,7 @@ describe("provider key model choice", () => {
     ).rejects.toThrow("no access to Claude Haiku 5.5");
     expect(
       (await claude.query(api.providerApiKeys.query.list, {}))[0],
-    ).toMatchObject({ modelId: "claude-opus-5-5" });
+    ).toMatchObject({ modelId: GENERATION_MODEL.modelId });
   });
 });
 
@@ -546,7 +613,7 @@ describe("provider key recovery", () => {
     // Changing only the effort checks nothing, so it proves nothing.
     await as.action(api.providerApiKeys.action.setModel, {
       provider: "anthropic",
-      modelId: "claude-opus-5-5",
+      modelId: GENERATION_MODEL.modelId,
       effort: "high",
     });
     await expect(as.query(api.providerApiKeys.query.list, {})).resolves.toEqual(
