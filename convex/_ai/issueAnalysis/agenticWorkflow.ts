@@ -1087,7 +1087,9 @@ ${options?.bodyIsDelimited ? issue.body : githubTextBlock("issue_body", issue.bo
         });
 
       const response = await chatWithRepositoryAccess(
-        withCachedToolResults(messages),
+        // Forcing an answer changes tool_choice, which misses the cached
+        // messages, and no tool turn follows to read a new entry.
+        isLastIteration ? messages : withCachedToolResults(messages),
         {
           tools: codebaseTools,
           ...(isLastIteration ? { toolChoice: "none" as const } : {}),
@@ -1332,16 +1334,13 @@ ${options?.bodyIsDelimited ? issue.body : githubTextBlock("issue_body", issue.bo
             });
 
             // Try one more time
-            const finalResponse = await chatWithRepositoryAccess(
-              withCachedToolResults(messages),
-              {
-                tools: codebaseTools,
-                toolChoice: "none",
-                maxTokens: 8192,
-                temperature: 0.2,
-                billingLabel: "truncation-final",
-              },
-            );
+            const finalResponse = await chatWithRepositoryAccess(messages, {
+              tools: codebaseTools,
+              toolChoice: "none",
+              maxTokens: 8192,
+              temperature: 0.2,
+              billingLabel: "truncation-final",
+            });
 
             // Accumulate final response tokens
             if (finalResponse.usage) {

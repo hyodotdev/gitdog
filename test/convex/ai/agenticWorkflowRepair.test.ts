@@ -271,6 +271,9 @@ describe("agentic response repair", () => {
     expect(cachedMessages(sent[1])).toEqual([3]);
     expect(cachedMessages(sent[2])).toEqual([3, 5]);
     expect(cachedMessages(sent[3])).toEqual([5, 7]);
+    // A request that forces the answer cannot read or reuse a cached prefix.
+    expect(cachedMessages(sent[9])).toEqual([]);
+    expect(cachedMessages(sent[10])).toEqual([]);
     expect(calls.map((call) => call.toolChoice)).toEqual([
       ...Array<undefined>(9).fill(undefined),
       "none",
