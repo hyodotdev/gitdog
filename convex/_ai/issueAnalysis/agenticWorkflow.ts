@@ -775,6 +775,33 @@ function isIssueAnalysisResult(value: unknown): value is IssueAnalysisResult {
   return validateIssueAnalysisResultShape(value).length === 0;
 }
 
+/**
+ * The conversation with prompt cache breakpoints at its two newest rounds of
+ * tool results. Every turn resends all earlier results, so the older
+ * breakpoint reads what the previous turn wrote and the newer one is read by
+ * the next. Only the marks differ from the given messages.
+ */
+export function withCachedToolResults(messages: ChatMessage[]): ChatMessage[] {
+  const marked = [...messages];
+  let rounds = 0;
+  for (let index = marked.length - 1; index >= 0 && rounds < 2; index--) {
+    const { role, content } = marked[index];
+    if (typeof content === "string") continue;
+    const last = content.map((part) => part.type).lastIndexOf("tool_result");
+    if (last === -1) continue;
+    marked[index] = {
+      role,
+      content: content.map((part, position) =>
+        position === last && part.type === "tool_result"
+          ? { ...part, cache: true }
+          : part,
+      ),
+    };
+    rounds++;
+  }
+  return marked;
+}
+
 export async function analyzeIssueWithTools(
   ctx: ActionCtx,
   repositoryId: Id<"repositories">,
@@ -1059,13 +1086,18 @@ ${options?.bodyIsDelimited ? issue.body : githubTextBlock("issue_body", issue.bo
             "You've explored enough. Now provide your final analysis in JSON format based on what you learned.",
         });
 
-      const response = await chatWithRepositoryAccess(messages, {
-        tools: codebaseTools,
-        ...(isLastIteration ? { toolChoice: "none" as const } : {}),
-        maxTokens: 8192,
-        temperature: 0.2,
-        billingLabel: `agent-turn/${iterations}`,
-      });
+      const response = await chatWithRepositoryAccess(
+        // Forcing an answer changes tool_choice, which misses the cached
+        // messages, and no tool turn follows to read a new entry.
+        isLastIteration ? messages : withCachedToolResults(messages),
+        {
+          tools: codebaseTools,
+          ...(isLastIteration ? { toolChoice: "none" as const } : {}),
+          maxTokens: 8192,
+          temperature: 0.2,
+          billingLabel: `agent-turn/${iterations}`,
+        },
+      );
 
       console.log(
         `[Agentic Workflow] Response - finishReason: ${response.finishReason}, toolUse: ${response.toolUse?.length || 0}, contentLength: ${response.content.length}`,

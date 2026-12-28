@@ -133,6 +133,7 @@ provider and is never weighted.
 Claude requests use prompt caching: the system prompt and tools of every
 request, and in a review's main loop the repository context and every source
 shown so far, which the loop resends each turn ahead of the turn's own state.
+When answering an issue or discussion, the tool results so far are cached too.
 Cached prompt tokens are recorded as the input tokens they cost: a cache write
 counts 1.25x and a read 0.05x on Opus and Sonnet 5.5 and 5.6 (0.1x on other
 Claude models),

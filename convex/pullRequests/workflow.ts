@@ -2,6 +2,7 @@ import {
   confidentCandidates,
   findingPath,
   parse,
+  traceRejected,
   validateAnswer,
   type RejectedCandidate,
 } from "./candidates";
@@ -247,6 +248,7 @@ function keepValid(
   { kept, rejected }: ReturnType<typeof validateAnswer>,
   endedBy?: unknown,
 ): Finding[] {
+  traceRejected(session, "main", rejected);
   const files = session.args.files.map((f) => f.filename);
   const doubtful = new Set(
     rejected.flatMap(({ item }) => {

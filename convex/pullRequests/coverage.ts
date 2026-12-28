@@ -6,6 +6,7 @@ import {
   confidentCandidates,
   confidentItems,
   findingPath,
+  traceRejected,
   validateEach,
 } from "./candidates";
 import { reviewContextMessage } from "./context";
@@ -282,6 +283,7 @@ export async function coverUnread(session: ReviewSession): Promise<Finding[]> {
         passReads,
       );
       candidateCount = candidates.length;
+      traceRejected(session, `coverage/${pass}`, rejected);
       for (const { item } of rejected) {
         const path = findingPath(item);
         for (const file of files)

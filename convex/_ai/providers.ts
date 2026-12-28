@@ -268,6 +268,14 @@ export class ClaudeProvider implements AiProvider {
                     input: p.input,
                   };
                 case "tool_result":
+                  return {
+                    type: p.type,
+                    tool_use_id: p.tool_use_id,
+                    content: p.content,
+                    ...(p.cache
+                      ? { cache_control: { type: "ephemeral" } }
+                      : {}),
+                  };
                 case "thinking":
                 case "redacted_thinking":
                 case "fallback":
