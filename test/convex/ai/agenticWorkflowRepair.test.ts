@@ -31,6 +31,22 @@ const discussionReply = (suggestedResponse: string) =>
     confidence: 0.6,
   });
 
+const withoutCacheMarks = (messages: ChatMessage[]): ChatMessage[] =>
+  JSON.parse(
+    JSON.stringify(messages, (key, value: unknown) =>
+      key === "cache" ? undefined : value,
+    ),
+  ) as ChatMessage[];
+
+// The positions of the messages that hold a cache breakpoint.
+const cachedMessages = (messages: ChatMessage[]): number[] =>
+  messages.flatMap(({ content }, index) =>
+    typeof content !== "string" &&
+    content.some((part) => "cache" in part && part.cache)
+      ? [index]
+      : [],
+  );
+
 // Runs one analysis against scripted answers and records what was sent.
 async function analyze(responses: ChatCompletionResult[]) {
   const calls: ChatMessage[][] = [];
@@ -246,8 +262,15 @@ describe("agentic response repair", () => {
     expect(calls).toHaveLength(11);
     expect(calls[0].tools?.length).toBeGreaterThan(0);
     for (const call of calls) expect(call.tools).toEqual(calls[0].tools);
-    for (const [i, messages] of sent.slice(0, -1).entries())
-      expect(sent[i + 1].slice(0, messages.length)).toEqual(messages);
+    // Cache breakpoints move from turn to turn but are not content.
+    const content = sent.map(withoutCacheMarks);
+    for (const [i, messages] of content.slice(0, -1).entries())
+      expect(content[i + 1].slice(0, messages.length)).toEqual(messages);
+    // Each turn reads the prefix the turn before it wrote.
+    expect(cachedMessages(sent[0])).toEqual([]);
+    expect(cachedMessages(sent[1])).toEqual([3]);
+    expect(cachedMessages(sent[2])).toEqual([3, 5]);
+    expect(cachedMessages(sent[3])).toEqual([5, 7]);
     expect(calls.map((call) => call.toolChoice)).toEqual([
       ...Array<undefined>(9).fill(undefined),
       "none",

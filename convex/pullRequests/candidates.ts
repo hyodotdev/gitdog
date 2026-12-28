@@ -142,6 +142,25 @@ export function validateEach(
   return { kept, rejected };
 }
 
+// Reports why candidates were dropped before verification. The reasons are
+// fixed messages and never quote source.
+export function traceRejected(
+  session: ReviewSession,
+  step: string,
+  rejected: RejectedCandidate[],
+): void {
+  if (rejected.length === 0) return;
+  const reasons = new Set(
+    rejected.map(({ error }) =>
+      error instanceof Error ? error.message : "Unknown reason",
+    ),
+  );
+  session.args.trace?.({
+    stage: "failed",
+    step: `${step} rejected ${rejected.length}: ${[...reasons].join("; ")}`,
+  });
+}
+
 // Validates an answer's findings as validateEach does. An answer without a
 // findings list fails with validateFindings' error.
 export function validateAnswer(

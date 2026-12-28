@@ -68,6 +68,8 @@ export type ToolResultContent = {
   type: "tool_result";
   tool_use_id: string;
   content: string;
+  // Ends a prompt prefix that later requests resend unchanged.
+  cache?: boolean;
 };
 
 export type ToolDefinition = {

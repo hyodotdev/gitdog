@@ -38,4 +38,26 @@ describe("prompt cache reservations", () => {
       chatRequestBytes(marked) + Math.ceil(cachedPrefixBytes(marked) * 0.25),
     );
   });
+
+  it("holds the premium through a marked tool result", () => {
+    const conversation: ChatMessage[] = [
+      system,
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "t1",
+            content: long,
+            cache: true,
+          },
+        ],
+      },
+      { role: "user", content: "Answer now" },
+    ];
+    expect(cachedPrefixBytes(conversation)).toBeGreaterThan(20_000);
+    expect(cachedPrefixBytes(conversation)).toBeLessThan(
+      chatRequestBytes(conversation),
+    );
+  });
 });

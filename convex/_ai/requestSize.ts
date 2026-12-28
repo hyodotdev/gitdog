@@ -17,7 +17,7 @@ export function chatRequestBytes(
 /**
  * The size of the longest prefix a request can write to the prompt cache: the
  * tools and system prompt, which are always a breakpoint, through the last
- * text part a caller marked.
+ * part a caller marked.
  */
 export function cachedPrefixBytes(
   messages: ChatMessage[],
@@ -27,7 +27,7 @@ export function cachedPrefixBytes(
   messages.forEach((message, index) => {
     if (typeof message.content === "string") return;
     message.content.forEach((part, partIndex) => {
-      if (part.type === "text" && part.cache)
+      if ("cache" in part && part.cache)
         end = { message: index, part: partIndex };
     });
   });

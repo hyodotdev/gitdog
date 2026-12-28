@@ -1241,13 +1241,19 @@ describe("bounded review workflow", () => {
       evidence: [{ ...finding.evidence[0], quote: "never in the source" }],
     };
     const p = provider([stop([misquoted]), stop([misquoted])]);
+    const trace = vi.fn();
     const result = await run(
       p,
       vi.fn(async () => source),
-      { files, paths: files.map((f) => f.filename) },
+      { files, paths: files.map((f) => f.filename), trace },
     );
     const messages = vi.mocked(p.chat).mock.calls[1][0];
     expect(JSON.stringify(messages)).toContain("never in the source");
+    // The review record says why the finding was dropped.
+    expect(trace).toHaveBeenCalledWith({
+      stage: "failed",
+      step: "main rejected 1: Finding evidence was not present in commit-pinned reads",
+    });
     expect(result.findings).toEqual([]);
     expect(result.excludedPaths).toEqual([finding.path]);
   });

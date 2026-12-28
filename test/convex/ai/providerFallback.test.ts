@@ -790,6 +790,33 @@ describe("Claude safety refusals", () => {
       },
       { type: "text", text: "Turn state" },
     ]);
+    fetch.mockResolvedValueOnce(claude());
+    await new ClaudeProvider("fixture-key").chat([
+      messages[0],
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "t1", content: "One" },
+          {
+            type: "tool_result",
+            tool_use_id: "t2",
+            content: "Two",
+            cache: true,
+          },
+        ],
+      },
+    ]);
+    expect(
+      JSON.parse(fetch.mock.calls[2][1]!.body as string).messages[0].content,
+    ).toEqual([
+      { type: "tool_result", tool_use_id: "t1", content: "One" },
+      {
+        type: "tool_result",
+        tool_use_id: "t2",
+        content: "Two",
+        cache_control: { type: "ephemeral" },
+      },
+    ]);
     // A fallback model reads at the default 0.1x and rounds up.
     fetch.mockResolvedValueOnce(
       claude({
