@@ -30,6 +30,7 @@ const PROVIDER_NAMES: Record<KeyProvider, string> = {
 
 export type UserApiKeyErrorCode =
   | "invalid"
+  | "no_model_access"
   | "out_of_credit"
   | "rate_limited"
   | "removed"
@@ -42,6 +43,8 @@ function userKeyMessage(code: UserApiKeyErrorCode, provider: KeyProvider) {
   switch (code) {
     case "invalid":
       return `Your ${name} API key was rejected. Replace or remove it in Gitdog settings.`;
+    case "no_model_access":
+      return `Your ${name} API key cannot use the model it is set to. Choose another model in Gitdog settings.`;
     case "out_of_credit":
       return `Your ${name} API key is out of credit. Add credit with ${name} or replace the key in Gitdog settings.`;
     case "rate_limited":
@@ -67,8 +70,9 @@ export class UserApiKeyError extends ChatProviderRequestError {
     super(
       userKeyMessage(code, keyProvider),
       base?.billingOutcome ?? "not_billed",
-      // A rejected or missing key may still fall back to the user's other key.
-      code === "invalid" || code === "unavailable"
+      // A key that is rejected, missing or refused its model may still fall
+      // back to the user's other key.
+      code === "invalid" || code === "unavailable" || code === "no_model_access"
         ? { ...base?.options, unavailable: true }
         : (base?.options ?? {}),
     );
@@ -148,6 +152,8 @@ class UserKeyProvider implements AiProvider {
         case status === 401 || status === 403:
           await this.recordFailure("invalid", status);
           throw new UserApiKeyError("invalid", this.keyProvider, error);
+        case error.options.modelUnavailable === true:
+          throw new UserApiKeyError("no_model_access", this.keyProvider, error);
         case error.options.creditExhausted === true:
           await this.recordFailure("out_of_credit", status);
           throw new UserApiKeyError("out_of_credit", this.keyProvider, error);
@@ -195,7 +201,8 @@ async function userKeyLeaf(
     }
     return "unreadable";
   }
-  // The owner's chosen model and effort; the provider bills this usage.
+  // The owner's model and effort, or the current default; the provider bills
+  // this usage.
   const model = userKeyModel(row.provider, row.modelId, row.effort);
   return new UserKeyProvider(
     ctx,

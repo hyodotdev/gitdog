@@ -352,8 +352,9 @@ export const setModel = internalMutation({
     userId: v.id("users"),
     provider: providerValidator,
     keyIv: v.string(),
-    modelId: v.string(),
-    effort: v.string(),
+    // Unset to follow the default.
+    modelId: v.optional(v.string()),
+    effort: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db

@@ -41,13 +41,20 @@ those keys instead of Gitdog's:
 
 - Each key runs the model and effort its owner chooses (web settings or
   `gitdog provider-keys model`), checked against the key when chosen and when
-  the key is saved again. Anthropic: Claude Opus 5.5 (default, `medium`),
-  Opus 5.6 (`medium`), Sonnet 5.6 (`medium`), Sonnet 5.5 (`high`) or
+  the key is saved again. Anthropic: Claude Opus 5.6 (default, `medium`),
+  Opus 5.5 (`medium`), Sonnet 5.6 (`medium`), Sonnet 5.5 (`high`) or
   Haiku 5.5 (`medium`); OpenAI: GPT-6.1 Sol (default, `high`) or GPT-6.2 Sol
-  (`high`). The defaults stay on older models because keys saved without a
-  choice were checked against them. Opus 5.6 needs an Anthropic organization
-  that allows 30-day data retention.
-  Efforts are `low`, `medium` or `high`: requests are not streamed and stop
+  (`high`).
+- A key without a choice, or set back to **Default**
+  (`gitdog provider-keys model <provider> default`), follows the default model
+  and effort whenever they change. The Anthropic default is Gitdog's own
+  `GENERATION_MODEL`; the OpenAI default is the first entry in
+  `USER_KEY_MODELS`. A model or effort the owner chose never changes.
+- Opus 5.6 needs an Anthropic organization that allows 30-day data retention.
+  The key check cannot see that, so work on a key without it fails with a
+  message asking the owner to choose another model, or runs on the owner's
+  other key.
+- Efforts are `low`, `medium` or `high`: requests are not streamed and stop
   after two minutes (four or five in a pull request review), so Fable 5.1 and
   `xhigh`/`max` are not offered. Haiku 5.5 bills prompts over 100K tokens at
   5x and has no server-side refusal fallback. A new key without access to the
@@ -58,7 +65,7 @@ those keys instead of Gitdog's:
 - With both, the owner chooses which runs first (web settings or
   `gitdog provider-keys priority`, stored in `providerKeyPreferences`;
   Anthropic first by default). The other key is used only if the first is
-  rejected or reports exhausted credit.
+  rejected, cannot use its model or reports exhausted credit.
 - A key reported out of credit is skipped for an hour, or until the user
   checks it again in settings.
 - A failing user key never falls back to Gitdog's keys. The request fails with

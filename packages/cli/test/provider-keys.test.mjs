@@ -63,6 +63,9 @@ test("provider-keys list shows metadata and flags unreadable keys", async () => 
             readable: true,
             lastValidatedAt: Date.UTC(2026, 10, 2),
             lastErrorCode: "out_of_credit",
+            modelId: "gpt-6.1-sol",
+            effort: "high",
+            followsDefault: true,
           },
         ],
   );
@@ -77,6 +80,7 @@ test("provider-keys list shows metadata and flags unreadable keys", async () => 
       key: "…abcd",
       model: null,
       effort: null,
+      followsDefault: null,
       status: "unreadable",
       role: null,
       lastChecked: "2026-11-01T00:00:00.000Z",
@@ -85,8 +89,9 @@ test("provider-keys list shows metadata and flags unreadable keys", async () => 
     {
       provider: "openai",
       key: "…wxyz",
-      model: null,
-      effort: null,
+      model: "gpt-6.1-sol",
+      effort: "high",
+      followsDefault: true,
       status: "out_of_credit",
       role: null,
       lastChecked: "2026-11-02T00:00:00.000Z",
@@ -267,6 +272,7 @@ test("provider-keys list prints every column for people", async () => {
         "key",
         "model",
         "effort",
+        "followsDefault",
         "status",
         "role",
         "lastChecked",
@@ -278,6 +284,7 @@ test("provider-keys list prints every column for people", async () => {
           key: "…wxyz",
           model: null,
           effort: null,
+          followsDefault: null,
           status: "checks_unavailable",
           role: null,
           lastChecked: "2026-11-02T00:00:00.000Z",
@@ -417,6 +424,11 @@ test("provider-keys models and model choose the model for your own key", async (
     kind: "action",
     path: "providerApiKeys/action:setModel",
     args: { provider: "anthropic", modelId: "claude-opus-5-5", effort: "low" },
+  });
+  await run(api, ui, ["provider-keys", "model", "anthropic", "default"]);
+  assert.deepEqual(api.calls.at(-1).args, {
+    provider: "anthropic",
+    modelId: "default",
   });
 });
 

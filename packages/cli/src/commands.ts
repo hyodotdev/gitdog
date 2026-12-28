@@ -596,6 +596,7 @@ export function createProgram(
             lastErrorCode: string | null;
             modelId?: string;
             effort?: string;
+            followsDefault?: boolean;
           }>
         >("query", "providerApiKeys/query:list"),
         // Without the order (an older backend, or a failed read) roles are
@@ -638,6 +639,7 @@ export function createProgram(
         key: `…${key.last4}`,
         model: key.modelId ?? null,
         effort: key.effort ?? null,
+        followsDefault: key.followsDefault ?? null,
         status: status(key),
         role: roleOf(key),
         lastChecked: new Date(key.lastValidatedAt).toISOString(),
@@ -652,6 +654,7 @@ export function createProgram(
           "key",
           "model",
           "effort",
+          "followsDefault",
           "status",
           "role",
           "lastChecked",
@@ -700,7 +703,7 @@ export function createProgram(
   command(
     providerKeys,
     "model <provider> <model>",
-    "Choose the model (and --effort) generation uses on your own key",
+    "Choose the model (and --effort) generation uses on your own key, or 'default' to follow Gitdog's default",
     async ({ api, ui }, args, opts) => {
       const provider = keyProvider(args[0]);
       ui.output(

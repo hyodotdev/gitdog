@@ -15,7 +15,10 @@ export const LEGACY_GOOGLE_MODELS = {
   chatOutputPer1M: 2.5,
 } as const;
 
-/** The only model that runs on Gitdog's own key. */
+/**
+ * The only model that runs on Gitdog's own key, and the default for an
+ * owner's own Anthropic key.
+ */
 export const GENERATION_MODEL = {
   modelId: "claude-opus-5-6",
   name: "Claude Opus 5.6",
@@ -223,22 +226,27 @@ function userKeyOption(
   };
 }
 
+const ANTHROPIC_MODELS: UserKeyModel[] = [
+  userKeyOption("claude-opus-5-6", "medium"),
+  userKeyOption("claude-opus-5-5", "medium"),
+  userKeyOption("claude-sonnet-5-6", "medium"),
+  userKeyOption("claude-sonnet-5-5", "high"),
+  userKeyOption("claude-haiku-5-5", "medium"),
+];
+
 /**
  * Models an owner can choose for their own provider key, the default first.
+ * A key without a chosen model always runs the default, also after it changes.
  * The provider bills that usage, so it never counts against Gitdog tokens.
  * Requests are not streamed and must finish within minutes (two for most
  * work, up to four or five in a pull request review), so settings that can
  * think for longer, such as Fable 5.1 or xhigh and max effort, are left out.
  */
 export const USER_KEY_MODELS: Record<"anthropic" | "openai", UserKeyModel[]> = {
-  // Keys saved without a chosen model were checked against the first entry,
-  // so a newer model is added below it instead of taking its place.
+  // The default is Gitdog's own model and effort.
   anthropic: [
-    userKeyOption("claude-opus-5-5", "medium"),
-    userKeyOption("claude-opus-5-6", "medium"),
-    userKeyOption("claude-sonnet-5-6", "medium"),
-    userKeyOption("claude-sonnet-5-5", "high"),
-    userKeyOption("claude-haiku-5-5", "medium"),
+    userKeyOption(GENERATION_MODEL.modelId, GENERATION_MODEL.effort),
+    ...ANTHROPIC_MODELS.filter((m) => m.modelId !== GENERATION_MODEL.modelId),
   ],
   openai: [
     userKeyOption("gpt-6.1-sol", "high"),
@@ -253,23 +261,33 @@ export function chatModelName(modelId: string): string {
     : modelId;
 }
 
+/** What an owner chooses, instead of a model id, to follow the default. */
+export const FOLLOW_DEFAULT_MODEL = "default";
+
 /**
- * The model and effort an owner's key runs with. A choice that is no longer
- * offered falls back to the default, so a key never stops working.
+ * The model and effort an owner's key runs with. Without a choice, or with
+ * one that is no longer offered, the key follows the default.
  */
 export function userKeyModel(
   provider: "anthropic" | "openai",
   modelId?: string,
   effort?: string,
-): { modelId: string; name: string; effort: ModelEffort } {
+): {
+  modelId: string;
+  name: string;
+  effort: ModelEffort;
+  followsDefault: boolean;
+} {
   const models = USER_KEY_MODELS[provider];
-  const model = models.find((m) => m.modelId === modelId) ?? models[0];
+  const chosen = models.find((m) => m.modelId === modelId);
+  const model = chosen ?? models[0];
   return {
     modelId: model.modelId,
     name: model.name,
-    effort: model.efforts.includes(effort as ModelEffort)
+    effort: chosen?.efforts.includes(effort as ModelEffort)
       ? (effort as ModelEffort)
       : model.defaultEffort,
+    followsDefault: !chosen,
   };
 }
 

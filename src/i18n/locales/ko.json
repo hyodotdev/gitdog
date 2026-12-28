@@ -656,7 +656,8 @@
         "primary": "리뷰 실행 중",
         "backup": "예비"
       },
-      "defaultModel": "기본",
+      "defaultModel": "기본값 ({{model}})",
+      "defaultModelHint": "Gitdog의 기본 모델과 추론 강도가 바뀌면 함께 바뀝니다. 아래에서 강도를 고르면 이 모델로 고정됩니다.",
       "price": "1M 토큰당 입력 {{input}} · 출력 {{output}}",
       "longContextPrice": "입력 {{tokens}} 토큰 초과 시 더 높은 요금",
       "efforts": {

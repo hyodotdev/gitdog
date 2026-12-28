@@ -151,6 +151,7 @@ printf %s "$OPENAI_API_KEY" | gitdog provider-keys set openai --stdin
 gitdog provider-keys check openai
 gitdog provider-keys models                 # models and efforts you can choose
 gitdog provider-keys model anthropic claude-sonnet-5-5 --effort high  # no --effort: the model default
+gitdog provider-keys model anthropic default  # follow Gitdog's default again
 gitdog provider-keys priority               # which key runs first when both are saved
 gitdog provider-keys priority openai        # run OpenAI first, Anthropic as backup
 gitdog provider-keys remove openai --yes
@@ -158,8 +159,12 @@ gitdog provider-keys remove openai --yes
 
 With one key saved, only that key runs. With both, the key chosen by
 `priority` runs first (Anthropic unless you change it) and the other takes over
-only when the first runs out of credit or is rejected. Gitdog never falls back
-to its own keys while you have a key saved.
+only when the first runs out of credit, is rejected or cannot use its model.
+Gitdog never falls back to its own keys while you have a key saved.
+
+Until you choose a model, a key runs Gitdog's default model and effort, also
+after they change; `list` then shows `followsDefault`. A model you choose stays,
+even if it is the default at that moment.
 
 `ai-keys` is an alias. Keys are never accepted as arguments, so they stay out
 of shell history; in scripts pipe them with `--stdin`. `list` shows only the

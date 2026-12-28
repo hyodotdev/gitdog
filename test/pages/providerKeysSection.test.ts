@@ -29,9 +29,10 @@ const key = (provider: "anthropic" | "openai") => ({
   serviceUnavailable: false,
   lastValidatedAt: 0,
   lastErrorCode: null,
-  modelId: provider === "anthropic" ? "claude-opus-5-5" : "gpt-6.1-sol",
+  modelId: provider === "anthropic" ? "claude-opus-5-6" : "gpt-6.1-sol",
   name: provider,
   effort: "medium",
+  followsDefault: true,
   efforts: ["low", "medium", "high"],
   defaultEffort: "medium",
   inputPer1M: 1,
@@ -77,6 +78,29 @@ describe("provider key order on the profile page", () => {
     const html = render();
     expect(html).toContain("profile.providerKeys.order.label");
     expect(html).toMatch(/checked="" value="anthropic"/);
+  });
+
+  it("selects the default only while the key follows it", () => {
+    const { modelId, name, efforts, defaultEffort, inputPer1M, outputPer1M } =
+      key("anthropic");
+    queryResults.set("providerApiKeys/query:models", {
+      anthropic: [
+        { modelId, name, efforts, defaultEffort, inputPer1M, outputPer1M },
+      ],
+      openai: [],
+    });
+    queryResults.set("providerApiKeys/query:priority", {
+      primaryProvider: "anthropic",
+    });
+    queryResults.set("providerApiKeys/query:list", [key("anthropic")]);
+    expect(render()).toMatch(/checked="" value="default"/);
+    expect(render()).not.toMatch(new RegExp(`checked="" value="${modelId}"`));
+
+    queryResults.set("providerApiKeys/query:list", [
+      { ...key("anthropic"), followsDefault: false },
+    ]);
+    expect(render()).not.toMatch(/checked="" value="default"/);
+    expect(render()).toMatch(new RegExp(`checked="" value="${modelId}"`));
   });
 
   it("marks the owner's choice and the matching roles", () => {

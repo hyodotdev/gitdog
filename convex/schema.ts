@@ -46,7 +46,8 @@ const applicationTables = {
       v.literal("invalid"),
       v.literal("out_of_credit"),
     ),
-    // The owner's model and effort for this key; unset means the default.
+    // The owner's model and effort for this key; unset follows the default,
+    // also after it changes.
     modelId: v.optional(v.string()),
     effort: v.optional(v.string()),
     lastValidatedAt: v.number(),
