@@ -4,6 +4,9 @@ import { vi } from "vitest";
 
 type TestBackend = ReturnType<typeof convexTest>;
 
+// Taken before a test installs fake timers.
+const realSetTimeout = globalThis.setTimeout;
+
 /** Observe the same pinned transaction clock as the mutation under test. */
 export async function mutationWithTime<
   Ref extends FunctionReference<"mutation", "public" | "internal">,
@@ -38,4 +41,29 @@ export async function drainScheduledFunctions(t: TestBackend): Promise<void> {
     if (!(await runNextScheduledFunctions(t))) return;
   }
   throw new Error("Scheduled work did not settle within 1,000 batches");
+}
+
+/**
+ * Advance the clock, then finish everything that is due, including the work it
+ * schedules for right away. Real work, such as the first import of a module,
+ * can outlast the advance, so time moves on slowly until nothing due is left.
+ */
+export async function runScheduledFunctionsFor(
+  t: TestBackend,
+  durationMs: number,
+): Promise<void> {
+  await vi.advanceTimersByTimeAsync(durationMs);
+  const isWorkDue = async () =>
+    await t.run(async (ctx) => {
+      const jobs = await ctx.db.system.query("_scheduled_functions").collect();
+      return jobs.some(
+        ({ state, scheduledTime }) =>
+          state.kind === "inProgress" ||
+          (state.kind === "pending" && scheduledTime <= Date.now()),
+      );
+    });
+  while (await isWorkDue()) {
+    await new Promise((resolve) => realSetTimeout(resolve, 1));
+    await vi.advanceTimersByTimeAsync(10);
+  }
 }

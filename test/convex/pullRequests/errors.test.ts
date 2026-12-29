@@ -192,6 +192,22 @@ describe("safe PR generation diagnostics", () => {
       ].join("\n"),
     );
   });
+  it("names exhausted provider credit instead of its HTTP status", () => {
+    expect(
+      reviewFailureDetails(
+        new ChatProviderRequestError("private provider text", "not_billed", {
+          httpStatus: 400,
+          creditExhausted: true,
+        }),
+        stage,
+      ),
+    ).toBe(
+      [
+        `Stage · ${stage}`,
+        "Reason · The model provider account is out of credit or has reached its spending limit.",
+      ].join("\n"),
+    );
+  });
   it("uses a fixed bot exclusion diagnostic without copying appended content", () => {
     expect(
       reviewGenerationError(

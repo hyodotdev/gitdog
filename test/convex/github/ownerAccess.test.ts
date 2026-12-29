@@ -19,6 +19,7 @@ import { asUser } from "../../helpers/auth";
 import {
   drainScheduledFunctions,
   runNextScheduledFunctions,
+  runScheduledFunctionsFor,
 } from "../scheduling";
 
 const modules = import.meta.glob("../../../convex/**/*.ts");
@@ -220,15 +221,13 @@ async function setUp() {
 
 /** Let the check that is scheduled now run, but not the one an hour later. */
 async function runScheduledCheck(t: ReturnType<typeof convexTest>) {
-  await vi.advanceTimersByTimeAsync(10_000);
-  await t.finishInProgressScheduledFunctions();
+  await runScheduledFunctionsFor(t, 10_000);
 }
 
 /** Run the cron, at exact 24-hour steps from its first run. */
 async function runDailyCheck(t: ReturnType<typeof convexTest>) {
   nextDailyRunAt ??= Date.now();
-  await vi.advanceTimersByTimeAsync(nextDailyRunAt - Date.now());
-  await t.finishInProgressScheduledFunctions();
+  await runScheduledFunctionsFor(t, nextDailyRunAt - Date.now());
   nextDailyRunAt += DAY_MS;
   await t.mutation(internal.github.ownerAccess.checkDueInstallationOwners, {});
   await runScheduledCheck(t);
