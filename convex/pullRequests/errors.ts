@@ -366,6 +366,8 @@ const REVIEW_LIMIT_MESSAGES = [
 ];
 
 function providerFailureReason(error: ChatProviderRequestError): string {
+  if (error.options.creditExhausted)
+    return "The model provider account is out of credit or has reached its spending limit.";
   const status = error.httpStatus;
   if (
     status !== undefined &&
