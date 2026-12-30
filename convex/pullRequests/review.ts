@@ -405,10 +405,11 @@ export const OMITTED_SOURCE_MARKER =
 const WINDOW_SOURCE_LIMIT = 40_000;
 
 /**
- * Shows a changed file over the 40 KB limit only near its diff, as the same
- * number of lines so anchors and suggestions keep their line numbers. Each
- * omitted run starts with OMITTED_SOURCE_MARKER and is otherwise blank.
- * Returns null when even the changed lines alone do not fit.
+ * Shows a changed file over the 40 KB limit only near its diff, with every
+ * shown line at its own line number so anchors and suggestions stay valid.
+ * Each omitted run starts with OMITTED_SOURCE_MARKER and is otherwise blank;
+ * the last run is the marker alone, so a long file does not spend the limit
+ * on blank lines. Returns null when even the changed lines alone do not fit.
  */
 export function windowChangedSource(
   content: string,
@@ -433,13 +434,16 @@ export function windowChangedSource(
         line++
       )
         keep.add(line);
-    const shown = lines.map((text, index) =>
-      keep.has(index + 1)
-        ? text
-        : index === 0 || keep.has(index)
-          ? OMITTED_SOURCE_MARKER
-          : "",
-    );
+    const lastKept = [...keep].reduce((last, line) => Math.max(last, line), 0);
+    const shown = lines
+      .slice(0, lastKept + 1)
+      .map((text, index) =>
+        keep.has(index + 1)
+          ? text
+          : index === 0 || keep.has(index)
+            ? OMITTED_SOURCE_MARKER
+            : "",
+      );
     const windowed = shown.join("\n");
     // Measured as sent to the reviewer, where every blank line costs an escape.
     if (JSON.stringify(windowed).length <= WINDOW_SOURCE_LIMIT) return windowed;
