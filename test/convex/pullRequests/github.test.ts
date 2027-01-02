@@ -472,15 +472,30 @@ describe("authoritative PR snapshots", () => {
     it("shows the diff region with its original line numbers", () => {
       const windowed = windowChangedSource(source, changed.patch)!;
       const shown = windowed.split("\n");
-      expect(shown).toHaveLength(3000);
+      expect(shown).toHaveLength(1503 + 80 + 1);
       expect(shown[1499]).toBe("const value1500 = 1500;");
       expect(shown[1497 - 80 - 1]).toBe("const value1417 = 1417;");
       expect(shown[1497 - 80 - 2]).toBe("");
       expect(shown[0]).toBe(OMITTED_SOURCE_MARKER);
       expect(shown[1]).toBe("");
       expect(shown[1503 + 80]).toBe(OMITTED_SOURCE_MARKER);
-      expect(shown[2999]).toBe("");
       expect(JSON.stringify(windowed).length).toBeLessThanOrEqual(40_000);
+    });
+    it("shows a change near the top of a file of over 20,000 lines", () => {
+      const long = Array.from({ length: 25_000 }, (_, i) => `line ${i + 1}`);
+      const shown = windowChangedSource(long.join("\n"), changed.patch)!.split(
+        "\n",
+      );
+      expect(shown[1499]).toBe("line 1500");
+      expect(shown.at(-1)).toBe(OMITTED_SOURCE_MARKER);
+    });
+    it("shows the end of a file without a marker after it", () => {
+      const shown = windowChangedSource(
+        source,
+        "@@ -2998,2 +2998,3 @@\n const value2998 = 2998;\n const value2999 = 2999;\n+const value3000 = 3000;",
+      )!.split("\n");
+      expect(shown).toHaveLength(3000);
+      expect(shown[2999]).toBe("const value3000 = 3000;");
     });
     it("narrows the context, then gives up, when the diff is too large", () => {
       const all = `@@ -1,3000 +1,3000 @@\n${lines.map((l) => `+${l}`).join("\n")}`;
@@ -515,7 +530,7 @@ describe("authoritative PR snapshots", () => {
         changed,
       );
       expect(shown).toContain(OMITTED_SOURCE_MARKER);
-      expect(shown.split("\n")).toHaveLength(1600);
+      expect(shown.split("\n")).toHaveLength(1503 + 80 + 1);
       expect(shown.split("\n")[1499]).toBe("const value1500 = 1500;");
     });
     it("keeps the 40 KB rule for evidence saved before medium windowing", async () => {
@@ -580,7 +595,7 @@ describe("authoritative PR snapshots", () => {
         pr.head.sha,
         changed,
       );
-      expect(windowed.split("\n")).toHaveLength(15_000);
+      expect(windowed.split("\n")).toHaveLength(1503 + 80 + 1);
       expect(windowed.split("\n")[1499]).toContain("const value1500 = 1500;");
     });
     it("refuses a changed file over 1 MB", async () => {
